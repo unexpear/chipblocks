@@ -40,23 +40,50 @@ export function NetworkOverview({
     () => networkGroupSummaries(islands, rows, timingPaths),
     [islands, rows, timingPaths],
   )
-  const labels = useMemo(
-    () => new Map(nodes.map((node) => [node.id, node.data?.label || node.id])),
-    [nodes],
-  )
   const groupNames = useMemo(
     () => new Map(nodes.map((node) => [node.id, node.data?.networkGroup])),
     [nodes],
   )
-  const matches = rows.filter((row) =>
-    `${row.name} ${row.aliases.join(' ')}`.toLowerCase().includes(query.toLowerCase()),
-  )
+  const term = query.trim().toLowerCase()
+  const matchingDevices = useMemo(() => {
+    if (!term) return null
+    const ids = new Set<string>()
+    for (const { id, data } of nodes) {
+      const text = [id, data?.label, data?.definition, data?.networkGroup].join(' ').toLowerCase()
+      if (text.includes(term) || text.replaceAll('_', ' ').includes(term)) ids.add(id)
+    }
+    return ids
+  }, [term, nodes])
+  const matchingGroups = matchingDevices
+    ? islands.filter((island) => island.some((id) => matchingDevices.has(id)))
+    : islands
+  const matches = matchingDevices
+    ? rows.filter(
+        (row) =>
+          row.name.toLowerCase().includes(term) ||
+          row.aliases.some((name) => name.toLowerCase().includes(term)) ||
+          row.endpoints.some((endpoint) => matchingDevices.has(nodeOfEndpoint(endpoint))),
+      )
+    : rows
   return (
     <section
       data-testid="network-overview"
       style={{ width: 210, color: THEME.textPrimary, fontSize: 11 }}
     >
       <h3>Network overview</h3>
+      <input
+        className="cb-network-search"
+        type="search"
+        aria-label="Find net or device"
+        placeholder="Find net or device"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      <p aria-live="polite">
+        {term
+          ? `${matches.length} of ${rows.length} wired nets`
+          : `${rows.length} wired nets · ${nodes.length} canvas objects`}
+      </p>
       <p>
         Timing across the design:{' '}
         {timing.critical && Number.isFinite(timing.maxFrequency)
@@ -64,7 +91,9 @@ export function NetworkOverview({
           : 'no register-to-register result'}
       </p>
       <details>
-        <summary>{islands.length} device connection groups</summary>
+        <summary>
+          {matchingGroups.length} device connection group{matchingGroups.length === 1 ? '' : 's'}
+        </summary>
         <p>
           Groups follow wires between device bodies, including isolated objects. They do not imply
           conduction through a device.
@@ -72,13 +101,7 @@ export function NetworkOverview({
         <NetworkPage
           key={query}
           label="groups"
-          items={islands.filter((island) =>
-            island.some((id) =>
-              `${labels.get(id) ?? id} ${groupNames.get(id) ?? ''}`
-                .toLowerCase()
-                .includes(query.toLowerCase()),
-            ),
-          )}
+          items={matchingGroups}
           renderItem={(island) => (
             <div key={island[0]}>
               <strong>
@@ -102,16 +125,6 @@ export function NetworkOverview({
           )}
         />
       </details>
-      <p>
-        {rows.length} wired nets · {nodes.length} canvas objects
-      </p>
-      <input
-        aria-label="Find net or device"
-        placeholder="Find net or device"
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-        style={{ width: '100%', boxSizing: 'border-box' }}
-      />
       <p>
         Wire connectivity only. A connected wire path does not prove a powered or conducting
         circuit.

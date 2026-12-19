@@ -292,6 +292,10 @@
         }
       },
       "controls": {
+        "findNet": {
+          "sel": { "role": "searchbox", "name": "Find net or device" },
+          "does": "Filter nets and groups by name, device label, identifier or type."
+        },
         "homeTab": {
           "sel": {
             "role": "button",

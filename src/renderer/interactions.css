@@ -48,6 +48,26 @@ button:disabled {
   filter: brightness(1.14);
 }
 
+.cb-network-search {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--borderStrong);
+  border-radius: 5px;
+  background: var(--surfaceInput);
+  color: var(--textBright);
+  font:
+    12px system-ui,
+    sans-serif;
+}
+.cb-network-search::placeholder {
+  color: var(--textMuted);
+}
+.cb-network-search:focus-visible {
+  outline: 2px solid var(--accentBlue);
+  outline-offset: 1px;
+}
+
 .cb-test-bench fieldset {
   display: grid;
   gap: 8px;
