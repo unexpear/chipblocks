@@ -30,7 +30,7 @@
   },
   "screens": {
     "start": {
-      "what": "Project browser / new-project launcher. Left column = categories, middle = templates of the chosen category, right = details + Project name + Create project.",
+      "what": "Project browser. Choose a category or search all built-in templates. My Projects and My templates open saved work directly without the creation form.",
       "reach": [
         {
           "ifVisible": "workspace.homeTab",
@@ -50,18 +50,15 @@
       "ready": [
         {
           "type": "visible",
-          "sel": {
-            "text": "— new project"
-          }
+          "sel": { "testid": "project-browser" }
         },
         {
           "type": "visible",
-          "sel": "start.createProject"
+          "sel": "start.circuit"
         }
       ],
       "region": {
-        "anchor": "— new project",
-        "contains": ["Create project"]
+        "locator": { "testid": "project-browser" }
       },
       "controls": {
         "myProjects": {
@@ -148,6 +145,10 @@
           },
           "does": "Template: empty PCB, initialWorkspace = board (default name MyBoard)."
         },
+        "search": {
+          "sel": { "role": "searchbox", "name": "Search templates" },
+          "does": "Search built-in templates across all categories. Enter selects the first match and focuses the name. Escape clears the search."
+        },
         "projectName": {
           "sel": {
             "role": "textbox",
@@ -161,7 +162,7 @@
             "name": "Create project",
             "exact": true
           },
-          "does": "Opens a workspace tab from the chosen template. Disabled until a template is chosen."
+          "does": "Opens a workspace tab from the chosen template. Requires a template and a nonblank name."
         },
         "openSaved": {
           "sel": {
@@ -208,7 +209,7 @@
             "name": "{label}",
             "exact": true,
             "within": {
-              "css": "[role=\"dialog\"][aria-modal=\"true\"]"
+              "role": "dialog"
             }
           },
           "does": "The confirm button in the delete/remove confirmation."

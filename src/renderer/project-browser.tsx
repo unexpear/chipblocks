@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { tooBigFileToDrawReason } from './canvas-capacity.ts'
 import { type CircuitFile, deserializeCircuit } from './circuit-file.ts'
 import {
@@ -9,7 +9,7 @@ import {
   removeRecentProject,
 } from './recent-projects.ts'
 import { DeviceGlyph } from './symbols.tsx'
-import { isLight, loadTheme, THEME, type ThemeName } from './theme.ts'
+import { isLight, loadTheme, type ThemeName } from './theme.ts'
 import { HelpTip } from './tooltip.tsx'
 import { useContentManager } from './use-content-manager.tsx'
 import { useShortcuts } from './use-shortcuts.tsx'
@@ -20,6 +20,7 @@ import {
   type UserTemplate,
 } from './user-templates.ts'
 import type { WorkspaceMode } from './workspace.ts'
+import './project-browser.css'
 
 /**
  * Project browser (the startup screen) — the front door, modeled on Unreal's project
@@ -55,7 +56,6 @@ type Template = {
   designable?: boolean
   /** Component starters offer a Working-demo / Just-the-part switch; create() picks the -demo or -bare flow. */
   variants?: boolean
-  featured?: boolean
   includes: string[]
   /** Suggested project name when this template is picked, before the user types their own. */
   defaultName?: string
@@ -418,11 +418,16 @@ const CATEGORIES: Category[] = [
   { id: 'system', label: 'System', sub: 'Coming soon', soon: true, templates: [] },
 ]
 
-const ACCENT = THEME.accentBlueDeep
+const STARTERS = CATEGORIES.flatMap((category) =>
+  category.templates.map((template) => ({ ...template, category })),
+)
 
-// Built-in starters the user hid (they don't want them) — persisted per machine. Hiding a shipped
-// template only removes it from view; "restore" brings them all back. (User templates + saved projects
-// are deleted for real.)
+function matchesStarter(t: (typeof STARTERS)[number], words: string[]) {
+  const text = [t.name, t.category.label, t.desc, ...t.includes].join(' ').toLowerCase()
+  return words.every((word) => text.includes(word))
+}
+
+// Hiding a built-in starter is local to this machine. Restore brings it back.
 const HIDDEN_TEMPLATES_KEY = 'chipblocks:hidden-templates'
 function loadHiddenTemplates(): Set<string> {
   try {
@@ -434,45 +439,11 @@ function loadHiddenTemplates(): Set<string> {
   }
 }
 
-function Thumb({
-  glyph,
-  size = 1,
-  light,
-}: {
-  glyph?: string | undefined
-  size?: number
-  light: boolean
-}) {
+function Thumb({ glyph }: { glyph: string | undefined }) {
   return (
-    <div
-      style={{
-        width: 40 * size,
-        height: 40 * size,
-        borderRadius: 6,
-        background: light ? THEME.white : THEME.surfaceBase,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        flex: 'none',
-        overflow: 'hidden',
-      }}
-    >
-      {glyph ? (
-        <div style={{ transform: `scale(${0.62 * size})` }}>
-          <DeviceGlyph definition={glyph} />
-        </div>
-      ) : (
-        <span
-          style={{
-            color: light ? THEME.borderStrong : THEME.textMuted,
-            fontSize: 20 * size,
-            lineHeight: 1,
-          }}
-        >
-          +
-        </span>
-      )}
-    </div>
+    <span className="starter-symbol" aria-hidden="true">
+      {glyph ? <DeviceGlyph definition={glyph} /> : <span>+</span>}
+    </span>
   )
 }
 
@@ -485,10 +456,15 @@ export function ProjectBrowser({
   active?: boolean
 }) {
   const [catId, setCatId] = useState('component')
-  const [tplId, setTplId] = useState('dc-motor')
+  const [tplId, setTplId] = useState('')
   const [depth, setDepth] = useState<'block' | 'design'>('design')
   const [variant, setVariant] = useState<'demo' | 'bare'>('demo')
-  const [name, setName] = useState('MyMotor')
+  const [customName, setCustomName] = useState<string | null>(null)
+  const [hiddenTemplates, setHiddenTemplates] = useState(loadHiddenTemplates)
+  const [search, setSearch] = useState('')
+  const searchInput = useRef<HTMLInputElement>(null)
+  const nameInput = useRef<HTMLInputElement>(null)
+  const confirmDialog = useRef<HTMLDialogElement>(null)
   const [light, setLight] = useState(() => isLight(loadTheme()))
   useEffect(() => {
     const onThemeChange = (event: Event) =>
@@ -496,56 +472,53 @@ export function ProjectBrowser({
     window.addEventListener('chipblocks:theme', onThemeChange)
     return () => window.removeEventListener('chipblocks:theme', onThemeChange)
   }, [])
-  // In a light theme the surfaces/borders use the light tokens and text uses the dark ones —
-  // the same swap the editor does (the browser has no `light` flag of its own otherwise).
-  const BG = light ? THEME.textBright : THEME.surfaceBase
-  const PANEL = light ? THEME.white : THEME.surfaceRaised
-  const BORDER = light ? THEME.textPrimary : THEME.borderSubtle
-  const TEXT = light ? THEME.borderSubtle : THEME.textPrimary
-  const MUTED = light ? THEME.borderStrong : THEME.textMuted
-  const ACCENT_TEXT = light ? THEME.accentBlueDeep : THEME.accentBlueSoft
   // Settings ▸ Shortcuts works here too (not only in the editor).
   const { panel: shortcutsPanel } = useShortcuts(light, active)
   const { panel: contentManagerPanel } = useContentManager(light, active)
 
-  const [nameEdited, setNameEdited] = useState(false)
-  const category = useMemo(() => CATEGORIES.find((c) => c.id === catId), [catId])
-  const template = useMemo(
-    () => category?.templates.find((t) => t.id === tplId) ?? null,
-    [category, tplId],
+  const category = CATEGORIES.find((c) => c.id === catId)
+  const browsing = Boolean(category?.templates.length)
+  const query = search.trim().toLowerCase()
+  const words = query.split(/\s+/)
+  const starters = STARTERS.filter((t) =>
+    query ? matchesStarter(t, words) : t.category.id === catId,
   )
-
-  // A sensible starting name for a template — its own `defaultName`, else "My" + the template name. Only
-  // applied while the user hasn't typed their own, so switching Transformer ▸ Relay re-suggests, but a
-  // hand-typed name is left alone.
-  const defaultNameFor = (t?: Template | null) =>
-    t?.defaultName ?? `My${(t?.name ?? 'Project').replace(/[^A-Za-z0-9]/g, '')}`
-  const suggestName = (t?: Template | null) => {
-    if (!nameEdited) setName(defaultNameFor(t))
+  const visible = starters.filter((t) => !hiddenTemplates.has(t.id))
+  if (query) {
+    visible.sort(
+      (a, b) =>
+        Number(b.name.toLowerCase().includes(query)) - Number(a.name.toLowerCase().includes(query)),
+    )
   }
+  const hiddenCount = starters.length - visible.length
+  const template = visible.find((t) => t.id === tplId)
+  const name = template ? (customName ?? template.defaultName ?? template.name) : ''
+  const canCreate = template !== undefined && name.trim().length > 0
 
-  const pickCategory = (c: Category) => {
-    setCatId(c.id)
-    const first = c.templates[0]
-    setTplId(first?.id ?? '')
+  const pickTemplate = (id: string) => {
+    setTplId(id)
     setDepth('design')
     setVariant('demo')
-    suggestName(first)
-    if (c.id === 'recent') refreshProjects() // re-scan + pick up anything saved since mount
-    if (c.id === 'my-templates') refreshTemplates() // pick up anything saved since mount
+  }
+  const pickCategory = (c: Category) => {
+    setSearch('')
+    setOpenRefusal(null)
+    setCatId(c.id)
+    pickTemplate(c.templates[0]?.id ?? '')
+    if (c.id === 'my-templates') refreshTemplates()
   }
 
   const create = () => {
-    if (!template) return
-    // A component starter opens either its wired demo or the bare part (the -demo / -bare flow).
+    if (!template || !canCreate) return
     const templateId = template.variants ? `${template.id}-${variant}` : template.id
     onCreate({
       template: templateId,
       templateName: template.name,
-      name,
+      name: name.trim(),
       depth,
       ...(template.initialWorkspace ? { initialWorkspace: template.initialWorkspace } : {}),
     })
+    setCustomName(null)
   }
 
   // Why the last attempt to open something did not open it. Shown on the launcher itself, because a
@@ -557,25 +530,40 @@ export function ProjectBrowser({
   const [scanning, setScanning] = useState(false)
   // Auto-discover saved projects on disk and merge them with the remembered list (an explicitly-saved
   // project keeps its name + save time; the rest come from the scan). Deduped by path, newest first.
-  const refreshProjects = () => {
+  const latestScan = useRef(0)
+  const refreshProjects = useCallback(() => {
+    const request = ++latestScan.current
     setRecents(listRecentProjects())
     const scan = window.chipblocks?.scanProjects
     if (scan === undefined) return
     setScanning(true)
     void scan()
       .then((scanned) => {
+        if (request !== latestScan.current) return
         const byPath = new Map<string, RecentProject>()
         for (const p of scanned)
           byPath.set(p.path, { name: p.name, path: p.path, savedAt: p.savedAt })
         for (const p of listRecentProjects()) byPath.set(p.path, p) // remembered entry wins
         setRecents([...byPath.values()].sort((a, b) => b.savedAt - a.savedAt))
       })
-      .finally(() => setScanning(false))
-  }
-  // biome-ignore lint/correctness/useExhaustiveDependencies: one-time scan on mount; refreshProjects is stable enough here
-  useEffect(() => {
-    refreshProjects()
+      .catch((error: unknown) => {
+        if (request !== latestScan.current) return
+        setOpenRefusal({
+          title: 'Could not scan your folders',
+          reason: `Showing recent projects only. ${String(error)}`,
+        })
+      })
+      .finally(() => {
+        if (request === latestScan.current) setScanning(false)
+      })
   }, [])
+  useEffect(() => {
+    if (!active || catId !== 'recent') return
+    refreshProjects()
+    return () => {
+      latestScan.current++
+    }
+  }, [active, catId, refreshProjects])
 
   // "My templates": the starters you saved with File ▸ Save as Template (~/.chipblocks/user-templates.json).
   // Picking one opens a FRESH project from its saved circuit (no path → a first Save asks where to put it).
@@ -729,9 +717,10 @@ export function ProjectBrowser({
     onConfirm: () => void
   } | null>(null)
 
-  // Built-in starters the user chose to remove — hidden (persisted), not deleted; a restore link
-  // per category brings them back.
-  const [hiddenTemplates, setHiddenTemplates] = useState<Set<string>>(() => loadHiddenTemplates())
+  useEffect(() => {
+    if (confirmDelete) confirmDialog.current?.showModal()
+  }, [confirmDelete])
+
   const persistHidden = (next: Set<string>) => {
     setHiddenTemplates(next)
     try {
@@ -752,760 +741,416 @@ export function ProjectBrowser({
     persistHidden(next)
   }
 
-  // The design-depth preview is THIS template's own internals (a transformer's core + windings, a relay's
-  // coil + contacts, …) — not the motor's. Falls back to a generic materials-first preview.
-  const depthFields = depth === 'design' ? GENERIC_DESIGN : GENERIC_BLOCK
-  const depthNote =
-    depth === 'design'
-      ? '↓ the terminal behaviour derives from these'
-      : 'Type the headline numbers; skip the internals.'
+  const clearSearch = () => {
+    setSearch('')
+    searchInput.current?.focus()
+  }
+  const preview = template?.designable
+    ? depth === 'design'
+      ? GENERIC_DESIGN
+      : GENERIC_BLOCK
+    : null
+  const canOpen = window.chipblocks?.openCircuitDialog !== undefined
 
   return (
-    <div
-      style={{
-        height: '100%',
-        width: '100%',
-        background: BG,
-        color: TEXT,
-        display: 'flex',
-        flexDirection: 'column',
-        fontFamily: 'system-ui, sans-serif',
-        overflow: 'hidden',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          padding: '12px 18px',
-          borderBottom: `1px solid ${BORDER}`,
-        }}
-      >
-        <div
-          style={{
-            width: 24,
-            height: 24,
-            borderRadius: 6,
-            border: `1.5px solid ${ACCENT}`,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: ACCENT_TEXT,
-            fontSize: 13,
-            fontWeight: 700,
-          }}
-        >
-          C
-        </div>
-        <span style={{ fontSize: 15, fontWeight: 600 }}>ChipBlocks</span>
-        <span style={{ fontSize: 14, color: MUTED }}>— new project</span>
-      </div>
+    <>
+      <div className="cb-launcher" data-light={light} data-testid="project-browser">
+        <header className="launcher-header">
+          <span aria-hidden="true" className="launcher-logo">
+            C
+          </span>
+          <strong>ChipBlocks</strong>
+          <span className="launcher-context">/ {browsing ? 'New project' : category?.label}</span>
+          {browsing && (
+            <div className="launcher-search">
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                aria-hidden="true"
+              >
+                <circle cx="6.5" cy="6.5" r="4.8" />
+                <path d="m10 10 4.5 4.5" />
+              </svg>
+              <input
+                type="search"
+                ref={searchInput}
+                value={search}
+                aria-label="Search templates"
+                placeholder="Search all templates"
+                onChange={(event) => setSearch(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return
+                  if (event.key === 'Escape') clearSearch()
+                  if (event.key === 'Enter' && visible[0]) {
+                    pickTemplate(visible[0].id)
+                    requestAnimationFrame(() => nameInput.current?.select())
+                  }
+                }}
+              />
+              {search && (
+                <button
+                  type="button"
+                  className="launcher-x"
+                  aria-label="Clear search"
+                  onClick={clearSearch}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
+        </header>
 
-      <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-        <div
-          style={{
-            width: 220,
-            flex: 'none',
-            borderRight: `1px solid ${BORDER}`,
-            background: PANEL,
-            padding: 10,
-            overflowY: 'auto',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 4,
-          }}
-        >
-          {CATEGORIES.map((c) => {
-            const on = c.id === catId
-            return (
+        <div className="launcher-content">
+          <nav aria-label="Project categories" className="launcher-categories">
+            {CATEGORIES.map((c) => (
               <button
                 key={c.id}
                 type="button"
                 onClick={() => pickCategory(c)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  textAlign: 'left',
-                  padding: '9px 10px',
-                  borderRadius: 7,
-                  border: `1px solid ${on ? ACCENT : 'transparent'}`,
-                  background: on ? 'rgba(90,134,216,0.16)' : 'transparent',
-                  color: TEXT,
-                  cursor: 'pointer',
-                  opacity: c.soon ? 0.55 : 1,
-                }}
+                aria-pressed={!query && c.id === catId}
+                aria-label={`${c.label} ${c.sub}`}
               >
-                <span>
-                  <div style={{ fontSize: 13.5, color: on ? ACCENT_TEXT : TEXT }}>{c.label}</div>
-                  <div style={{ fontSize: 11.5, color: MUTED }}>{c.sub}</div>
-                </span>
+                {c.label}
+                <span>{c.sub}</span>
               </button>
-            )
-          })}
-        </div>
-
-        <div
-          style={{
-            flex: 1,
-            minWidth: 0,
-            padding: 18,
-            overflowY: 'auto',
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))',
-            gap: 14,
-            alignContent: 'start',
-          }}
-        >
-          {openRefusal !== null ? (
-            <div
-              data-testid="open-refusal"
-              style={{
-                gridColumn: '1 / -1',
-                padding: '12px 14px',
-                borderRadius: 8,
-                border: `1px solid ${THEME.statusDanger}`,
-                background: PANEL,
-                color: TEXT,
-                fontSize: 12.5,
-                lineHeight: 1.55,
-              }}
-            >
-              <div style={{ fontWeight: 600, marginBottom: 4 }}>{openRefusal.title}</div>
-              <div style={{ color: MUTED }}>{openRefusal.reason}</div>
-              <button
-                type="button"
-                onClick={() => setOpenRefusal(null)}
-                style={{
-                  all: 'unset',
-                  cursor: 'pointer',
-                  marginTop: 8,
-                  color: ACCENT_TEXT,
-                  textDecoration: 'underline',
-                }}
-              >
-                Dismiss
-              </button>
-            </div>
-          ) : null}
-          {catId === 'recent' ? (
-            <div
-              style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 12 }}
-            >
-              <button
-                type="button"
-                onClick={() => void openDialog()}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  padding: '12px 14px',
-                  borderRadius: 8,
-                  border: `1px dashed ${BORDER}`,
-                  background: PANEL,
-                  color: TEXT,
-                  cursor: 'pointer',
-                  fontSize: 13,
-                }}
-              >
-                <span style={{ fontSize: 18, color: ACCENT }}>+</span>
-                Open a saved project… <span style={{ color: MUTED }}>(.chipblocks file)</span>
-              </button>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  fontSize: 11,
-                  color: MUTED,
-                }}
-              >
-                {scanning
-                  ? 'Scanning your folders for saved projects…'
-                  : `Found in Documents / Desktop / Downloads · ${recents.length} project${recents.length === 1 ? '' : 's'}`}
-                <HelpTip helpId="browser.rescan">
-                  <button
-                    type="button"
-                    onClick={() => refreshProjects()}
-                    style={{
-                      all: 'unset',
-                      cursor: 'pointer',
-                      color: ACCENT_TEXT,
-                      textDecoration: 'underline',
-                    }}
-                  >
-                    rescan
-                  </button>
-                </HelpTip>
+            ))}
+          </nav>
+          <section className="launcher-list" aria-label="Project choices" key={catId + query}>
+            {openRefusal && (
+              <div data-testid="open-refusal" role="alert" className="launcher-refusal">
+                <strong>{openRefusal.title}</strong>
+                <p>{openRefusal.reason}</p>
+                <button
+                  type="button"
+                  className="launcher-link"
+                  onClick={() => setOpenRefusal(null)}
+                >
+                  Dismiss
+                </button>
               </div>
-              {recents.length === 0 ? (
-                <div style={{ color: MUTED, fontSize: 13, padding: '20px 4px' }}>
-                  {scanning
-                    ? 'Looking for .chipblocks files…'
-                    : 'No saved projects found. Create one from a template and save it (File ▸ Save), or use “Open a saved project…” above — it will appear here to reopen.'}
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {recents.map((rp) => (
-                    <div
-                      key={rp.path}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 10,
-                        padding: '8px 12px',
-                        borderRadius: 6,
-                        border: `1px solid ${BORDER}`,
-                        background: PANEL,
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void reopenRecent(rp)}
-                        style={{
-                          all: 'unset',
-                          cursor: 'pointer',
-                          flex: 1,
-                          minWidth: 0,
-                          color: TEXT,
-                        }}
-                      >
-                        <div
-                          style={{
-                            fontSize: 13,
-                            color: TEXT,
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          }}
-                        >
-                          {rp.name}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 11,
-                            color: MUTED,
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          }}
-                        >
-                          {rp.path}
-                        </div>
-                      </button>
-                      <HelpTip helpId="browser.removeRecent">
-                        <button
-                          type="button"
-                          aria-label="Remove from the list"
-                          onClick={() =>
-                            setConfirmDelete({
-                              name: rp.name,
-                              detail: 'It comes off this list — the saved file itself is kept.',
-                              label: 'Remove',
-                              onConfirm: () => dropRecent(rp.path),
-                            })
-                          }
-                          style={{
-                            all: 'unset',
-                            cursor: 'pointer',
-                            color: MUTED,
-                            fontSize: 15,
-                            padding: '0 4px',
-                          }}
-                        >
-                          ×
-                        </button>
-                      </HelpTip>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : catId === 'my-templates' ? (
-            <div
-              style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 12 }}
-            >
-              <div style={{ fontSize: 11, color: MUTED, lineHeight: 1.5 }}>
-                Saved from any project with <strong>File ▸ Save as Template</strong> — pick one to
-                start a fresh project from it (your own blocks come along).
-              </div>
-              {userTemplates.length === 0 ? (
-                <div style={{ color: MUTED, fontSize: 13, padding: '20px 4px', lineHeight: 1.6 }}>
-                  No saved templates yet. Open a project, wire it up, then choose File ▸ Save as
-                  Template — it will appear here to start new projects from.
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {userTemplates.map((t) => (
-                    <div
-                      key={t.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 10,
-                        padding: '8px 12px',
-                        borderRadius: 6,
-                        border: `1px solid ${BORDER}`,
-                        background: PANEL,
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => startTemplate(t)}
-                        style={{
-                          all: 'unset',
-                          cursor: 'pointer',
-                          flex: 1,
-                          minWidth: 0,
-                          color: TEXT,
-                        }}
-                      >
-                        <div style={{ fontSize: 13, color: TEXT }}>{t.name}</div>
-                        <div style={{ fontSize: 11, color: MUTED }}>
-                          {t.circuit.nodes.length} part{t.circuit.nodes.length === 1 ? '' : 's'} ·{' '}
-                          {t.workspace}
-                        </div>
-                      </button>
-                      <HelpTip helpId="browser.deleteTemplate">
-                        <button
-                          type="button"
-                          data-action="delete-template"
-                          aria-label="Delete this template"
-                          onClick={() =>
-                            setConfirmDelete({
-                              name: t.name,
-                              detail: 'This removes it from My templates for good.',
-                              label: 'Delete',
-                              onConfirm: () => deleteTemplate(t.id),
-                            })
-                          }
-                          style={{
-                            all: 'unset',
-                            cursor: 'pointer',
-                            color: MUTED,
-                            fontSize: 15,
-                            padding: '0 4px',
-                          }}
-                        >
-                          ×
-                        </button>
-                      </HelpTip>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : category && category.templates.length > 0 ? (
-            <>
-              {category.templates.some((t) => hiddenTemplates.has(t.id)) ? (
-                <div style={{ gridColumn: '1 / -1', fontSize: 11, color: MUTED }}>
-                  {category.templates.filter((t) => hiddenTemplates.has(t.id)).length} hidden ·{' '}
-                  <button
-                    type="button"
-                    onClick={() => restoreTemplates(category.templates.map((t) => t.id))}
-                    style={{
-                      all: 'unset',
-                      cursor: 'pointer',
-                      color: ACCENT_TEXT,
-                      textDecoration: 'underline',
-                    }}
-                  >
-                    restore
-                  </button>
-                </div>
-              ) : null}
-              {category.templates
-                .filter((t) => !hiddenTemplates.has(t.id))
-                .map((t) => {
-                  const on = t.id === tplId
-                  // The blank/empty starts stay — you always need a clean canvas to begin from.
-                  const hideable = !t.id.startsWith('blank')
-                  return (
-                    <div key={t.id} style={{ position: 'relative' }}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTplId(t.id)
-                          setDepth('design')
-                          setVariant('demo')
-                          suggestName(t)
-                        }}
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 10,
-                          alignItems: 'flex-start',
-                          padding: 12,
-                          borderRadius: 8,
-                          border: t.featured
-                            ? `2px solid ${ACCENT}`
-                            : `1px solid ${on ? ACCENT : BORDER}`,
-                          background: on ? 'rgba(90,134,216,0.16)' : PANEL,
-                          color: TEXT,
-                          cursor: 'pointer',
-                          width: '100%',
-                          boxSizing: 'border-box',
-                        }}
-                      >
-                        <Thumb glyph={t.glyph} size={1.2} light={light} />
-                        <span style={{ fontSize: 13, color: on ? ACCENT_TEXT : TEXT }}>
-                          {t.name}
-                        </span>
-                      </button>
-                      {hideable ? (
-                        <HelpTip helpId="browser.hideStarter">
-                          <button
-                            type="button"
-                            aria-label="Hide this starter"
-                            onClick={() =>
-                              setConfirmDelete({
-                                name: t.name,
-                                detail: 'It’s hidden from your starters — Restore brings it back.',
-                                label: 'Hide',
-                                onConfirm: () => hideTemplate(t.id),
-                              })
-                            }
-                            style={{
-                              position: 'absolute',
-                              top: 6,
-                              right: 6,
-                              zIndex: 1,
-                              background: 'none',
-                              border: 'none',
-                              cursor: 'pointer',
-                              color: MUTED,
-                              fontSize: 15,
-                              lineHeight: 1,
-                              padding: '2px 6px',
-                              borderRadius: 4,
-                            }}
-                          >
-                            ×
-                          </button>
-                        </HelpTip>
-                      ) : null}
-                    </div>
-                  )
-                })}
-            </>
-          ) : (
-            <div
-              style={{
-                gridColumn: '1 / -1',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 10,
-                color: MUTED,
-                textAlign: 'center',
-                padding: 40,
-                fontSize: 13,
-                lineHeight: 1.6,
-              }}
-            >
-              <div style={{ fontSize: 15, fontWeight: 600, color: TEXT }}>System — coming soon</div>
-              <div style={{ maxWidth: 460 }}>
-                System-level design — assemblies, enclosures and firmware wired across several
-                boards — arrives as ChipBlocks grows up the stack. For now, design at the Circuit,
-                Component, Board and Chip levels and move between them with the breadcrumb.
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div
-          style={{
-            width: 280,
-            flex: 'none',
-            borderLeft: `1px solid ${BORDER}`,
-            background: PANEL,
-            padding: 16,
-            overflowY: 'auto',
-          }}
-        >
-          {template ? (
-            <>
-              <Thumb glyph={template.glyph} size={1.7} light={light} />
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '14px 0 0' }}>
-                <span style={{ fontSize: 17, fontWeight: 600 }}>{template.name}</span>
-                {template.featured ? (
-                  <span
-                    style={{
-                      fontSize: 11,
-                      padding: '2px 8px',
-                      borderRadius: 6,
-                      background: 'rgba(90,134,216,0.18)',
-                      color: ACCENT_TEXT,
-                    }}
-                  >
-                    Featured
+            )}
+            {catId === 'recent' ? (
+              <>
+                <h1>My Projects</h1>
+                <button
+                  type="button"
+                  className="launcher-open"
+                  disabled={!canOpen}
+                  onClick={() => void openDialog()}
+                >
+                  Open a saved project… <span>(.chipblocks file)</span>
+                </button>
+                <div className="launcher-summary" aria-live="polite">
+                  <span>
+                    {scanning
+                      ? 'Scanning your folders for saved projects…'
+                      : !canOpen
+                        ? 'Open the desktop app to browse files on this computer.'
+                        : `Found in Documents / Desktop / Downloads · ${recents.length} project${recents.length === 1 ? '' : 's'}`}
                   </span>
-                ) : null}
-              </div>
-              <p style={{ fontSize: 13, color: MUTED, lineHeight: 1.55, margin: '6px 0 14px' }}>
-                {template.desc}
-              </p>
-
-              {template.designable ? (
-                <div style={{ marginBottom: 14 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
-                    Design depth
-                  </div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      border: `1px solid ${BORDER}`,
-                      borderRadius: 7,
-                      overflow: 'hidden',
-                    }}
-                  >
-                    {(['block', 'design'] as const).map((d) => (
+                  <HelpTip helpId="browser.rescan">
+                    <button
+                      type="button"
+                      className="launcher-link"
+                      disabled={!window.chipblocks?.scanProjects || scanning}
+                      onClick={refreshProjects}
+                    >
+                      rescan
+                    </button>
+                  </HelpTip>
+                </div>
+                {!recents.length && !scanning && canOpen && (
+                  <p>
+                    No saved projects found. Choose a template, then use File ▸ Save Circuit to save
+                    your work here.
+                  </p>
+                )}
+                {recents.map((rp) => (
+                  <div key={rp.path} className="launcher-row">
+                    <button type="button" onClick={() => void reopenRecent(rp)}>
+                      {rp.name}
+                      <span>{rp.path}</span>
+                    </button>
+                    <HelpTip helpId="browser.removeRecent">
                       <button
-                        key={d}
                         type="button"
-                        onClick={() => setDepth(d)}
-                        style={{
-                          flex: 1,
-                          padding: '7px 4px',
-                          fontSize: 12,
-                          border: 'none',
-                          cursor: 'pointer',
-                          background: depth === d ? 'rgba(90,134,216,0.2)' : 'transparent',
-                          color: depth === d ? ACCENT_TEXT : MUTED,
-                          fontWeight: depth === d ? 600 : 400,
-                        }}
+                        className="launcher-x"
+                        aria-label="Remove from the list"
+                        onClick={() =>
+                          setConfirmDelete({
+                            name: rp.name,
+                            detail:
+                              'The saved file stays on disk. A folder scan may find it again.',
+                            label: 'Remove',
+                            onConfirm: () => dropRecent(rp.path),
+                          })
+                        }
                       >
-                        {d === 'block' ? 'Use as a block' : 'Design it'}
+                        ×
                       </button>
-                    ))}
+                    </HelpTip>
                   </div>
-                  <div style={{ marginTop: 8 }}>
-                    {depthFields.map(([label, value]) => (
-                      <div
-                        key={label}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 8,
-                          fontSize: 12,
-                          color: MUTED,
-                          padding: '3px 0',
-                        }}
+                ))}
+              </>
+            ) : catId === 'my-templates' ? (
+              <>
+                <h1>My templates</h1>
+                {userTemplates.length === 0 ? (
+                  <p>
+                    No saved templates yet. Open a project and choose File ▸ Save as Template in the
+                    desktop app to reuse it here.
+                  </p>
+                ) : (
+                  <p>
+                    Choose a template to start a new project with a copy of its parts and wiring.
+                  </p>
+                )}
+                {userTemplates.map((t) => (
+                  <div key={t.id} className="launcher-row">
+                    <button type="button" onClick={() => startTemplate(t)}>
+                      {t.name}
+                      <span>
+                        {t.circuit.nodes.length} part{t.circuit.nodes.length === 1 ? '' : 's'} ·{' '}
+                        {t.workspace}
+                      </span>
+                    </button>
+                    <HelpTip helpId="browser.deleteTemplate">
+                      <button
+                        type="button"
+                        className="launcher-x"
+                        data-action="delete-template"
+                        aria-label="Delete this template"
+                        onClick={() =>
+                          setConfirmDelete({
+                            name: t.name,
+                            detail: 'This removes it from My templates for good.',
+                            label: 'Delete',
+                            onConfirm: () => deleteTemplate(t.id),
+                          })
+                        }
                       >
-                        <span>{label}</span>
-                        <span
-                          style={{
-                            color: TEXT,
-                            background: light ? THEME.white : THEME.surfaceBase,
-                            border: `1px solid ${BORDER}`,
-                            borderRadius: 6,
-                            padding: '3px 8px',
-                          }}
+                        ×
+                      </button>
+                    </HelpTip>
+                  </div>
+                ))}
+              </>
+            ) : browsing ? (
+              <>
+                <div className="launcher-summary" aria-live="polite">
+                  <h1>{query ? 'Search results' : `${category?.label} templates`}</h1>
+                  <span>
+                    {visible.length} {query ? 'across all categories' : 'available'}
+                  </span>
+                  {hiddenCount > 0 && (
+                    <button
+                      type="button"
+                      className="launcher-link"
+                      onClick={() => restoreTemplates(starters.map((t) => t.id))}
+                    >
+                      Restore {hiddenCount} hidden
+                    </button>
+                  )}
+                </div>
+                {visible.length === 0 ? (
+                  <div className="launcher-empty">
+                    <strong>No matching templates</strong>
+                    <p>Try a part name like “motor” or a circuit like “voltage divider”.</p>
+                    <button type="button" className="launcher-link" onClick={clearSearch}>
+                      Show {category?.label} templates
+                    </button>
+                  </div>
+                ) : (
+                  <div className="launcher-grid">
+                    {visible.map((t) => (
+                      <div key={t.id} className="launcher-cell">
+                        <button
+                          type="button"
+                          className="launcher-starter"
+                          aria-label={t.name}
+                          aria-pressed={t.id === tplId}
+                          onClick={() => pickTemplate(t.id)}
                         >
-                          {value}
-                        </span>
+                          <Thumb glyph={t.glyph} />
+                          <span>{t.name}</span>
+                          {query && <small>{t.category.label}</small>}
+                        </button>
+                        {!t.id.startsWith('blank') && (
+                          <HelpTip helpId="browser.hideStarter">
+                            <button
+                              type="button"
+                              className="launcher-x"
+                              aria-label={`Hide ${t.name}`}
+                              onClick={() =>
+                                setConfirmDelete({
+                                  name: t.name,
+                                  detail: 'You can restore this starter from its category.',
+                                  label: 'Hide',
+                                  onConfirm: () => hideTemplate(t.id),
+                                })
+                              }
+                            >
+                              ×
+                            </button>
+                          </HelpTip>
+                        )}
                       </div>
                     ))}
-                    <div style={{ fontSize: 11, color: ACCENT_TEXT, marginTop: 6 }}>
-                      {depthNote}
-                    </div>
                   </div>
+                )}
+              </>
+            ) : (
+              <>
+                <h1>System — coming soon</h1>
+                <p>
+                  System projects will connect several boards in one design. You can already design
+                  circuits, components, boards and chips.
+                </p>
+              </>
+            )}
+          </section>
+          {browsing && (
+            <aside className="launcher-details" aria-label="Template details" key={template?.id}>
+              {template ? (
+                <div>
+                  <Thumb glyph={template.glyph} />
+                  <h2>{template.name}</h2>
+                  <p>{template.desc}</p>
+                  {preview && (
+                    <>
+                      <h3>Design depth</h3>
+                      <div className="launcher-options">
+                        {(['block', 'design'] as const).map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            aria-pressed={depth === d}
+                            onClick={() => setDepth(d)}
+                          >
+                            {d === 'block' ? 'Use as a block' : 'Design it'}
+                          </button>
+                        ))}
+                      </div>
+                      <dl>
+                        {preview.map(([label, value]) => (
+                          <div key={label}>
+                            <dt>{label}</dt>
+                            <dd>{value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </>
+                  )}
+                  {template.variants && (
+                    <>
+                      <h3>Open as</h3>
+                      <div className="launcher-options">
+                        {(['demo', 'bare'] as const).map((v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            aria-pressed={variant === v}
+                            onClick={() => setVariant(v)}
+                          >
+                            {v === 'demo' ? 'Working demo' : 'Just the part'}
+                          </button>
+                        ))}
+                      </div>
+                      <p>
+                        {variant === 'demo'
+                          ? 'Start with an example circuit already wired.'
+                          : 'Place only the part so you can wire it yourself.'}
+                      </p>
+                    </>
+                  )}
+                  <h3>Includes</h3>
+                  <ul>
+                    {template.includes.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
                 </div>
-              ) : null}
-
-              {template.variants ? (
-                <div style={{ marginBottom: 14 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>Open as</div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      border: `1px solid ${BORDER}`,
-                      borderRadius: 7,
-                      overflow: 'hidden',
-                    }}
-                  >
-                    {(['demo', 'bare'] as const).map((v) => (
+              ) : (
+                <>
+                  <h2>Template details</h2>
+                  <p>Pick a template to see its details.</p>
+                  {!query && !hiddenTemplates.has('led-resistor') && (
+                    <div className="launcher-example">
+                      <Thumb glyph="led" />
+                      <h3>First circuit?</h3>
+                      <p>
+                        Start with a wired LED and resistor. Check the current or try a different
+                        resistance.
+                      </p>
                       <button
-                        key={v}
                         type="button"
-                        onClick={() => setVariant(v)}
-                        style={{
-                          flex: 1,
-                          padding: '7px 4px',
-                          fontSize: 12,
-                          border: 'none',
-                          cursor: 'pointer',
-                          background: variant === v ? 'rgba(90,134,216,0.2)' : 'transparent',
-                          color: variant === v ? ACCENT_TEXT : MUTED,
-                          fontWeight: variant === v ? 600 : 400,
+                        className="launcher-link"
+                        onClick={() => {
+                          setCatId('circuit')
+                          pickTemplate('led-resistor')
                         }}
                       >
-                        {v === 'demo' ? 'Working demo' : 'Just the part'}
+                        Choose LED example →
                       </button>
-                    ))}
-                  </div>
-                  <div style={{ fontSize: 11, color: ACCENT_TEXT, marginTop: 6, lineHeight: 1.5 }}>
-                    {variant === 'demo'
-                      ? 'Comes wired to a driver so it runs — flip the switch and watch it work.'
-                      : 'Drops the part alone on the canvas, ready to wire up and design.'}
-                  </div>
-                </div>
-              ) : null}
-
-              <div style={{ fontSize: 12.5, fontWeight: 600, margin: '4px 0 6px' }}>Includes</div>
-              <ul style={{ margin: 0, padding: 0, listStyle: 'none' }}>
-                {template.includes.map((i) => (
-                  <li
-                    key={i}
-                    style={{
-                      fontSize: 12,
-                      color: MUTED,
-                      padding: '3px 0',
-                      display: 'flex',
-                      gap: 7,
-                    }}
-                  >
-                    <span style={{ color: ACCENT_TEXT }}>·</span>
-                    {i}
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            <p style={{ fontSize: 13, color: MUTED }}>Pick a template to see its details.</p>
+                    </div>
+                  )}
+                </>
+              )}
+            </aside>
           )}
         </div>
-      </div>
 
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 12,
-          padding: '12px 18px',
-          borderTop: `1px solid ${BORDER}`,
-        }}
-      >
-        <span style={{ fontSize: 13, color: MUTED }}>Name</span>
-        <input
-          value={name}
-          onChange={(e) => {
-            setName(e.target.value)
-            setNameEdited(true)
-          }}
-          aria-label="Project name"
-          style={{
-            width: 200,
-            padding: '7px 10px',
-            borderRadius: 7,
-            border: `1px solid ${BORDER}`,
-            background: light ? THEME.white : THEME.surfaceBase,
-            color: TEXT,
-            fontSize: 13,
-            outline: 'none',
-          }}
-        />
-        <button
-          type="button"
-          onClick={create}
-          disabled={!template}
-          style={{
-            marginLeft: 'auto',
-            padding: '9px 20px',
-            borderRadius: 7,
-            border: `1px solid ${ACCENT}`,
-            background: template ? ACCENT : BORDER,
-            color: template ? THEME.surfaceDeep : MUTED,
-            fontSize: 13.5,
-            fontWeight: 600,
-            cursor: template ? 'pointer' : 'default',
-          }}
-        >
-          Create project
-        </button>
-      </div>
-      {confirmDelete !== null ? (
-        // biome-ignore lint/a11y/noStaticElementInteractions: a full-screen modal backdrop overlay is not a semantic control; the dialog itself is the inner element below
-        // biome-ignore lint/a11y/useKeyWithClickEvents: the backdrop click is a mouse-only convenience (click outside to dismiss); the modal is keyboard-dismissable via its Cancel button
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 100,
-            background: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          // Close only when the backdrop ITSELF is clicked, not a click that bubbled up from the dialog
-          // body — this replaces an inner stopPropagation handler (which had no keyboard equivalent).
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setConfirmDelete(null)
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            style={{
-              width: 380,
-              maxWidth: '90vw',
-              background: PANEL,
-              border: `1px solid ${BORDER}`,
-              borderRadius: 12,
-              padding: 20,
-              color: TEXT,
-              boxShadow: '0 12px 40px rgba(0,0,0,0.5)',
+        {browsing && (
+          <form
+            className="launcher-create"
+            onSubmit={(event) => {
+              event.preventDefault()
+              create()
             }}
           >
-            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 8 }}>
+            <label>
+              Project name
+              <input
+                ref={nameInput}
+                value={name}
+                disabled={!template}
+                placeholder={template ? 'Enter a project name' : 'Choose a template first'}
+                onChange={(event) => setCustomName(event.target.value)}
+              />
+            </label>
+            <button type="submit" disabled={!canCreate}>
+              Create project
+            </button>
+          </form>
+        )}
+        {confirmDelete && (
+          <dialog
+            ref={confirmDialog}
+            aria-labelledby="launcher-confirm-title"
+            aria-modal="true"
+            onClose={() => setConfirmDelete(null)}
+            className="launcher-confirm"
+          >
+            <h2 id="launcher-confirm-title">
               {confirmDelete.label} “{confirmDelete.name}”?
-            </div>
-            <div style={{ fontSize: 13, color: MUTED, lineHeight: 1.5, marginBottom: 18 }}>
-              {confirmDelete.detail}
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(null)}
-                style={{
-                  padding: '8px 16px',
-                  borderRadius: 7,
-                  border: `1px solid ${BORDER}`,
-                  background: 'transparent',
-                  color: TEXT,
-                  fontSize: 13,
-                  cursor: 'pointer',
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  confirmDelete.onConfirm()
-                  setConfirmDelete(null)
-                }}
-                style={{
-                  padding: '8px 16px',
-                  borderRadius: 7,
-                  border: '1px solid #c0392b',
-                  background: '#c0392b',
-                  color: '#fff',
-                  fontSize: 13,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
+            </h2>
+            <p>{confirmDelete.detail}</p>
+            <form method="dialog">
+              <button type="submit">Cancel</button>
+              <button type="submit" onClick={confirmDelete.onConfirm}>
                 {confirmDelete.label}
               </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+            </form>
+          </dialog>
+        )}
+      </div>
       {shortcutsPanel}
       {contentManagerPanel}
-    </div>
+    </>
   )
 }

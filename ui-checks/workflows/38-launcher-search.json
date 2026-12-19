@@ -1,0 +1,118 @@
+{
+  "name": "launcher-search",
+  "title": "Small window: find starters across categories, choose a project and create it with the keyboard",
+  "covers": ["start", "workspace"],
+  "viewport": { "width": 640, "height": 600 },
+  "steps": [
+    {
+      "id": "narrow-launcher",
+      "title": "No stale name on launch, first tile is reachable",
+      "screen": "start",
+      "do": { "open": "start" },
+      "expect": [
+        { "type": "value", "sel": "start.projectName", "equals": "", "id": "no-stale-name" },
+        { "type": "pressed", "sel": "start.component", "value": true, "id": "component" }
+      ]
+    },
+    {
+      "id": "pick-component",
+      "title": "Both starter and variant are clickable in a narrow window",
+      "screen": "start",
+      "do": [
+        { "click": { "role": "button", "name": "DC motor", "exact": true } },
+        { "click": { "role": "button", "name": "Just the part" } }
+      ],
+      "expect": [
+        { "type": "value", "sel": "start.projectName", "equals": "MyMotor", "id": "name" },
+        {
+          "type": "pressed",
+          "sel": { "role": "button", "name": "Just the part" },
+          "value": true,
+          "id": "bare"
+        }
+      ]
+    },
+    {
+      "id": "no-matches",
+      "title": "Filtering out the selection blocks creation and explains the empty result",
+      "screen": "start",
+      "do": { "fill": "start.search", "value": "unlisted project 987" },
+      "expect": [
+        { "type": "visible", "sel": { "text": "No matching templates" }, "id": "no-match" },
+        { "type": "disabled", "sel": "start.createProject", "id": "disabled" }
+      ]
+    },
+    {
+      "id": "escape-search",
+      "title": "Escape restores the original category and selection",
+      "screen": "start",
+      "do": { "press": "Escape" },
+      "expect": [
+        { "type": "value", "sel": "start.search", "equals": "", "id": "search-cleared" },
+        { "type": "pressed", "sel": "start.component", "value": true, "id": "category-restored" },
+        {
+          "type": "value",
+          "sel": "start.projectName",
+          "equals": "MyMotor",
+          "id": "starter-restored"
+        }
+      ]
+    },
+    {
+      "id": "saved-work",
+      "title": "Saved projects have their own file chooser without new-project controls",
+      "screen": "start",
+      "do": { "click": "start.myProjects" },
+      "expect": [
+        { "type": "visible", "sel": "start.openSaved", "id": "open-saved" },
+        { "type": "absent", "sel": "start.createProject", "id": "no-create" },
+        { "type": "absent", "sel": "start.projectName", "id": "no-name" }
+      ]
+    },
+    {
+      "id": "find-led",
+      "title": "Enter selects the LED circuit from a different category and focuses its suggested project name",
+      "screen": "start",
+      "do": [
+        { "click": "start.component" },
+        { "fill": "start.search", "value": "LeD" },
+        { "press": "Enter" }
+      ],
+      "expect": [
+        { "type": "pressed", "sel": "start.tplLed", "value": true, "id": "led-selected" },
+        { "type": "value", "sel": "start.projectName", "equals": "MyLED", "id": "suggested-name" },
+        { "type": "focused", "sel": "start.projectName", "id": "name-focused" }
+      ]
+    },
+    {
+      "id": "blank-name",
+      "title": "Spaces alone cannot create a blank tab",
+      "screen": "start",
+      "do": { "fill": "start.projectName", "value": "   " },
+      "expect": [{ "type": "disabled", "sel": "start.createProject", "id": "blank-name-disabled" }]
+    },
+    {
+      "id": "submit",
+      "title": "Enter on the name opens the correct wired starter",
+      "screen": "workspace",
+      "do": [
+        { "fill": "start.projectName", "value": "My light" },
+        { "press": "Enter" },
+        { "waitReady": "workspace" }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": { "role": "button", "name": "My light", "exact": true },
+          "id": "project-open"
+        },
+        {
+          "type": "text",
+          "region": "workspace.status",
+          "matches": "— 4 components, 4 wires",
+          "id": "led-wired"
+        }
+      ]
+    }
+  ]
+}

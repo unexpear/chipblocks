@@ -1,0 +1,479 @@
+.cb-launcher {
+  --base: var(--surfaceBase);
+  --panel: var(--surfaceRaised);
+  --line: var(--borderSubtle);
+  --ink: var(--textBright);
+  --soft: var(--textSoft);
+  --accent: var(--accentBlue);
+  --selected: color-mix(in srgb, var(--accent) 13%, var(--panel));
+  --gutter: clamp(14px, 1.65vw, 26px);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  background: var(--base);
+  color: var(--ink);
+  font:
+    13px / 1.5 system-ui,
+    sans-serif;
+}
+.cb-launcher[data-light="true"] {
+  --base: #f4f6fa;
+  --panel: var(--white);
+  --line: #d2dae5;
+  --ink: #182536;
+  --soft: #4f6074;
+  --accent: #1f57a7;
+}
+.cb-launcher *,
+.cb-launcher *::before,
+.cb-launcher *::after {
+  box-sizing: border-box;
+}
+.cb-launcher :is(input, button) {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.cb-launcher button:not(:disabled) {
+  cursor: pointer;
+}
+.cb-launcher button:not(:disabled):is(:hover, :active) {
+  transform: none;
+  box-shadow: none;
+  filter: none;
+}
+.cb-launcher :is(button, input):focus-visible,
+.cb-launcher .launcher-search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.cb-launcher h1,
+.cb-launcher h2 {
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 630;
+  margin: 0;
+}
+.cb-launcher h3 {
+  margin: 18px 0 7px;
+  font-size: 13px;
+}
+.cb-launcher p {
+  color: var(--soft);
+  margin: 8px 0 16px;
+}
+.launcher-header,
+.launcher-create {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px var(--gutter);
+  background: var(--panel);
+}
+.launcher-header {
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+.launcher-logo {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  border: 1.5px solid;
+  border-radius: 7px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.launcher-context {
+  font-size: 13px;
+  color: var(--soft);
+}
+.launcher-search,
+.cb-launcher .launcher-create input {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  min-width: 0;
+  padding: 0 10px;
+  height: 36px;
+  font-size: 13px;
+  background: var(--base);
+  color: var(--ink);
+}
+.launcher-search {
+  margin-left: auto;
+  width: min(42vw, 400px);
+  gap: 9px;
+}
+.launcher-search svg {
+  color: var(--soft);
+  flex: none;
+}
+.cb-launcher .launcher-search input {
+  min-width: 0;
+  flex: 1;
+  outline: 0;
+}
+.launcher-search ::-webkit-search-cancel-button {
+  display: none;
+}
+.cb-launcher input::placeholder {
+  color: var(--soft);
+  opacity: 0.85;
+}
+.launcher-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.launcher-categories,
+.launcher-details,
+.launcher-list {
+  min-width: 0;
+  overflow: auto;
+  padding: var(--gutter);
+}
+.launcher-categories {
+  background: var(--panel);
+  flex: 0 0 clamp(192px, 17vw, 246px);
+  border-right: 1px solid var(--line);
+  padding: 12px 10px;
+}
+.cb-launcher .launcher-categories button {
+  display: block;
+  width: 100%;
+  padding: 9px 11px;
+  text-align: left;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.launcher-categories button span {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--soft);
+  margin-top: 1px;
+}
+.cb-launcher .launcher-categories button:nth-child(2) {
+  margin-bottom: 16px;
+}
+.cb-launcher .launcher-categories button:hover {
+  background: var(--base);
+}
+.cb-launcher .launcher-categories button[aria-pressed="true"],
+.cb-launcher .launcher-options button[aria-pressed="true"],
+.cb-launcher .launcher-starter[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background-color: var(--selected);
+}
+.launcher-list {
+  flex: 1;
+}
+.launcher-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 18px;
+  color: var(--soft);
+  font-size: 12px;
+}
+.launcher-summary h1 {
+  color: var(--ink);
+}
+.launcher-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(154px, 100%), 1fr));
+  gap: 14px;
+}
+.launcher-cell {
+  position: relative;
+}
+.cb-launcher .launcher-starter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  font-weight: 550;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.cb-launcher .launcher-starter:hover,
+.cb-launcher .launcher-open:enabled:hover,
+.launcher-row:hover {
+  border-color: var(--accent);
+}
+.launcher-starter small {
+  color: var(--soft);
+  font-size: 12px;
+  font-weight: 400;
+}
+.starter-symbol {
+  --textPrimary: var(--ink);
+  height: 68px;
+  width: 100%;
+  display: grid;
+  place-items: center;
+  font-size: 25px;
+  color: var(--accent);
+  background-color: var(--base);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--soft) 18%, transparent) 1px,
+    transparent 1px
+  );
+  background-position: center;
+  background-size: 12px 12px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.launcher-starter[aria-pressed="true"]::before {
+  content: "✓";
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  background: var(--accent);
+  color: var(--base);
+  width: 20px;
+  line-height: 20px;
+  text-align: center;
+  border-radius: 50%;
+}
+.cb-launcher .launcher-x {
+  border-radius: 5px;
+  font-size: 18px;
+  flex: none;
+  color: var(--soft);
+  width: 24px;
+  height: 24px;
+  line-height: 1;
+}
+.launcher-cell .launcher-x {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  background-color: var(--base);
+}
+.cb-launcher .launcher-x:hover {
+  background: var(--line);
+  color: var(--ink);
+}
+.launcher-details {
+  flex: 0 0 clamp(260px, 24vw, 345px);
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+.launcher-details .starter-symbol {
+  height: 92px;
+  margin-bottom: 16px;
+}
+.launcher-details .starter-symbol svg {
+  transform: scale(1.3);
+}
+.launcher-details ul {
+  padding-left: 18px;
+  color: var(--soft);
+}
+.launcher-details li {
+  margin-bottom: 6px;
+}
+.launcher-details li::marker {
+  color: var(--accent);
+}
+.launcher-example {
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+  margin-top: 20px;
+}
+.launcher-options {
+  display: flex;
+  gap: 6px;
+}
+.cb-launcher .launcher-options button,
+.cb-launcher .launcher-confirm button {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  flex: 1;
+  font-size: 12px;
+}
+.launcher-details dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.launcher-details dd {
+  margin: 0;
+  color: var(--soft);
+}
+.launcher-create {
+  border-top: 1px solid var(--line);
+}
+.launcher-create label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.cb-launcher .launcher-create input {
+  flex: 1;
+  max-width: 310px;
+}
+.cb-launcher .launcher-create button {
+  border-radius: 7px;
+  font-weight: 650;
+  padding: 9px 18px;
+  background: var(--accent);
+  color: var(--base);
+}
+.cb-launcher .launcher-create button:enabled:hover {
+  background: color-mix(in srgb, var(--accent) 85%, var(--ink));
+}
+.cb-launcher .launcher-create button:disabled {
+  background: var(--line);
+  color: var(--soft);
+}
+.cb-launcher .launcher-link {
+  color: var(--accent);
+  font-weight: 550;
+}
+.cb-launcher .launcher-link:hover {
+  text-decoration: underline;
+}
+.cb-launcher .launcher-open,
+.launcher-empty,
+.launcher-refusal,
+.launcher-row {
+  background-color: var(--panel);
+  border-radius: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+}
+.cb-launcher .launcher-open {
+  width: 100%;
+  border-style: dashed;
+  margin: 15px 0;
+  font-weight: 600;
+}
+.cb-launcher .launcher-open span,
+.cb-launcher .launcher-open:disabled {
+  color: var(--soft);
+}
+.launcher-row {
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.cb-launcher .launcher-row button:first-child {
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  padding: 10px 4px;
+  overflow-wrap: anywhere;
+}
+.cb-launcher .launcher-row span {
+  display: block;
+  font-size: 12px;
+  color: var(--soft);
+}
+.launcher-refusal {
+  border-color: var(--statusDanger);
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.launcher-confirm {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 10px;
+  width: min(90vw, 400px);
+  padding: 20px;
+  overflow-wrap: anywhere;
+}
+.launcher-confirm::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+.launcher-confirm form {
+  display: flex;
+  gap: 10px;
+}
+.cb-launcher .launcher-confirm button:last-child {
+  background: #ac3528;
+  color: white;
+}
+@media (max-width: 900px) {
+  .launcher-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 240px;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .launcher-categories {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 6px 10px;
+    gap: 3px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .cb-launcher .launcher-categories button,
+  .cb-launcher .launcher-categories button:nth-child(2) {
+    margin: 0;
+    padding: 5px 2px;
+    text-align: center;
+    font-size: 12px;
+  }
+  .launcher-categories button span {
+    display: none;
+  }
+  .launcher-list:last-child {
+    grid-column: 1 / -1;
+  }
+  .launcher-grid {
+    gap: 10px;
+    grid-template-columns: repeat(auto-fill, minmax(min(142px, 100%), 1fr));
+  }
+  .launcher-details .starter-symbol {
+    height: 68px;
+  }
+}
+@media (max-width: 585px) {
+  .launcher-context {
+    display: none;
+  }
+  .launcher-content {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+  .launcher-details {
+    max-height: min(180px, 28vh);
+    border: 0;
+    border-top: 1px solid var(--line);
+  }
+  .launcher-details .starter-symbol,
+  .launcher-example {
+    display: none;
+  }
+  .launcher-create label {
+    display: grid;
+    gap: 3px;
+  }
+  .launcher-create {
+    align-items: end;
+  }
+  .launcher-search {
+    flex: 1;
+  }
+}
