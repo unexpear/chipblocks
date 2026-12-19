@@ -1375,12 +1375,11 @@ describe('the call sites no test can otherwise reach', () => {
   test('the always-on re-solve stands down while a design is being staged in', () => {
     // Without this the stager would solve a half-drawn circuit once per batch — dozens of solves of a
     // design that is not there yet, which is the very cost the batching exists to avoid.
-    const text = source('src/renderer/App.tsx')
-    // Two re-solve effects, plus the startup fit — which without it frames the first four parts of a
-    // design still arriving and then latches, leaving a big project opened zoomed onto a corner of it —
-    // plus the Solve BUTTON, which had no check at all and was measured running a full 1,927 ms solve of
-    // a half-drawn canvas and reporting the answer as the circuit's.
-    expect(text.split('drawSessionRef.current.isDrawing) return').length - 1).toBe(4)
+    const guard = /drawSessionRef\.current\.isDrawing\)\s+return/
+    expect(appSection('const didStartupFit', 'if (nodesInitialized')).toMatch(guard)
+    expect(appSection('const handleSolve =', 'reSolve(nodes, edges)')).toMatch(guard)
+    expect(appSection('const pendingSolve =', 'return solveAfterTheBurst(')).toMatch(guard)
+    expect(appSection('return solveAfterTheBurst(', 'reSolve(pendingInputs.nodes')).toMatch(guard)
   })
 
   test('a saved project big enough to be worth watching is STAGED, not handed over in one call', () => {

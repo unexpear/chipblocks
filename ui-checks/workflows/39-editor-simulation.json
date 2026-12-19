@@ -1,0 +1,134 @@
+{
+  "name": "editor-simulation",
+  "title": "Small editor window, manual and live updates, and missing ground",
+  "covers": ["start", "workspace", "pcbPanel"],
+  "viewport": { "width": 800, "height": 600 },
+  "steps": [
+    {
+      "id": "led",
+      "title": "A complete circuit shows its live solve state",
+      "screen": "workspace",
+      "do": {
+        "macro": "newProject",
+        "with": { "category": "start.circuit", "template": "start.tplLed" }
+      },
+      "expect": [{ "type": "visible", "sel": { "text": "Live · Solved" }, "id": "live" }]
+    },
+    {
+      "id": "find-resistor",
+      "title": "Search for a part by type to see its two connections",
+      "screen": "workspace",
+      "do": { "fill": "workspace.findNet", "value": " Resistor " },
+      "expect": [
+        {
+          "type": "text",
+          "region": "workspace.network",
+          "matches": "2 of 3 wired nets",
+          "id": "resistor-nets"
+        }
+      ]
+    },
+    {
+      "id": "manual",
+      "title": "Changing the wire route while paused marks readings out of date",
+      "screen": "workspace",
+      "do": [
+        { "fill": "workspace.findNet", "value": "" },
+        { "click": "workspace.alwaysOn" },
+        { "click": { "role": "button", "name": "Auto-route wires" } }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": { "text": "Readings out of date · Press Solve" },
+          "id": "outdated"
+        },
+        {
+          "type": "pressed",
+          "sel": { "role": "button", "name": "Auto-route wires" },
+          "value": false,
+          "id": "straight"
+        }
+      ]
+    },
+    {
+      "id": "paused-board",
+      "title": "Outdated readings cannot clear board checks or enable the manufacturing ZIP",
+      "screen": "pcbPanel",
+      "do": { "open": "pcbPanel" },
+      "expect": [
+        { "type": "disabled", "sel": "pcbPanel.exportZip", "id": "stale-disabled" },
+        {
+          "type": "text",
+          "region": "pcbPanel.summary",
+          "matches": "Press Solve to check board",
+          "id": "stale-warning"
+        }
+      ]
+    },
+    {
+      "id": "manual-solved",
+      "title": "Solve refreshes the readings and leaves the editor in manual mode",
+      "screen": "workspace",
+      "do": { "click": "workspace.solve" },
+      "expect": [
+        { "type": "visible", "sel": { "text": "Manual · Solved" }, "id": "solved" },
+        { "type": "enabled", "sel": "pcbPanel.exportZip", "id": "fresh-enabled" }
+      ]
+    },
+    {
+      "id": "live-reroute",
+      "title": "Live mode settles again after switching routing on and off",
+      "screen": "workspace",
+      "do": [
+        { "click": "pcbPanel.close" },
+        { "click": "workspace.alwaysOn" },
+        { "click": { "role": "button", "name": "Auto-route wires" } },
+        { "waitFor": { "type": "visible", "sel": { "text": "Live · Solved" }, "id": "routed" } },
+        { "click": { "role": "button", "name": "Auto-route wires" } }
+      ],
+      "expect": [{ "type": "visible", "sel": { "text": "Live · Solved" }, "id": "straight-solved" }]
+    },
+    {
+      "id": "expand",
+      "title": "All tools reveals Stress in a narrow window",
+      "screen": "workspace",
+      "do": [
+        {
+          "macro": "newProject",
+          "with": { "category": "start.circuit", "template": "start.tplBlankCircuit" }
+        },
+        { "click": { "role": "button", "name": "All tools" } }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": { "role": "button", "name": "Collapse", "exact": true },
+          "id": "expanded"
+        }
+      ]
+    },
+    {
+      "id": "no-ground",
+      "title": "An empty circuit cannot pass a stress sweep",
+      "screen": "workspace",
+      "do": [
+        { "click": { "role": "button", "name": "Stress", "exact": true } },
+        { "click": { "role": "button", "name": "Collapse", "exact": true } },
+        { "click": { "role": "button", "name": "Sweep" } }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": { "text": "Connect a ground reference before sweeping." },
+          "id": "ground-needed"
+        },
+        {
+          "type": "absent",
+          "sel": { "text": "No rated limit was exceeded" },
+          "id": "no-false-pass"
+        }
+      ]
+    }
+  ]
+}

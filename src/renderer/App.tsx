@@ -159,6 +159,7 @@ import {
   LensContext,
   type LensMode,
 } from './lens.ts'
+import { type LiveSolveInputs, needsLiveSolve, simulationStatus } from './live-solve-inputs.ts'
 import {
   blockIsLogicCompatible,
   type CompiledLogic,
@@ -354,9 +355,11 @@ import { UserPartEditor } from './user-part-editor.tsx'
 import { validateUserPart } from './user-part-validate.ts'
 import {
   allUserParts,
+  getUserPartsSnapshot,
   mergeUserParts,
   registerUserPart,
   resolveUserPart,
+  subscribeUserParts,
   type UserPart,
 } from './user-parts.ts'
 import { enqueueTemplateWrite, templatesAfterSave, type UserTemplate } from './user-templates.ts'
@@ -888,10 +891,12 @@ function LevelBreadcrumb({
   mode,
   onMode,
   light,
+  children,
 }: {
   mode: WorkspaceMode
   onMode: (m: WorkspaceMode) => void
   light: boolean
+  children: ReactNode
 }) {
   const levels = [
     { id: 'schematic', label: 'Circuit', soon: false },
@@ -935,6 +940,7 @@ function LevelBreadcrumb({
               <button
                 type="button"
                 disabled={lvl.soon}
+                aria-current={on ? 'page' : undefined}
                 onClick={() => {
                   if (lvl.id !== 'system') onMode(lvl.id)
                 }}
@@ -954,6 +960,7 @@ function LevelBreadcrumb({
           </span>
         )
       })}
+      {children}
     </div>
   )
 }
@@ -2755,7 +2762,8 @@ function Canvas({
     for (const def of world.definitions.values()) {
       validMaterialsByDef.set(def.id, validMaterialsByRole(def, caps))
     }
-    const solved = solveCanvasDispatch(nodes, baseEdges)
+    const boardFab = boardFabStateFromFile(openable)
+    const solved = solveCanvasDispatch(nodes, baseEdges, boardFab.ambient)
     return {
       nodes,
       edges: solved.edges,
@@ -2777,7 +2785,7 @@ function Canvas({
       // shape, sheet, chip floorplan, ambient) — one tested derivation shared with File>Open so a
       // browser-opened project restores all of it instead of dropping to defaults. A refused project
       // seeds nothing: a board laid out for a circuit that is not here would be a board of ghosts.
-      boardFab: boardFabStateFromFile(openable),
+      boardFab,
       simulationTests: structuredClone(openable?.simulationTests ?? []),
       refusedReason,
       stagedFlow: stageOnMount ? wholeFlow : undefined,
@@ -2876,9 +2884,6 @@ function Canvas({
   const [relayStates, setRelayStates] = useState(initial.relayStates)
   const [shockleyStates, setShockleyStates] = useState(initial.shockleyStates)
   const [relaysSettled, setRelaysSettled] = useState(initial.relaysSettled)
-  // Latest edges for the re-solve effect WITHOUT depending on edge data (a re-solve
-  // rewrites edge data, which would loop); structural edits trigger it via
-  // `topology`, node moves via `nodes`.
   const edgesRef = useRef(edges)
   edgesRef.current = edges
   const nodesRef = useRef(nodes)
@@ -3617,9 +3622,6 @@ function Canvas({
   // Snap-to-grid (optional): OFF by default — placement stays free, the way it has always worked —
   // and toggled from the canvas controls. When on, dragged AND dropped parts align to SNAP_GRID.
   const [snapToGrid, setSnapToGrid] = useState(false)
-  // Opt-in canvas auto-router (default OFF — routing belongs to the user). ON: plain wires (no
-  // hand-dropped corners) route themselves as straight H/V lines around the parts, and carry the
-  // resistance of that ACTUAL routed length (fed back in via the reported wire geometry below).
   // Default ON: wires route themselves as clean orthogonal (right-angle) lanes around the parts — never a
   // diagonal tangle. The toolbar toggle can turn it off for hand-drawn paths.
   const [autoRouteWires, setAutoRouteWires] = useState(true)
@@ -3720,6 +3722,8 @@ function Canvas({
 
   // The live re-solve: rebuild + solve the canvas, then push the new wire currents
   // AND the new part health. Stable identity (only setters in deps).
+  const [lastSolve, setLastSolve] = useState<LiveSolveInputs | null>(null)
+  const userParts = useSyncExternalStore(subscribeUserParts, getUserPartsSnapshot)
   const reSolve = useCallback(
     (nodeList: Node[], edgeList: Edge[]) => {
       // When auto-routing is on, hand the solve each wire's actual routed path so its resistance is
@@ -3742,6 +3746,13 @@ function Canvas({
       ;(window as unknown as { __solveMs?: number }).__solveMs = Math.round(
         performance.now() - solveStart,
       )
+      setLastSolve({
+        nodes: nodeList,
+        edges: solved.edges,
+        routes: routed,
+        ambientC: projectAmbientRef.current,
+        userParts: getUserPartsSnapshot(),
+      })
       setEdges(solved.edges)
       setHealth(solved.health)
       setReadings(solved.readings)
@@ -3759,24 +3770,36 @@ function Canvas({
     [setEdges],
   )
 
+  // Schedule one solve for the whole edit, including the change back to straight wires.
+  // A staged draw may start between scheduling the timer and its callback.
+  const liveRoutes = autoRouteWires ? wireGeoms : undefined
+  const drawing = drawProgress !== null
+  const pendingInputs = useMemo(() => {
+    const inputs = { nodes, edges, routes: liveRoutes, ambientC: projectAmbientC, userParts }
+    return needsLiveSolve(lastSolve, inputs) ? inputs : null
+  }, [lastSolve, nodes, edges, liveRoutes, projectAmbientC, userParts])
+  const pendingSolve = pendingInputs !== null
+  useEffect(() => {
+    if (!pendingInputs || !active || !alwaysOn || drawing || drawSessionRef.current.isDrawing)
+      return
+    return solveAfterTheBurst(() => {
+      if (drawSessionRef.current.isDrawing) return
+      reSolve(pendingInputs.nodes, pendingInputs.edges)
+    })
+  }, [active, alwaysOn, pendingInputs, drawing, reSolve])
+
   // Solve is refused while a design is still arriving. Half a design is not a circuit anybody drew: the
   // button was measured running a full 1,927 ms solve of parts with no wires yet and reporting its
-  // answer as the canvas's. The two automatic re-solves already stand off; this is the one a user clicks.
+  // answer as the canvas's. Automatic solving already stands off; this is the one a user clicks.
   const handleSolve = useCallback(() => {
     if (drawSessionRef.current.isDrawing) return
     reSolve(nodes, edges)
   }, [reSolve, nodes, edges])
 
-  // Changing the board ambient updates the ref synchronously (so the stable-identity reSolve picks it
-  // up) and re-solves immediately, like hitting Solve.
-  const onProjectAmbient = useCallback(
-    (c: number) => {
-      projectAmbientRef.current = c
-      setProjectAmbientC(c)
-      reSolve(nodes, edges)
-    },
-    [reSolve, nodes, edges],
-  )
+  const onProjectAmbient = useCallback((c: number) => {
+    projectAmbientRef.current = c
+    setProjectAmbientC(c)
+  }, [])
 
   // Walk the undo timeline. The restored canvas re-solves immediately so the
   // currents, health, and Math panel always describe what is on screen.
@@ -4401,9 +4424,14 @@ function Canvas({
   // The RMS current at every device terminal when the board has a live AC source — the heating
   // (RMS) current an AC trace really carries, which the DC operating point (~0 A for a pure AC
   // source) can't see. undefined for a DC circuit; then the DC per-terminal currents are used.
+  // Paused edits must not lend old current or voltage readings to a new board.
+  const boardReadingsPending = pendingSolve || drawing
   const pcbAcRms = useMemo(
-    () => (pcbActive ? boardRmsTerminalCurrents(solvedWorld, solvedTemperatures) : undefined),
-    [pcbActive, solvedWorld, solvedTemperatures],
+    () =>
+      pcbActive && !boardReadingsPending
+        ? boardRmsTerminalCurrents(solvedWorld, solvedTemperatures)
+        : undefined,
+    [pcbActive, boardReadingsPending, solvedWorld, solvedTemperatures],
   )
   // The current on each net — what the over-current DRC checks each trace's IPC-2221 ampacity
   // against. Each pad reports its OWN terminal's current: for an AC circuit the RMS current through
@@ -4413,6 +4441,7 @@ function Canvas({
   // charged to its base/gate trace, and an AC-driven trace is checked against its real RMS current.
   const pcbPadCurrentOf = useCallback(
     (partId: string, padId: string): number | undefined => {
+      if (boardReadingsPending) return undefined
       const definition = solvedWorld.instances.get(partId)?.definition
       // The pad→terminal mapping is package-specific (a TO-92's pins order differently from a SOT-23's),
       // so resolve it against the part's chosen footprint — else a transistor's per-pin current is
@@ -4429,7 +4458,7 @@ function Canvas({
       }
       return readings.get(partId)?.current
     },
-    [solvedWorld, solution, readings, pcbAcRms, pcbBoard],
+    [boardReadingsPending, solvedWorld, solution, readings, pcbAcRms, pcbBoard],
   )
   const pcbNetCurrents = useMemo(
     () =>
@@ -4457,7 +4486,7 @@ function Canvas({
   // shares the voltage; take the first found. Signed so a +HV/−HV pair reads the full difference.
   const pcbNetVolts = useMemo(() => {
     const m = new Map<string, number>()
-    if (!pcbActive) return m
+    if (!pcbActive || boardReadingsPending) return m
     for (const pb of pcbRatsnest.padBoxes) {
       if (m.has(pb.net)) continue
       const slash = pb.pad.indexOf('/')
@@ -4471,7 +4500,7 @@ function Canvas({
       if (v !== undefined) m.set(pb.net, v)
     }
     return m
-  }, [pcbActive, pcbRatsnest, solvedWorld, pcbBoard, terminalVolts])
+  }, [pcbActive, boardReadingsPending, pcbRatsnest, solvedWorld, pcbBoard, terminalVolts])
   // Design-rule check — the board's failure-mode pass (cited limits), re-run live like the routing.
   // The solved net currents + copper weight enable the over-current check (trace vs IPC-2221 ampacity).
   const pcbDrc = useMemo(
@@ -4505,9 +4534,8 @@ function Canvas({
     () =>
       pcbActive &&
       pcbMergedRouting.traces.length > 0 &&
-      solution.branches.size === 0 &&
-      pcbAcRms === undefined,
-    [pcbActive, pcbMergedRouting, solution, pcbAcRms],
+      (boardReadingsPending || (solution.branches.size === 0 && pcbAcRms === undefined)),
+    [pcbActive, boardReadingsPending, pcbMergedRouting, solution, pcbAcRms],
   )
   // The header's "wired pins not on the board" count reads the UN-flattened schematic — the pins the
   // user actually drew — never the expanded world (whose pack/block internals a user can't point at).
@@ -4565,8 +4593,25 @@ function Canvas({
     if (pcbDrc.length > 0) {
       problems.push(`${pcbDrc.length} DRC violation${pcbDrc.length === 1 ? '' : 's'}`)
     }
+    if (boardReadingsPending) {
+      problems.push(
+        alwaysOn || drawing
+          ? 'updating electrical checks'
+          : 'press Solve to update electrical checks',
+      )
+    }
     return problems
-  }, [pcbBoard, pcbOffBoard, pcbUnplaced, boardRecesses, pcbMergedRouting, pcbDrc])
+  }, [
+    pcbBoard,
+    pcbOffBoard,
+    pcbUnplaced,
+    boardRecesses,
+    pcbMergedRouting,
+    pcbDrc,
+    boardReadingsPending,
+    alwaysOn,
+    drawing,
+  ])
   const exportZipReason =
     pcbFabProblems.length > 0
       ? `The board isn't manufacturable yet: ${pcbFabProblems.join(', ')}`
@@ -4740,7 +4785,16 @@ function Canvas({
   useEffect(() => {
     setPcbExportNote(null)
     setGerberCheck(null)
-  }, [nodes, edges, pcbPlacements, userTraces, userVias, pcbStackup])
+  }, [
+    nodes,
+    edges,
+    pcbPlacements,
+    userTraces,
+    userVias,
+    pcbStackup,
+    projectAmbientC,
+    boardReadingsPending,
+  ])
   const assembleFabInputs = useCallback((): FabInputs => {
     // The archive is assembled by the deterministic engine (Gerbers, drill, BOM, placement,
     // validation report) from the same derived board state the panel shows.
@@ -4802,6 +4856,7 @@ function Canvas({
     pcbOverCurrentUnevaluated,
   ])
   const onExportFabZip = useCallback(() => {
+    if (pcbFabProblems.length) return
     const fab = buildManufacturingZip(assembleFabInputs())
     if (fab.validation.status !== 'pass') {
       setPcbExportNote(`not exported — ${fab.validation.problems.join(' ')}`)
@@ -4816,7 +4871,7 @@ function Canvas({
         setPcbExportNote(`not exported — ${message}`)
       },
     )
-  }, [assembleFabInputs])
+  }, [assembleFabInputs, pcbFabProblems])
   // The Bode (frequency-response) tool — its panel state, the grounded world the AC sweep runs on,
   // and the output-picking click handler live in useBode now; its couplings (the warm solved world,
   // the active tool) are injected. Destructured to the same names the toolbar, panel and canvas
@@ -5160,37 +5215,6 @@ function Canvas({
     projectAmbientRef,
   })
   meterRef.current = { redProbe, blackProbe, readout: meterReadout?.text ?? null }
-
-  // A structural signature of the wiring — changes when a wire is added, removed,
-  // or reconnected, but NOT when only its solved data (current/length) updates. So
-  // the always-on effect re-solves on real topology edits without looping (a
-  // re-solve preserves source/target/handles, so this string stays equal).
-  const topology = useMemo(
-    () =>
-      edges
-        .map((e) => `${e.source}:${e.sourceHandle ?? ''}>${e.target}:${e.targetHandle ?? ''}`)
-        .sort()
-        .join('|'),
-    [edges],
-  )
-
-  // Always-on: re-solve whenever a part moves/drops/rotates (nodes) or the wiring
-  // changes (topology) — including a delete. setEdges(prev) preserves manual
-  // routing; keying on structure not data means a re-solve never retriggers itself.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `topology` is an intentional re-run trigger — re-solve when the wiring changes (add/remove/reconnect); it isn't read in the body
-  useEffect(() => {
-    if (!alwaysOn || drawSessionRef.current.isDrawing) return
-    return solveAfterTheBurst(() => reSolve(nodesRef.current, edgesRef.current))
-  }, [alwaysOn, nodes, topology, reSolve])
-
-  // Auto-router physics: when a wire's routed geometry changes (a part moved → it re-routed) or the
-  // auto-route toggle flips, re-solve so each wire's resistance tracks its ACTUAL routed length. Live
-  // solve only; the routed geometry is reported deduped, so this settles in one extra solve — no loop.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `wireGeoms` is the re-run trigger (read via the ref inside reSolve, not in the body)
-  useEffect(() => {
-    if (!alwaysOn || !autoRouteWires || drawSessionRef.current.isDrawing) return
-    return solveAfterTheBurst(() => reSolve(nodesRef.current, edgesRef.current))
-  }, [alwaysOn, autoRouteWires, wireGeoms, reSolve])
 
   // A fuse blows when its solved current exceeds its rating: flip the offending
   // fuses to 'blown' (a persistent state on the node), which re-solves them OPEN
@@ -9639,27 +9663,22 @@ function Canvas({
     [setNodes, checkpointAction],
   )
 
-  // Pick a wire's gauge → its R = ρ·L/A changes; re-solve so the resistance,
-  // current and hot spot all update live (a data edit, like a part's params,
-  // so it must drive the re-solve itself rather than wait on a topology change).
   const onEditWireGauge = useCallback(
     (edgeId: string, gaugeAwg: number) => {
       checkpointAction(`gauge:${edgeId}`)
       const next = edges.map((e) => (e.id === edgeId ? { ...e, data: { ...e.data, gaugeAwg } } : e))
-      if (alwaysOn) reSolve(nodes, next)
-      else setEdges(next)
+      setEdges(next)
     },
-    [edges, nodes, alwaysOn, setEdges, reSolve, checkpointAction],
+    [edges, setEdges, checkpointAction],
   )
   // Pick a wire's material → its resistivity ρ changes, so R = ρ·L/A re-solves live too.
   const onEditWireMaterial = useCallback(
     (edgeId: string, material: string) => {
       checkpointAction(`material:${edgeId}`)
       const next = edges.map((e) => (e.id === edgeId ? { ...e, data: { ...e.data, material } } : e))
-      if (alwaysOn) reSolve(nodes, next)
-      else setEdges(next)
+      setEdges(next)
     },
-    [edges, nodes, alwaysOn, setEdges, reSolve, checkpointAction],
+    [edges, setEdges, checkpointAction],
   )
 
   // The selected part feeds the Properties inspector (single selection).
@@ -9795,6 +9814,14 @@ function Canvas({
         )
       : null
 
+  const solveStatus = simulationStatus(solution, {
+    drawing,
+    empty: nodes.length === 0,
+    pending: pendingSolve,
+    alwaysOn,
+    thermalConverged,
+    relaysSettled,
+  })
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the dock-grid is the drop target for palette parts; keyboard-accessible placement is future work
     <div
@@ -9823,8 +9850,16 @@ function Canvas({
         onDrop(event)
       }}
     >
-      <div style={{ gridArea: 'crumb' }}>
-        <LevelBreadcrumb mode={workspaceMode} onMode={setWorkspaceMode} light={light} />
+      <div style={{ gridArea: 'crumb', minWidth: 0 }}>
+        <LevelBreadcrumb mode={workspaceMode} onMode={setWorkspaceMode} light={light}>
+          <output
+            className="cb-solve-status"
+            data-tone={solveStatus.tone}
+            data-testid="solve-status"
+          >
+            {solveStatus.label}
+          </output>
+        </LevelBreadcrumb>
       </div>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: this wrapper only ROUTES capture-phase clicks to the active tool (lasso guard, scope probes, meter probes, wire clicks); the real interactive targets are the terminal handles and buttons inside */}
       <div
@@ -10540,12 +10575,18 @@ function Canvas({
 
         <div
           data-testid="status-line"
+          data-components={nodes.length}
+          data-wires={edges.length}
           style={{
             position: 'absolute',
-            bottom: 8,
-            right: 12,
+            bottom: 18,
+            right: 20,
+            maxWidth: 'calc(100% - 70px)',
+            padding: '4px 8px',
+            background: light ? THEME.white : THEME.surfaceBase,
+            borderRadius: 5,
             zIndex: 10,
-            color: THEME.textFaint,
+            color: light ? THEME.borderStrong : THEME.textSoft,
             fontSize: 11,
             fontFamily: 'system-ui, sans-serif',
             pointerEvents: 'none',
@@ -10554,7 +10595,7 @@ function Canvas({
           {/* A solve that produced NO answer — refused as too big, or stopped by its time budget —
               leaves the canvas with no currents, no readings and no health marks, which looks exactly
               like a circuit that solved to zero. Say so outright, above the notes. */}
-          {refusalHeadline(solution?.status ?? '') !== undefined ? (
+          {!pendingSolve && refusalHeadline(solution?.status ?? '') !== undefined ? (
             <div
               style={{
                 color: THEME.statusDanger,
@@ -10570,7 +10611,7 @@ function Canvas({
           ) : null}
           {/* The solve's own notes — a floating circuit set aside, an unsupported element —
               were invisible before: the engine explained itself only to the test suite. */}
-          {(solution?.warnings.length ?? 0) > 0 ? (
+          {!pendingSolve && (solution?.warnings.length ?? 0) > 0 ? (
             <div
               style={{
                 color: THEME.statusWarn,
@@ -10597,11 +10638,10 @@ function Canvas({
             <HelpTip helpId="status.wires">
               <span>{edges.length} wires</span>
             </HelpTip>
-            {' · '}
             <HelpTip helpId="status.gestures">
-              <span>
-                select a part to edit it, {keybinds.rotate} to rotate, {keybinds.delete} to remove,
-                double-click a switch to flip
+              <span className="cb-edit-keys">
+                {' · '}
+                {keybinds.rotate} rotate · {keybinds.delete} remove
               </span>
             </HelpTip>
             {tool === 'wire' ? (
@@ -10623,7 +10663,7 @@ function Canvas({
                 <span> · connect: click a start dot, then an end dot (Esc cancels)</span>
               </HelpTip>
             ) : null}
-            {alwaysOn ? null : (
+            {alwaysOn || !pendingSolve ? null : (
               <HelpTip helpId="status.paused">
                 <span> · physics paused — hit Solve</span>
               </HelpTip>
@@ -11937,12 +11977,18 @@ function Canvas({
                             · DRC: {pcbDrc.length} violation{pcbDrc.length === 1 ? '' : 's'}
                           </span>
                         </HelpTip>
+                      ) : boardReadingsPending ? (
+                        <span style={{ color: THEME.statusWarn }}>
+                          {alwaysOn || drawing
+                            ? ' · Checking board…'
+                            : ' · Press Solve to check board'}
+                        </span>
                       ) : (
                         <HelpTip helpId="pcb.drcClean">
                           <span style={{ color: THEME.statusOk }}> · DRC clean</span>
                         </HelpTip>
                       ))}
-                    {pcbOverCurrentUnevaluated && (
+                    {!boardReadingsPending && pcbOverCurrentUnevaluated && (
                       <HelpTip helpId="pcb.overCurrent">
                         <span style={{ color: THEME.statusWarn }}>
                           {' '}

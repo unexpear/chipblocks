@@ -1,0 +1,89 @@
+import type { Edge, Node } from '@xyflow/react'
+import type { Solution } from '../dc-solver.ts'
+import type { Point } from './net-edge.tsx'
+import type { UserPart } from './user-parts.ts'
+
+export type LiveSolveInputs = {
+  nodes: Node[]
+  edges: Edge[]
+  routes: Map<string, Point[]> | undefined
+  ambientC: number
+  userParts: readonly UserPart[]
+}
+
+// React Flow replaces nodes on selection and measurement. Neither changes the circuit.
+function samePart(a: Node, b: Node | undefined): boolean {
+  return (
+    a === b ||
+    (a.id === b?.id &&
+      a.data === b.data &&
+      a.position.x === b.position.x &&
+      a.position.y === b.position.y)
+  )
+}
+
+// Ignore readings written by the solve. Waypoint edits replace the array.
+function sameWire(a: Edge, b: Edge | undefined): boolean {
+  if (a === b) return true
+  if (!b || a.id !== b.id || a.source !== b.source || a.target !== b.target) return false
+  return (
+    (a.sourceHandle ?? null) === (b.sourceHandle ?? null) &&
+    (a.targetHandle ?? null) === (b.targetHandle ?? null) &&
+    a.data?.waypoints === b.data?.waypoints &&
+    a.data?.curved === b.data?.curved &&
+    a.data?.curveRadius === b.data?.curveRadius &&
+    a.data?.netName === b.data?.netName &&
+    a.data?.gaugeAwg === b.data?.gaugeAwg &&
+    a.data?.material === b.data?.material
+  )
+}
+
+export function simulationStatus(
+  solution: Pick<Solution, 'status' | 'converged' | 'warnings'>,
+  state: {
+    drawing: boolean
+    empty: boolean
+    pending: boolean
+    alwaysOn: boolean
+    thermalConverged: boolean
+    relaysSettled: boolean
+  },
+): { label: string; tone: 'neutral' | 'warning' | 'ok' } {
+  if (state.drawing) return { label: 'Drawing circuit…', tone: 'neutral' }
+  if (state.empty) return { label: 'Add a part to start', tone: 'neutral' }
+  if (state.pending) {
+    return state.alwaysOn
+      ? { label: 'Updating…', tone: 'neutral' }
+      : { label: 'Readings out of date · Press Solve', tone: 'warning' }
+  }
+  if (solution.status === 'no-ground') return { label: 'Connect a ground', tone: 'warning' }
+  if (solution.status === 'unsupported-element')
+    return { label: 'Partial results · Unsupported part', tone: 'warning' }
+  if (solution.status !== 'solved' || !solution.converged)
+    return { label: 'No solution · Check the circuit', tone: 'warning' }
+  if (!state.relaysSettled) return { label: 'Switching did not settle', tone: 'warning' }
+  if (!state.thermalConverged) return { label: 'Temperature did not settle', tone: 'warning' }
+  if (solution.warnings.length) return { label: 'Solved with warnings', tone: 'warning' }
+  return { label: state.alwaysOn ? 'Live · Solved' : 'Manual · Solved', tone: 'ok' }
+}
+
+export function needsLiveSolve(previous: LiveSolveInputs | null, next: LiveSolveInputs): boolean {
+  if (
+    !previous ||
+    previous.ambientC !== next.ambientC ||
+    previous.routes !== next.routes ||
+    previous.userParts !== next.userParts
+  )
+    return true
+  if (previous.nodes.length !== next.nodes.length || previous.edges.length !== next.edges.length)
+    return true
+  if (
+    previous.nodes !== next.nodes &&
+    next.nodes.some((node, i) => !samePart(node, previous.nodes[i]))
+  )
+    return true
+  return (
+    previous.edges !== next.edges &&
+    next.edges.some((edge, i) => !sameWire(edge, previous.edges[i]))
+  )
+}

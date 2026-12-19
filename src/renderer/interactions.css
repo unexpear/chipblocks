@@ -128,6 +128,37 @@ button:disabled {
   outline-offset: 2px;
 }
 
+.cb-solve-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+  padding: 3px 9px;
+  border-radius: 4px;
+  background: var(--surfacePanel);
+  color: var(--textSoft);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.cb-solve-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.cb-solve-status[data-tone="ok"] {
+  color: var(--statusOk);
+}
+.cb-solve-status[data-tone="warning"] {
+  color: var(--statusWarn);
+}
+@media (max-width: 850px) {
+  .cb-edit-keys {
+    display: none;
+  }
+}
+
 .cb-test-bench fieldset {
   display: grid;
   gap: 8px;
