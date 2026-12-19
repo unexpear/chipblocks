@@ -12,6 +12,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "check": "npm run typecheck && npm run lint && npm test -- --maxWorkers=4 && npm run build",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "biome check .",
