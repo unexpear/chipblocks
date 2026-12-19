@@ -73,7 +73,8 @@ export function makeSelfSignedCert({
     seq(oid('2.5.29.17'), octets(san)),
   )
   const serial = crypto.randomBytes(16)
-  serial[0] &= 0x7f
+  // Keep the magnitude at 128 bits so int() adds exactly the sign byte DER requires.
+  serial[0] |= 0x80
   const tbs = seq(
     explicit(0, int(Buffer.from([2]))),
     int(serial),

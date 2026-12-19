@@ -6,14 +6,14 @@
  * process) never reaches shipping code. Servers listen on 127.0.0.1 only and are closed after each
  * test; nothing is installed in any certificate store and nothing touches the network.
  */
-import { X509Certificate } from 'node:crypto'
+import crypto, { X509Certificate } from 'node:crypto'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterAll, describe, expect, test } from 'vitest'
+import { afterAll, describe, expect, test, vi } from 'vitest'
 import {
   describeNetworkError,
   downloadBounded,
@@ -54,6 +54,25 @@ describe('test certificate', () => {
     expect(cert.checkHost('localhost')).toBe('localhost')
     expect(cert.checkIP('127.0.0.1')).toBe('127.0.0.1')
     expect(new Date(cert.validTo).getTime()).toBeGreaterThan(Date.now())
+  })
+
+  test.each([
+    '0000',
+    '0001',
+    '8001',
+  ])('encodes a positive serial for random prefix %s', async (prefix) => {
+    const { makeSelfSignedCert } = await load<Fixture>('ui-checks/src/https-fixture.mjs')
+    const bytes = Buffer.alloc(16)
+    bytes.write(prefix, 'hex')
+    const randomBytes = vi.spyOn(crypto, 'randomBytes').mockImplementationOnce(() => bytes)
+    try {
+      const { certPem } = makeSelfSignedCert()
+      const cert = new X509Certificate(certPem)
+      expect(randomBytes).toHaveBeenCalledWith(16)
+      expect(BigInt(`0x${cert.serialNumber}`)).toBeGreaterThan(0n)
+    } finally {
+      randomBytes.mockRestore()
+    }
   })
 })
 
