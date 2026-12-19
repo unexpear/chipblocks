@@ -11,30 +11,36 @@ export type LiveSolveInputs = {
   userParts: readonly UserPart[]
 }
 
+type EquivalentFields = {
+  node: (a: Node, b: Node) => boolean
+  wire: (a: Edge, b: Edge) => boolean
+}
+
 // React Flow replaces nodes on selection and measurement. Neither changes the circuit.
-function samePart(a: Node, b: Node | undefined): boolean {
+function samePart(a: Node, b: Node | undefined, equivalent?: EquivalentFields): boolean {
   return (
     a === b ||
     (a.id === b?.id &&
-      a.data === b.data &&
       a.position.x === b.position.x &&
-      a.position.y === b.position.y)
+      a.position.y === b.position.y &&
+      (a.data === b.data || !!equivalent?.node(a, b)))
   )
 }
 
 // Ignore readings written by the solve. Waypoint edits replace the array.
-function sameWire(a: Edge, b: Edge | undefined): boolean {
+function sameWire(a: Edge, b: Edge | undefined, equivalent?: EquivalentFields): boolean {
   if (a === b) return true
   if (!b || a.id !== b.id || a.source !== b.source || a.target !== b.target) return false
   return (
     (a.sourceHandle ?? null) === (b.sourceHandle ?? null) &&
     (a.targetHandle ?? null) === (b.targetHandle ?? null) &&
-    a.data?.waypoints === b.data?.waypoints &&
-    a.data?.curved === b.data?.curved &&
-    a.data?.curveRadius === b.data?.curveRadius &&
-    a.data?.netName === b.data?.netName &&
-    a.data?.gaugeAwg === b.data?.gaugeAwg &&
-    a.data?.material === b.data?.material
+    ((a.data?.waypoints === b.data?.waypoints &&
+      a.data?.curved === b.data?.curved &&
+      a.data?.curveRadius === b.data?.curveRadius &&
+      a.data?.netName === b.data?.netName &&
+      a.data?.gaugeAwg === b.data?.gaugeAwg &&
+      a.data?.material === b.data?.material) ||
+      !!equivalent?.wire(a, b))
   )
 }
 
@@ -75,15 +81,25 @@ export function needsLiveSolve(previous: LiveSolveInputs | null, next: LiveSolve
     previous.userParts !== next.userParts
   )
     return true
+  return !sameSchematic(previous, next)
+}
+
+type Schematic = Pick<LiveSolveInputs, 'nodes' | 'edges'>
+
+export function sameSchematic(
+  previous: Schematic,
+  next: Schematic,
+  equivalent?: EquivalentFields,
+): boolean {
   if (previous.nodes.length !== next.nodes.length || previous.edges.length !== next.edges.length)
-    return true
+    return false
   if (
     previous.nodes !== next.nodes &&
-    next.nodes.some((node, i) => !samePart(node, previous.nodes[i]))
+    next.nodes.some((node, i) => !samePart(node, previous.nodes[i], equivalent))
   )
-    return true
+    return false
   return (
-    previous.edges !== next.edges &&
-    next.edges.some((edge, i) => !sameWire(edge, previous.edges[i]))
+    previous.edges === next.edges ||
+    next.edges.every((edge, i) => sameWire(edge, previous.edges[i], equivalent))
   )
 }

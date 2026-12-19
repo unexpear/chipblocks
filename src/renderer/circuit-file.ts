@@ -128,7 +128,7 @@ export type CircuitFile = {
 }
 
 /** The minimal shapes the canvas exchanges with this module (React Flow-ish). */
-type CanvasNodeLike = {
+export type CanvasNodeLike = {
   id: string
   position: { x: number; y: number }
   data: {
@@ -173,10 +173,14 @@ function persistableParameters(parameters: Parameters | undefined): Parameters |
   return kept.length > 0 ? (Object.fromEntries(kept) as Parameters) : undefined
 }
 
+type LibraryNode = {
+  data: Partial<Pick<CanvasNodeLike['data'], 'definition' | 'block' | 'footprintId'>>
+}
+
 /** Every definition id the circuit references — top-level nodes AND parts nested inside blocks (a block
  *  can group a selection that itself contains a user part), walked recursively. Used to save only the
  *  user parts this project actually uses, so the file stays scoped + portable (not the whole session). */
-function collectDefinitionIds(nodes: CanvasNodeLike[]): Set<string> {
+function collectDefinitionIds(nodes: readonly LibraryNode[]): Set<string> {
   const ids = new Set<string>()
   const walkBlock = (block: BlockData) => {
     for (const inner of block.nodes) {
@@ -185,7 +189,7 @@ function collectDefinitionIds(nodes: CanvasNodeLike[]): Set<string> {
     }
   }
   for (const n of nodes) {
-    ids.add(n.data.definition)
+    if (n.data.definition) ids.add(n.data.definition)
     if (n.data.block) walkBlock(n.data.block)
   }
   return ids
@@ -220,6 +224,61 @@ function closeOverInternals(usedIds: Set<string>, userParts: readonly UserPart[]
   return usedIds
 }
 
+/** The portable project's slice of the shared library, for both Save and unsaved-edit checks. */
+export function referencedLibrary(
+  nodes: readonly LibraryNode[],
+  userParts: readonly UserPart[] = [],
+  userFootprints: readonly Footprint[] = [],
+) {
+  const usedIds = userParts.length
+    ? closeOverInternals(collectDefinitionIds(nodes), userParts)
+    : undefined
+  const parts = usedIds ? userParts.filter((part) => usedIds.has(part.id)) : []
+  // A package can be chosen on the instance or supplied by a referenced custom part.
+  const footprintIds = new Set<string>()
+  if (userFootprints.length) {
+    for (const n of nodes) if (n.data.footprintId) footprintIds.add(n.data.footprintId)
+    for (const p of parts) if (p.footprintId) footprintIds.add(p.footprintId)
+  }
+  return { parts, footprints: userFootprints.filter((f) => footprintIds.has(f.id)) }
+}
+
+export function serializeNode(n: CanvasNodeLike): SavedNode {
+  const parameters = persistableParameters(n.data.parameters)
+  return {
+    id: n.id,
+    definition: n.data.definition,
+    ...(networkName(n.data.networkGroup) ? { networkGroup: networkName(n.data.networkGroup) } : {}),
+    x: n.position.x,
+    y: n.position.y,
+    ...(n.data.rotation ? { rotation: n.data.rotation } : {}),
+    ...(parameters ? { parameters } : {}),
+    ...(n.data.footprintId ? { footprintId: n.data.footprintId } : {}),
+    ...(n.data.fidelity ? { fidelity: n.data.fidelity } : {}),
+    ...(n.data.block ? { block: versionedBlockData(n.data.block) } : {}),
+    ...(n.data.caveat ? { caveat: n.data.caveat } : {}),
+  }
+}
+
+export function serializeWire(e: CanvasEdgeLike): SavedWire {
+  const waypoints = Array.isArray(e.data?.waypoints)
+    ? (e.data.waypoints as { id: string; x: number; y: number }[])
+    : undefined
+  return {
+    id: e.id,
+    ...(networkName(e.data?.netName) ? { netName: networkName(e.data?.netName) } : {}),
+    source: e.source,
+    sourceHandle: e.sourceHandle ?? null,
+    target: e.target,
+    targetHandle: e.targetHandle ?? null,
+    ...(waypoints && waypoints.length > 0 ? { waypoints } : {}),
+    ...(e.data?.curved === true ? { curved: true } : {}),
+    ...(typeof e.data?.curveRadius === 'number' ? { curveRadius: e.data.curveRadius } : {}),
+    ...(typeof e.data?.gaugeAwg === 'number' ? { gaugeAwg: e.data.gaugeAwg } : {}),
+    ...(typeof e.data?.material === 'string' ? { material: e.data.material } : {}),
+  }
+}
+
 /** The canvas state → a versioned, solver-free circuit file. */
 export function serializeCircuit(
   nodes: CanvasNodeLike[],
@@ -239,26 +298,10 @@ export function serializeCircuit(
 ): CircuitFile {
   const savedTests = validateSimulationTests(simulationTests)
   if (!savedTests.ok) throw new Error(savedTests.reason)
-  // Save only the user parts THIS circuit references (not the whole session registry, which is shared
-  // across open tabs) — so the file is self-contained + portable without leaking unrelated parts.
-  // Closed over internals: a used module's own custom sub-parts count as used too.
-  const usedIds =
-    userParts && userParts.length > 0
-      ? closeOverInternals(collectDefinitionIds(nodes), userParts)
-      : undefined
-  const referencedUserParts = usedIds
-    ? (userParts ?? [])
-        .filter((part) => usedIds.has(part.id))
-        .map((part) =>
-          part.internal ? { ...part, internal: versionedBlockData(part.internal) } : part,
-        )
-    : []
-  // Same rule for AUTHORED footprints: save the packages this board actually places — a per-instance
-  // choice on a node, or a referenced custom part's package — not the whole authored library.
-  const usedFootprintIds = new Set<string>()
-  for (const n of nodes) if (n.data.footprintId) usedFootprintIds.add(n.data.footprintId)
-  for (const p of referencedUserParts) if (p.footprintId) usedFootprintIds.add(p.footprintId)
-  const referencedFootprints = (userFootprints ?? []).filter((f) => usedFootprintIds.has(f.id))
+  const { parts, footprints } = referencedLibrary(nodes, userParts, userFootprints)
+  const referencedUserParts = parts.map((part) =>
+    part.internal ? { ...part, internal: versionedBlockData(part.internal) } : part,
+  )
   return {
     format: CIRCUIT_FILE_FORMAT,
     version: CIRCUIT_FILE_VERSION,
@@ -271,47 +314,13 @@ export function serializeCircuit(
       ? { boardProfile: { points: boardProfile.points.map((p) => ({ x: p.x, y: p.y })) } }
       : {}),
     ...(referencedUserParts.length > 0 ? { userParts: referencedUserParts } : {}),
-    ...(referencedFootprints.length > 0 ? { userFootprints: referencedFootprints } : {}),
+    ...(footprints.length > 0 ? { userFootprints: footprints } : {}),
     ...(chipLayout && !isEmptyChipLayout(chipLayout) ? { chipLayout } : {}),
     ...(stackup && !isDefaultStackupOptions(stackup) ? { stackup } : {}),
     ...(userTraces && userTraces.length > 0 ? { traces: [...userTraces] } : {}),
     ...(userVias && userVias.length > 0 ? { vias: [...userVias] } : {}),
-    nodes: nodes.map((n) => {
-      const parameters = persistableParameters(n.data.parameters)
-      return {
-        id: n.id,
-        definition: n.data.definition,
-        ...(networkName(n.data.networkGroup)
-          ? { networkGroup: networkName(n.data.networkGroup) }
-          : {}),
-        x: n.position.x,
-        y: n.position.y,
-        ...(n.data.rotation ? { rotation: n.data.rotation } : {}),
-        ...(parameters ? { parameters } : {}),
-        ...(n.data.footprintId ? { footprintId: n.data.footprintId } : {}),
-        ...(n.data.fidelity ? { fidelity: n.data.fidelity } : {}),
-        ...(n.data.block ? { block: versionedBlockData(n.data.block) } : {}),
-        ...(n.data.caveat ? { caveat: n.data.caveat } : {}),
-      }
-    }),
-    wires: edges.map((e) => {
-      const waypoints = Array.isArray(e.data?.waypoints)
-        ? (e.data.waypoints as { id: string; x: number; y: number }[])
-        : undefined
-      return {
-        id: e.id,
-        ...(networkName(e.data?.netName) ? { netName: networkName(e.data?.netName) } : {}),
-        source: e.source,
-        sourceHandle: e.sourceHandle ?? null,
-        target: e.target,
-        targetHandle: e.targetHandle ?? null,
-        ...(waypoints && waypoints.length > 0 ? { waypoints } : {}),
-        ...(e.data?.curved === true ? { curved: true } : {}),
-        ...(typeof e.data?.curveRadius === 'number' ? { curveRadius: e.data.curveRadius } : {}),
-        ...(typeof e.data?.gaugeAwg === 'number' ? { gaugeAwg: e.data.gaugeAwg } : {}),
-        ...(typeof e.data?.material === 'string' ? { material: e.data.material } : {}),
-      }
-    }),
+    nodes: nodes.map(serializeNode),
+    wires: edges.map(serializeWire),
   }
 }
 
