@@ -1,6 +1,14 @@
 import { useViewport } from '@xyflow/react'
 import { type CSSProperties, useEffect, useRef, useState } from 'react'
+import { SHEET_MM, SHEET_SIZES, type SheetSettings, type SheetSize } from './sheet-settings.ts'
 import { THEME } from './theme.ts'
+
+export {
+  DEFAULT_SHEET,
+  type SheetOrientation,
+  type SheetSettings,
+  type SheetSize,
+} from './sheet-settings.ts'
 
 /**
  * The drawing sheet — the bordered page + ISO zone grid + title block a formal schematic sits on,
@@ -15,75 +23,6 @@ import { THEME } from './theme.ts'
  * cell (Size opens the paper-size picker), Enter or clicking away commits, Esc cancels. The same
  * values remain editable in the Page Settings dialog; App owns the state + persistence.
  */
-
-export type SheetSize =
-  | 'A0'
-  | 'A1'
-  | 'A2'
-  | 'A3'
-  | 'A4'
-  | 'A5'
-  | 'Letter'
-  | 'Legal'
-  | 'Ledger'
-  | 'ANSI C'
-  | 'ANSI D'
-  | 'ANSI E'
-export type SheetOrientation = 'landscape' | 'portrait'
-export type SheetSettings = {
-  size: SheetSize
-  orientation: SheetOrientation
-  title: string
-  company: string
-  rev: string
-  date: string
-  comment: string
-}
-
-export const DEFAULT_SHEET: SheetSettings = {
-  size: 'A4',
-  orientation: 'landscape',
-  title: '',
-  company: '',
-  rev: '',
-  date: '',
-  comment: '',
-}
-
-/**
- * Paper sizes in millimetres as [long edge, short edge] — the common engineering sheet sizes:
- * the ISO 216 A-series (each size is half the one above it) and the US sizes per ANSI/ASME Y14.1
- * (Letter = ANSI A, Ledger/Tabloid = ANSI B, then C/D/E) plus US Legal.
- */
-const SHEET_MM: Record<SheetSize, [number, number]> = {
-  A0: [1189, 841],
-  A1: [841, 594],
-  A2: [594, 420],
-  A3: [420, 297],
-  A4: [297, 210],
-  A5: [210, 148],
-  Letter: [279.4, 215.9],
-  Legal: [355.6, 215.9],
-  Ledger: [431.8, 279.4],
-  'ANSI C': [558.8, 431.8],
-  'ANSI D': [863.6, 558.8],
-  'ANSI E': [1117.6, 863.6],
-}
-
-const SIZES: SheetSize[] = [
-  'A0',
-  'A1',
-  'A2',
-  'A3',
-  'A4',
-  'A5',
-  'Letter',
-  'Legal',
-  'Ledger',
-  'ANSI C',
-  'ANSI D',
-  'ANSI E',
-]
 
 /** Flow units per millimetre — the page's scale on the canvas (an A4 lands ~1188×840 units). */
 const PER_MM = 4
@@ -280,7 +219,7 @@ export function SheetFrame({
           }}
           style={boxStyle}
         >
-          {SIZES.map((s) => (
+          {SHEET_SIZES.map((s) => (
             <option key={s} value={s}>
               {s}
             </option>

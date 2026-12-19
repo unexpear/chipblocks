@@ -1,5 +1,10 @@
 import { type CSSProperties, useEffect } from 'react'
-import type { SheetOrientation, SheetSettings, SheetSize } from './sheet-frame.tsx'
+import {
+  SHEET_SIZES,
+  type SheetOrientation,
+  type SheetSettings,
+  type SheetSize,
+} from './sheet-settings.ts'
 import { THEME } from './theme.ts'
 
 /**
@@ -7,21 +12,6 @@ import { THEME } from './theme.ts'
  * toggle the sheet on/off, and fill the ISO 7200 title-block fields (title, company, revision, date,
  * comment). The sheet itself (sheet-frame.tsx) renders from this; App owns the state + persistence.
  */
-
-const SIZES: SheetSize[] = [
-  'A0',
-  'A1',
-  'A2',
-  'A3',
-  'A4',
-  'A5',
-  'Letter',
-  'Legal',
-  'Ledger',
-  'ANSI C',
-  'ANSI D',
-  'ANSI E',
-]
 
 const field: CSSProperties = {
   background: THEME.surfaceInput,
@@ -146,7 +136,7 @@ export function PageSettings({
               onChange={(e) => set({ size: e.target.value as SheetSize })}
               style={field}
             >
-              {SIZES.map((s) => (
+              {SHEET_SIZES.map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>

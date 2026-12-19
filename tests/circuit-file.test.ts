@@ -346,7 +346,7 @@ describe('serialize → deserialize round-trip', () => {
     )
     expect(withSheet.ok).toBe(true)
     if (withSheet.ok) expect(withSheet.file.sheet).toEqual(sheet)
-    // No sheet written → loads as undefined; the app keeps the current/default sheet.
+    // No sheet written → loads as undefined and the receiving project uses a fresh default.
     const without = deserializeCircuit(JSON.stringify(serializeCircuit(nodes, edges)))
     expect(without.ok).toBe(true)
     if (without.ok) expect(without.file.sheet).toBeUndefined()
@@ -357,6 +357,39 @@ describe('serialize → deserialize round-trip', () => {
       )
       expect(r.ok).toBe(true)
       if (r.ok) expect(r.file.sheet).toBeUndefined()
+    }
+  })
+
+  test('partial drawing sheets inherit only the default settings', () => {
+    const circuit = serializeCircuit(nodes, edges)
+    const loaded = deserializeCircuit(JSON.stringify({ ...circuit, sheet: { title: 'Beta' } }))
+    if (!loaded.ok) throw new Error(loaded.reason)
+    expect(loaded.file.sheet).toEqual({
+      size: 'A4',
+      orientation: 'landscape',
+      title: 'Beta',
+      company: '',
+      rev: '',
+      date: '',
+      comment: '',
+    })
+  })
+
+  test('invalid drawing settings are refused before changing the open project', () => {
+    const circuit = serializeCircuit(nodes, edges)
+    for (const sheet of [
+      [],
+      { size: 'Letter-unknown' },
+      { size: 'constructor' },
+      { size: ['A4'] },
+      { orientation: 'diagonal' },
+      { title: { label: 'Beta' } },
+      { company: 123 },
+      { comment: false },
+    ]) {
+      const loaded = deserializeCircuit(JSON.stringify({ ...circuit, sheet }))
+      expect(loaded.ok).toBe(false)
+      if (!loaded.ok) expect(loaded.reason).toMatch(/drawing sheet/i)
     }
   })
 

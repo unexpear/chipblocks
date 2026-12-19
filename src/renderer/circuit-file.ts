@@ -8,7 +8,7 @@ import type { Parameters } from './part-defaults.ts'
 import type { BoardProfile, BoardSide } from './pcb-board.ts'
 import { type CopperTrace, sanitizeCopper, type Via } from './pcb-route.ts'
 import { isDefaultStackupOptions, type StackupOptions, sanitizeStackup } from './pcb-stackup.ts'
-import type { SheetSettings } from './sheet-frame.tsx'
+import { readSheetSettings, type SheetSettings } from './sheet-settings.ts'
 import { type SavedSimulationTest, validateSimulationTests } from './simulation-test-suite.ts'
 import { validateUserFootprint } from './user-footprint-validate.ts'
 import { validateUserPart } from './user-part-validate.ts'
@@ -403,9 +403,16 @@ export function deserializeCircuit(text: string): DeserializeResult {
   } = file
   const base = rest as CircuitFile
   const ambientOk = typeof projectAmbientC === 'number' && Number.isFinite(projectAmbientC)
-  // A malformed sheet (not an object) is dropped, not a reason to reject the circuit; the loader
-  // merges what survives over the default sheet, so a partial/old one still loads.
-  const sheetOk = typeof sheet === 'object' && sheet !== null
+  let loadedSheet: SheetSettings | undefined
+  if (typeof sheet === 'object' && sheet !== null) {
+    const settings = readSheetSettings(sheet)
+    if (!settings)
+      return {
+        ok: false,
+        reason: 'The drawing sheet has an invalid paper size, orientation or title block.',
+      }
+    loadedSheet = settings
+  }
   // Hand placements: keep only well-formed entries (id + finite x/y + numeric rotation); a bad one is
   // dropped, not a reason to reject the circuit — that part just falls back to its auto spot.
   const cleanPlacements = Array.isArray(placements)
@@ -470,7 +477,7 @@ export function deserializeCircuit(text: string): DeserializeResult {
     file: {
       ...base,
       ...(ambientOk ? { projectAmbientC: projectAmbientC as number } : {}),
-      ...(sheetOk ? { sheet: sheet as SheetSettings } : {}),
+      ...(loadedSheet ? { sheet: loadedSheet } : {}),
       ...(cleanPlacements.length > 0 ? { placements: cleanPlacements } : {}),
       ...(cleanVScoredSides.length > 0 ? { vScoredSides: cleanVScoredSides } : {}),
       ...(cleanBoardProfile ? { boardProfile: cleanBoardProfile } : {}),
