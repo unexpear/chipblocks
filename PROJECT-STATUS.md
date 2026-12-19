@@ -11,7 +11,7 @@ separately to exercise the editor and desktop integrations.
 |---|---|---|
 | TypeScript | `npm run typecheck` | Passed |
 | Biome | `npm run lint` | Passed across the repository |
-| Vitest | `npm test -- --maxWorkers=4` | 6,376 passed in 458 files |
+| Vitest | `npm test -- --maxWorkers=4` | 6,377 passed in 458 files |
 | Production build | `npm run build` | Main process, preload and renderer built |
 | Chromium | `npm run ui-checks:fast` | 177 steps passed, 6 desktop-only steps skipped |
 | Electron | `npm run ui-checks:electron:fast` | 156 steps passed, none skipped |
@@ -26,7 +26,7 @@ The three [packages approved for build use only](THIRD-PARTY-LICENSES.md#desktop
 were absent from both app archives. Electron includes its own separately credited copy of
 `minimatch`, unchanged in license from the prior runtime. The packaged Linux app opened
 the LED project, kept an edit through a close prompt and cleared the marker on revert. Windows
-execution, macOS packaging and hosted CI for the local changes remain untested.
+execution and macOS packaging remain untested.
 
 ## Editor and project reliability
 

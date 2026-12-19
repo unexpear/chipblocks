@@ -122,9 +122,15 @@ function withFloatingNet(
   return { F, bF }
 }
 
-/** Big enough (752 unknowns) that the session's one-time sparse-vs-dense race is not close: these tests
- *  pin which path the session settles on, so dense must be clearly the slower one. */
 const SESSION_CHAINS = 150
+
+// Both solvers run on the real matrix. Script their measured durations so a busy
+// runner cannot change which path the session exercises after the first solve.
+function sessionWithTimings(sparseMs: number, denseMs: number): SparseSession {
+  const end = sparseMs + denseMs
+  const readings = [0, sparseMs, sparseMs, end]
+  return new SparseSession(() => readings.shift() ?? end)
+}
 
 describe('pivoted sparse factor — a transistor netlist stays on the sparse path', () => {
   test('the no-pivot factor bails on wire-only nets; the pivoted one factors and matches dense', () => {
@@ -138,7 +144,7 @@ describe('pivoted sparse factor — a transistor netlist stays on the sparse pat
 
   test('a SparseSession settles on the pivoted path and keeps answering like dense', () => {
     const { A, b } = wiredNetlist(SESSION_CHAINS)
-    const session = new SparseSession()
+    const session = sessionWithTimings(1, 2)
     for (let k = 0; k < 5; k++) {
       // Newton-like drift: the values change, the structure does not.
       A.set([2, 2], A.get([2, 2]) * (1 + 0.01 * k))
@@ -148,12 +154,21 @@ describe('pivoted sparse factor — a transistor netlist stays on the sparse pat
     expect(session.path).toBe('pivoted')
   })
 
+  test('the same netlist uses dense when dense wins or ties the timing comparison', () => {
+    const { A, b } = wiredNetlist(SESSION_CHAINS)
+    for (const denseMs of [1, 2]) {
+      const session = sessionWithTimings(2, denseMs)
+      expectSameAsDense(session.solve(A, b), A, b)
+      expect(session.path).toBe('dense')
+    }
+  })
+
   test('a floating net bails to dense instead of guessing a pivot', () => {
     const { A, b } = wiredNetlist(SESSION_CHAINS)
     const { F, bF } = withFloatingNet(A, b, 4) // a chain's middle net, now touching nothing
     expect(factorizePivoted(F, computeOrder(A, false).order)).toBeNull()
     // The session answers it exactly as dense does (dense pins the free variable to 0).
-    const session = new SparseSession()
+    const session = sessionWithTimings(1, 2)
     session.solve(A, b)
     const x = session.solve(F, bF)
     const xd = denseLusolve(F, bF)
@@ -163,7 +178,7 @@ describe('pivoted sparse factor — a transistor netlist stays on the sparse pat
   test('one near-singular Newton iterate does not forfeit the rest of the solve; a run of them does', () => {
     const { A, b } = wiredNetlist(SESSION_CHAINS)
     const { F, bF } = withFloatingNet(A, b, 4)
-    const session = new SparseSession()
+    const session = sessionWithTimings(1, 2)
     session.solve(A, b)
     expect(session.path).toBe('pivoted')
     session.solve(F, bF) // one miss — answered by dense, verdict kept
@@ -176,7 +191,7 @@ describe('pivoted sparse factor — a transistor netlist stays on the sparse pat
 
   test('constant-matrix reuse works with the pivoted factor (a linear transient step)', () => {
     const { A, b, n } = wiredNetlist(SESSION_CHAINS)
-    const session = new SparseSession()
+    const session = sessionWithTimings(1, 2)
     for (let k = 0; k < 20; k++) {
       const rhs = zerosVector(n)
       rhs.data.set(b.data)
@@ -293,7 +308,7 @@ afterEach(() => {
 describe('transistor-level DC at block scale', () => {
   test('the 4-bit calculator (264 MOSFETs) solves on the pivoted sparse path, not dense', () => {
     const circuit = blockCircuit(CALCULATOR_4BIT, calculatorInputs(0))
-    const session = new SparseSession()
+    const session = sessionWithTimings(1, 2)
     const t0 = performance.now()
     const sol = solveDC(circuit.world, { maxIterations: 1000, sparseSession: session })
     console.log(

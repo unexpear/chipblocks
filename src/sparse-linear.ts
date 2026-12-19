@@ -855,6 +855,12 @@ export class SparseSession {
   private verdict: 'sparse' | 'dense' | undefined
   private orderSize = -1
   private consecutiveMisses = 0
+  private readonly now: () => number
+
+  // Only the first-solve timing comparison uses this clock. Solver deadlines stay independent.
+  constructor(now: () => number = () => performance.now()) {
+    this.now = now
+  }
 
   /**
    * Solve A·x = b, reusing this session's order (and, when `constantMatrix` is true, its numeric factor).
@@ -908,12 +914,12 @@ export class SparseSession {
 
     // First solve of this structure: race the numeric sparse path (reusing the just-computed order — so
     // this compares the per-ITERATION costs, not the one-time symbolic setup) against dense; keep the winner.
-    const sparseStart = performance.now()
+    const sparseStart = this.now()
     const xSparse = this.attemptSparse(A, b, constantMatrix)
-    const sparseMs = performance.now() - sparseStart
-    const denseStart = performance.now()
+    const sparseMs = this.now() - sparseStart
+    const denseStart = this.now()
     const xDense = denseLusolve(A, b)
-    const denseMs = performance.now() - denseStart
+    const denseMs = this.now() - denseStart
     // Prefer sparse only when it is faster AND agrees with the dense answer already computed for
     // the race. An ill-conditioned MNA system can have many x with a tiny residual; if refinement
     // still leaves sparse a few ulps from dense on the first linearisation, remembering sparse as
