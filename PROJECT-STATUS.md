@@ -1,6 +1,6 @@
 # ChipBlocks — Project Status
 
-> Local verification on 2026-12-19 with Linux and Node.js 24.24.0.
+> Local verification on 2026-12-19 with Linux and Node.js 24.24.0. The four code checks also passed on Node.js 22.13.0.
 
 ## Verification gates
 
@@ -11,27 +11,63 @@ separately to exercise the editor and desktop integrations.
 |---|---|---|
 | TypeScript | `npm run typecheck` | Passed |
 | Biome | `npm run lint` | Passed across the repository |
-| Vitest | `npm test -- --maxWorkers=4` | 6,315 passed in 455 files |
+| Vitest | `npm test -- --maxWorkers=4` | 6,376 passed in 458 files |
 | Production build | `npm run build` | Main process, preload and renderer built |
-| Chromium | `npm run ui-checks:fast` | 164 steps passed, 6 desktop-only steps skipped |
-| Electron | `npm run ui-checks:electron:fast` | 137 steps passed, none skipped |
+| Chromium | `npm run ui-checks:fast` | 177 steps passed, 6 desktop-only steps skipped |
+| Electron | `npm run ui-checks:electron:fast` | 156 steps passed, none skipped |
+| Dependencies | `npm ci`, `npm ls --all`, `npm audit`, `npm audit --omit=dev` | Clean install and dependency tree passed, both audits reported zero vulnerabilities |
 
 The desktop suite covers all six features that need Electron, including file access and ZIP export.
 It ran in a temporary desktop profile with OS-backed secret storage and a local HTTPS registry.
-These checks cover the built app. Packaged installers and hosted CI were outside this local run.
+The seven-step HTTPS registry workflow also passed five consecutive reruns.
+The Linux AppImage and Windows NSIS installer both built. After extraction, both contained
+the tested production files and five notice files, including the new listing for 37 packages.
+The three [packages approved for build use only](THIRD-PARTY-LICENSES.md#desktop-packaging-dependencies)
+were absent from both app archives. Electron includes its own separately credited copy of
+`minimatch`, unchanged in license from the prior runtime. The packaged Linux app opened
+the LED project, kept an edit through a close prompt and cleared the marker on revert. Windows
+execution, macOS packaging and hosted CI for the local changes remain untested.
 
 ## Editor and project reliability
 
 - Each tab owns its save location. Reopening a file through the launcher focuses the edited tab.
   Conflicting writes and replies from a replaced design are refused. Saves use atomic file replacement.
+- Tabs mark unsaved changes, including edits to referenced custom parts and footprints. Closing
+  a tab, replacing the circuit or quitting with edits prompts for confirmation. Editing the circuit
+  cancels a pending FPGA chip description request. Cancelling Save preserves it. Failed FPGA
+  imports keep the original project path. The close dialog restores focus to its launch button.
+- While a save runs, the project stays open. Later edits are compared with the completed write.
+  Four quarter turns and recalculated light readings leave an otherwise clean project unchanged.
+- Opening or importing a replacement starts a new undo history. Import is disabled until drawing
+  finishes. Importing a three-part netlist after a 135-part project saved just V1, R1 and GND.
+  Conflicting embedded parts and footprints get separate runtime identifiers, preserving the
+  original definitions when each project is saved.
+- Stopping Open restores the prior file and its outside-change check. A missing drawing sheet
+  starts with blank title fields. Invalid sheet settings leave the open project intact. Reimporting
+  an identical netlist starts a new unsaved design with the source name.
+- Saving back to an existing project checks its contents against the last opened or saved version.
+  A conflicting edit or missing file stops the save and leaves the local project available for Save As.
+  A per-file lock covers the final comparison and replacement across ChipBlocks instances.
+  All 30 same-process and 50 two-process trials had one successful writer and one conflict.
+  Other programs can ignore the lock.
 - The launcher supports keyboard search across built-in templates at 640×600. At 800×600,
   the editor exposes the full toolbar through **All tools**. Network search matches part types as
   well as identifiers, labels, groups and net names.
+- **Add Part** handles searches such as “NPN transistor” and “voltage source”. Keyboard users
+  can clear the search or cancel with Enter while the corresponding button has focus.
 - In the LED example, selecting three components triggered zero extra solves, down from three.
   Turning off automatic routing recalculates wire resistance. With automatic solving paused, the
   board panel waits for a fresh solve before enabling export.
 - Stress sweeps use the routed wire paths and distinguish unchecked points from rating failures.
   A missing ground or an incomplete solve cannot produce a successful sweep.
+- **Margins** reuses each solved tolerance corner and flags incomplete readings. Monte Carlo
+  counts a board once if any measured rating is exceeded. A three-board regression case catches
+  all three failures even though each individual resistor exceeds its limit only twice.
+- Margins checks DC operating points only. A 16 V capacitor across 24 V failed on all 500
+  sampled boards. The 12 V control passed even with only the capacitor rated. At 15.99 V the
+  capacitor was flagged as close to its 16 V limit. Temperature percentages use the available rise above
+  ambient in both views. Each sweep shares a five-second budget across its solves, with
+  cancellation between solves. Incomplete sweeps do not report a pass.
 
 The dated phase notes below record earlier checkpoints. Use the table above for current test and lint results.
 

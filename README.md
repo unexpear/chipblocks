@@ -16,11 +16,32 @@ This is a working tool, not a finished product — heed the disclaimer above. Th
 
 Search for `LED` in the launcher, select **LED + resistor**, and press Enter in the project name field.
 In the editor, **Find net or device** accepts a name like `R1` or a part type like `resistor`.
+Use **Add Part** to search for `NPN transistor` or `voltage source`. Use the arrow keys to
+select a result and Enter to place it. Escape clears the search, then closes the picker.
 Use **All tools** to see the full toolbar in a small window.
 
 With **Always on** enabled, circuit edits update the readings automatically. In manual mode,
-press **Solve** after editing to refresh the readings and board checks. Each open project remembers
-its own save location. Opening the same file from **My Projects** takes you back to its existing tab.
+press **Solve** after editing to refresh the readings and board checks. Open **Margins** to
+check how component tolerances affect the DC operating point. The sample count shows how
+many boards exceeded at least one checked limit. AC peaks, transients and ratings without a
+modeled check remain unassessed. Use **Cancel** to stop a sweep between solves.
+
+## Save and recover your work
+
+A dot on a project tab marks unsaved changes. When closing an edited tab, choose **Save and close**
+or **Keep editing** to preserve your work. Escape returns you to the editor. Each open project
+remembers its own save location. Opening the same file from **My Projects** takes you back to
+its existing tab. If you edit while a save is in progress, the tab stays open until the write
+finishes. The dot then reflects any differences from what was actually saved.
+
+Wait for a circuit to finish drawing before opening or importing another one. A successful
+replacement starts a fresh undo history. Choosing **Stop** during **Open Circuit** restores the
+previous project and its save location. If two projects use the same identifier for different
+custom parts or footprints, each keeps its own definitions. A project without a drawing sheet
+starts with a blank title block.
+
+If another program changes, moves or deletes the file, ChipBlocks stops the next save.
+Choose **File ▸ Save Circuit As…** and pick a new name to keep a separate copy of your edits.
 
 ## Vision in one sentence
 
@@ -79,7 +100,7 @@ chipblocks/
 
 ## Develop and check the app
 
-Use Node.js 22 or later. Run `npm ci` from the repository root, then `npm run dev` to open the desktop app.
+Use Node.js 24 or later, or Node.js 22.13 or later on the 22.x line. Run `npm ci` from the repository root, then `npm run dev` to open the desktop app.
 
 - `npm run check` runs TypeScript, Biome, the full Vitest suite with up to four workers, and the production build. GitHub Actions uses the same command on pull requests and pushes to `master`.
 - `npm run build` builds the app into `out/`.
@@ -94,4 +115,6 @@ ChipBlocks is in active development. Issues, corrections to cited values (with a
 
 ## License
 
-[MIT](LICENSE). Every dependency must be permissively licensed (MIT, Apache 2.0, BSD, ISC, CC0, MPL-2.0). No GPL or AGPL bundled in the shipped product. MPL-2.0 is file-level copyleft (Mozilla's license) — its obligations stay scoped to MPL-licensed files themselves, so it's safe alongside permissive code.
+[MIT](LICENSE). The project accepts MIT, Apache 2.0, BSD, ISC, CC0 and MPL-2.0 dependencies
+by default. It excludes GPL and AGPL code from the shipped app. See [Third-party licenses](THIRD-PARTY-LICENSES.md)
+for build-tool exceptions and the locations of the notices included with the desktop app.
