@@ -53,7 +53,7 @@ import { overcurrentFuseIds } from '../failure-detector.ts'
 import { readScalarParam } from '../instance-params.ts'
 import { LIGHT_SENSOR_DEFINITIONS, worldWithCastLight } from '../light.ts'
 import { solveWithRelays } from '../relay.ts'
-import { refusalHeadline } from '../solver-budget.ts'
+import { CANVAS_SOLVE_BUDGET_MS, refusalHeadline, solveDeadline } from '../solver-budget.ts'
 import { analyzeTiming } from '../static-timing.ts'
 import { STANDARD_AMBIENT_C } from '../thermal-model.ts'
 import { binaryToBcd8 } from './bin2bcd.ts'
@@ -172,7 +172,7 @@ import { materialCapabilities, validMaterialsByRole } from './material-roles.ts'
 import { MathPanel } from './math-panel.tsx'
 import { buildMathView } from './math-view.ts'
 import { AMMETER_JACKS, MeterProbes, ProbeMarker, terminalNets } from './meter.tsx'
-import { type MonteCarloResult, monteCarloAnalysis } from './monte-carlo.ts'
+import { type MonteCarloResult, monteCarloSteps } from './monte-carlo.ts'
 import { multiLeadAliases } from './multi-tap-source.ts'
 import {
   AutoRouteContext,
@@ -376,10 +376,11 @@ import {
 import { type SelectedWire, WireInspector } from './wire-inspector.tsx'
 import { DEFAULT_WIRE_GAUGE_AWG, DEFAULT_WIRE_MATERIAL } from './wire-length.ts'
 import {
-  type DeratingResult,
-  deratingDashboard,
+  marginProblem,
+  scheduleSweep,
+  unavailableMargins,
   type WorstCaseResult,
-  worstCaseAnalysis,
+  worstCaseSteps,
 } from './worst-case.ts'
 import { WorstCasePanel } from './worst-case-panel.tsx'
 
@@ -4926,56 +4927,57 @@ function Canvas({
         : null,
     [showMath, solvedWorld, solution, solvedTemperatures, thermalConverged, relaysSettled],
   )
-  // Worst-case tolerance analysis (S21-v3-10) — on demand (it re-solves the
-  // circuit many times), it sweeps every toleranced part's band and reports each
-  // reading's worst corner crossed against its rating. Runs the SAME heat-aware
-  // solve the canvas uses, on the grounded circuit.
+  // Each sweep gets one canvas budget shared by all its DC operating points.
   const [worstCase, setWorstCase] = useState<WorstCaseResult | null>(null)
-  const [derating, setDerating] = useState<DeratingResult | null>(null)
   const [monteCarlo, setMonteCarlo] = useState<MonteCarloResult | null>(null)
-  const [monteCarloRunning, setMonteCarloRunning] = useState(false)
-  const runWorstCase = useCallback(() => {
-    const grounded = groundedComponent(solvedWorld)
-    const ambientOpts = { projectAmbientC: projectAmbientRef.current }
-    setWorstCase(
-      worstCaseAnalysis(
-        grounded,
-        (w) => solveWithRelays(w, ambientOpts).solution,
-        ambientOpts.projectAmbientC,
-      ),
-    )
-    setDerating(
-      deratingDashboard(
-        grounded,
-        solveWithRelays(grounded, ambientOpts).solution,
-        ambientOpts.projectAmbientC,
-      ),
-    )
-    setMonteCarlo(null)
-  }, [solvedWorld])
-  const runMonteCarlo = useCallback(() => {
-    setMonteCarloRunning(true)
-    // Defer the heavy sweep a tick so the "Running…" label paints first.
-    window.setTimeout(() => {
-      const grounded = groundedComponent(solvedWorld)
-      const ambientOpts = { projectAmbientC: projectAmbientRef.current }
-      setMonteCarlo(
-        monteCarloAnalysis(
-          grounded,
-          (w) => solveWithRelays(w, ambientOpts).solution,
-          undefined,
-          ambientOpts.projectAmbientC,
-        ),
-      )
-      setMonteCarloRunning(false)
-    }, 0)
-  }, [solvedWorld])
+  const [marginRun, setMarginRun] = useState<'corners' | 'samples' | null>(null)
   const closeMargins = useCallback(() => {
     setWorstCase(null)
-    setDerating(null)
     setMonteCarlo(null)
-    setMonteCarloRunning(false)
+    setMarginRun(null)
   }, [])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: edits, new solves and tab switches cancel any active run
+  useEffect(closeMargins, [closeMargins, solvedWorld, pendingSolve, drawing, active])
+  const runWorstCase = useCallback(() => {
+    if (pendingSolve || drawing) return
+    // An invalid block can leave an empty world, and grounding can hide disconnected parts.
+    // Preserve the canvas diagnostic before submitting any subset for a fresh solve.
+    const problem = marginProblem(solution, { thermalConverged, relaysSettled })
+    setWorstCase(problem ? unavailableMargins(problem) : null)
+    setMonteCarlo(null)
+    setMarginRun(problem ? null : 'corners')
+  }, [pendingSolve, drawing, solution, thermalConverged, relaysSettled])
+
+  useEffect(() => {
+    if (!marginRun || !active || pendingSolve || drawing) return
+    const deadline = solveDeadline(undefined, CANVAS_SOLVE_BUDGET_MS)
+    const grounded = groundedComponent(solvedWorld)
+    const solve = (world: typeof grounded) => solveWithRelays(world, { projectAmbientC, deadline })
+    const timeout = 'The DC tolerance check ran out of time. Try a smaller circuit.'
+    if (marginRun === 'corners') {
+      return scheduleSweep(worstCaseSteps(grounded, solve, projectAmbientC), deadline, (result) => {
+        setWorstCase(result ?? unavailableMargins(timeout))
+        setMarginRun(null)
+      })
+    }
+    return scheduleSweep(
+      monteCarloSteps(grounded, solve, undefined, projectAmbientC),
+      deadline,
+      (result) => {
+        setMonteCarlo(
+          result ?? {
+            stats: [],
+            failures: [],
+            swept: false,
+            samples: 0,
+            toleranceParts: [],
+            problem: timeout,
+          },
+        )
+        setMarginRun(null)
+      },
+    )
+  }, [marginRun, active, pendingSolve, drawing, solvedWorld, projectAmbientC])
 
   // Circuit blocks (S19-v3-67): group the selection into ONE reusable block.
   // The prompt collects the block's name; the viewer (double-click a block)
@@ -11155,13 +11157,17 @@ function Canvas({
           <MathPanel view={mathView} onClose={() => setShowMath(false)} light={light} />
         ) : null}
         {/* Worst-case panel — each reading's envelope over tolerances vs its rating. */}
-        {worstCase !== null ? (
+        {worstCase !== null || marginRun === 'corners' ? (
           <WorstCasePanel
             result={worstCase}
-            derating={derating}
+            derating={worstCase?.derating ?? null}
             monteCarlo={monteCarlo}
-            monteCarloRunning={monteCarloRunning}
-            onRunMonteCarlo={runMonteCarlo}
+            monteCarloRunning={marginRun === 'samples'}
+            onRunMonteCarlo={() => {
+              setMonteCarlo(null)
+              setMarginRun('samples')
+            }}
+            onCancel={() => setMarginRun(null)}
             onClose={closeMargins}
             light={light}
           />
@@ -11380,6 +11386,7 @@ function Canvas({
                 workspace={workspaceMode}
                 onWorkspace={onWorkspace}
                 onWorstCase={runWorstCase}
+                marginsPending={pendingSolve || drawing}
                 onGroup={() => setGroupPrompt({ name: '', error: null })}
                 canGroup={selectedCount >= 2}
                 onClipboard={() => setShowClipboard((open) => !open)}

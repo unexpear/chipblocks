@@ -229,7 +229,7 @@ export const TOOLBAR_ACTIONS: ToolbarAction[] = [
     icon: '±',
     color: THEME.statusWarn,
     title:
-      "Margins — the derating scorecard (how close each part runs to its limit now), the worst-case envelope over every part's ±tolerance, and Monte-Carlo (the realistic spread and what fraction of boards fail).",
+      'Margins — compare the DC operating point with available limits, check selected tolerance corners and sample component values with Monte Carlo. Excludes AC signals and transients.',
   },
 ]
 
@@ -346,6 +346,7 @@ export function ToolbarItems({
   onWorkspace,
   onMath,
   onWorstCase,
+  marginsPending,
   onGroup,
   canGroup,
   onClipboard,
@@ -395,6 +396,7 @@ export function ToolbarItems({
   onWorkspace: () => void
   onMath: () => void
   onWorstCase: () => void
+  marginsPending: boolean
   onGroup: () => void
   canGroup: boolean
   onClipboard: () => void
@@ -434,7 +436,10 @@ export function ToolbarItems({
     margins: onWorstCase,
   }
   const renderAction = (action: ToolbarAction) => {
-    const disabled = (action.id === 'group' && !canGroup) || (action.id === 'tests' && solveBlocked)
+    const disabled =
+      (action.id === 'group' && !canGroup) ||
+      (action.id === 'tests' && solveBlocked) ||
+      (action.id === 'margins' && marginsPending)
     const active =
       action.id === 'tests' ? testsOpen : action.id === 'workspace' && workspace === 'board'
     const label =
@@ -449,7 +454,9 @@ export function ToolbarItems({
           disabled
             ? action.id === 'group'
               ? 'Select at least two parts first.'
-              : 'Wait for the design to finish drawing before checking it.'
+              : action.id === 'margins' && !solveBlocked
+                ? 'Press Solve to refresh the circuit before checking margins.'
+                : 'Wait for the design to finish drawing before checking it.'
             : undefined
         }
       >

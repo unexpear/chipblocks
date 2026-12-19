@@ -1,27 +1,15 @@
 /**
- * Worst-case tolerance analysis (S21-v3-10) — the move from "is NOMINAL safe?" to
- * "is EVERY corner safe?", which is the question a real design sign-off asks.
- *
- * Every part carries a real, cited tolerance (a resistor is ±5%, etc.) that until
- * now did nothing — every solve ran at the nominal value. This sweeps those
- * tolerances: for each part reading (current / voltage / power / temperature) it
- * finds the MIN and MAX the reading can take when every toleranced part ranges
- * over its band, and crosses the worst case against the part's rating.
- *
- * Method (exact for a monotonic response, which DC analog circuits are over a
- * few-percent band): solve nominal; perturb each toleranced part to its high end
- * one at a time to learn the SIGN of every reading's sensitivity to it; then for
- * each reading assemble and solve its worst corner (every part pushed the
- * direction that drives that reading highest / lowest). No new physics — it just
- * re-runs the existing solver with perturbed values. Honest limitation: if a
- * reading is NON-monotonic in a component value (rare at ±5%), the true extreme
- * could sit between corners and this would under-state it; the bounds are exact
- * for the corners solved.
+ * Sweep selected DC operating points. Move one part at a time to its upper
+ * tolerance, then combine those sensitivities to seek high and low readings.
+ * Non-monotonic responses can have more extreme values between sampled points.
  */
 
 import type { Instance, World } from '../cross-fk-validator.ts'
 import type { Solution } from '../dc-solver.ts'
+import { detectFailures, type Failure } from '../failure-detector.ts'
 import { readScalarParam } from '../instance-params.ts'
+import type { RelaySolveResult } from '../relay.ts'
+import { pastDeadline, refusalHeadline } from '../solver-budget.ts'
 import { thermalSeverity } from '../thermal-model.ts'
 import { type PartReading, partReadings } from './part-readings.ts'
 
@@ -61,26 +49,54 @@ export function toleranceParts(world: World): TolerancePart[] {
   return parts
 }
 
-/** The rating (absolute-max limit) for a part's reading, if it declares one. The
- *  worst-case is crossed against this. Temperature uses max_operating_temperature;
- *  power the power_rating; current whichever current limit the part type carries. */
+/** A capacitor's signed voltage can be compared with its forward rating.
+ * Other voltage limits need their own terminals and device-specific checks. */
+const directLimits: Record<Quantity, string[]> = {
+  temperature: ['max_operating_temperature'],
+  power: ['power_rating'],
+  voltage: ['voltage_rating'],
+  current: [
+    'max_forward_current',
+    'max_drain_current',
+    'max_collector_current',
+    'max_current',
+    'rated_current',
+    'current_rating',
+  ],
+}
+
+function limitKey(inst: Instance, quantity: Quantity): string | undefined {
+  if (quantity === 'voltage' && inst.definition !== 'capacitor') return
+  return directLimits[quantity].find((key) => (readScalarParam(inst, key) ?? 0) > 0)
+}
+
 export function ratingFor(inst: Instance, quantity: Quantity): number | undefined {
-  if (quantity === 'temperature') return readScalarParam(inst, 'max_operating_temperature')
-  if (quantity === 'power') return readScalarParam(inst, 'power_rating')
-  if (quantity === 'current') {
-    for (const key of [
-      'max_forward_current',
-      'max_drain_current',
-      'max_collector_current',
-      'max_current',
-      'rated_current',
-      'current_rating',
-    ]) {
-      const limit = readScalarParam(inst, key)
-      if (limit !== undefined) return limit
+  const key = limitKey(inst, quantity)
+  return key ? readScalarParam(inst, key) : undefined
+}
+
+function marginReadings(
+  world: World,
+  solution: Solution,
+  temperaturesC?: Map<string, number>,
+  projectAmbientC?: number,
+) {
+  const readings = partReadings(world, solution, temperaturesC, projectAmbientC)
+  // The inspector uses voltage magnitude. Keep polarity here so reverse bias
+  // cannot be counted as a breach of the positive voltage rating.
+  for (const [id, reading] of readings) {
+    const inst = world.instances.get(id)
+    if (inst?.definition !== 'capacitor') continue
+    const voltage = (terminal: string) => {
+      const net = inst.connects?.find((c) => c.terminal === terminal)?.net
+      return net === undefined ? undefined : solution.nodes.get(net)
     }
+    const a = voltage('terminal_a')
+    const b = voltage('terminal_b')
+    if (a === undefined || b === undefined) delete reading.voltage
+    else reading.voltage = a - b
   }
-  return undefined
+  return readings
 }
 
 export const readingOf = (reading: PartReading | undefined, q: Quantity): number | undefined =>
@@ -91,6 +107,54 @@ export const readingOf = (reading: PartReading | undefined, q: Quantity): number
       : q === 'power'
         ? reading?.power
         : reading?.temperatureC
+
+/** Surface declared limits that have neither a usable reading nor a dedicated
+ * DC check. In particular a fuse's voltage rating is not the voltage across
+ * an intact fuse, and a MOSFET's drain rating is separate from its gate limit. */
+function unassessedRatings(world: World, readings: Map<string, PartReading>): string[] {
+  const skipped: string[] = []
+  for (const inst of world.instances.values()) {
+    const declared = Object.keys(inst.parameters ?? {}).filter((key) =>
+      /^(max_|rated_|peak_inverse_voltage)|(_rating|_breakdown_voltage)$/.test(key),
+    )
+    if (!declared.length) continue
+    const reading = readings.get(inst.id)
+    const checked = new Set<string>()
+    for (const q of QUANTITIES) {
+      if (readingOf(reading, q) === undefined) continue
+      const key = limitKey(inst, q)
+      if (key) checked.add(key)
+    }
+    if (reading?.voltage !== undefined) {
+      if (inst.definition === 'led' || inst.definition === 'led_uv_algan')
+        checked.add('reverse_breakdown_voltage')
+      if (
+        inst.definition === 'diode_silicon_rectifier' ||
+        inst.definition === 'diode_schottky_al_si'
+      )
+        checked.add('peak_inverse_voltage')
+      if (inst.definition.startsWith('transistor_bjt_'))
+        checked.add('collector_emitter_breakdown_voltage')
+      if (
+        inst.definition.startsWith('transistor_mosfet_') &&
+        inst.connects?.some((c) => c.terminal === 'gate')
+      )
+        checked.add('max_gate_source_voltage')
+    }
+    if (reading?.current !== undefined && inst.definition === 'diode_zener_silicon')
+      checked.add('max_zener_current')
+    if (
+      reading?.power !== undefined &&
+      ['vacuum_diode', 'triode', 'tetrode', 'pentode'].includes(inst.definition)
+    )
+      checked.add('max_plate_dissipation')
+    for (const key of declared) {
+      if (!checked.has(key) || (readScalarParam(inst, key) ?? 0) <= 0)
+        skipped.push(`${inst.id} · ${key.replaceAll('_', ' ')}`)
+    }
+  }
+  return skipped
+}
 
 /** A world with each listed part's value param set to amountOf(part) (undefined = leave
  *  it at nominal). The shared builder behind the worst-case corners AND the Monte-Carlo
@@ -129,6 +193,99 @@ function worldAtCorner(world: World, parts: TolerancePart[], dirs: Map<string, n
   })
 }
 
+export type ToleranceSolve = (world: World) => Solution | RelaySolveResult
+
+/** Synchronous callers and the renderer consume the same sequence of solves. */
+export function finishSweep<T>(steps: Generator<void, T>): T {
+  let step = steps.next()
+  while (!step.done) step = steps.next()
+  return step.value
+}
+
+/** Give the UI time to paint and process Cancel between solves. The same deadline
+ * also goes to the solver, so a single hard corner cannot restart the budget. */
+export function scheduleSweep<T>(
+  steps: Generator<void, T>,
+  deadline: number,
+  complete: (result: T | null) => void,
+): () => void {
+  const tick = () => {
+    const yieldAt = performance.now() + 12
+    while (!pastDeadline(deadline)) {
+      const step = steps.next()
+      if (step.done) return complete(pastDeadline(deadline) ? null : step.value)
+      if (performance.now() >= yieldAt) {
+        timer = setTimeout(tick, 0)
+        return
+      }
+    }
+    complete(null)
+  }
+  let timer = setTimeout(tick, 0)
+  return () => clearTimeout(timer)
+}
+
+export function marginProblem(
+  solution: Solution,
+  thermal?: Pick<RelaySolveResult, 'thermalConverged' | 'relaysSettled'>,
+): string | undefined {
+  if (solution.status === 'no-ground') return 'Connect a ground reference to check margins.'
+  if (solution.status !== 'solved' || !solution.converged) {
+    return (
+      solution.warnings[0] ||
+      refusalHeadline(solution.status) ||
+      'The electrical solve did not settle.'
+    )
+  }
+  if (thermal && !thermal.relaysSettled) return 'The switching states did not settle.'
+  if (thermal && !thermal.thermalConverged) return 'The temperatures did not reach a steady state.'
+  return solution.warnings[0]
+}
+
+/** Keep the worst reading and the number of affected points for each device check.
+ * The detector uses the actual terminals and polarity, e.g. V_GS rather than V_DS. */
+export type MarginFailure = Failure & { count: number }
+
+export function recordFailures(summary: Map<string, MarginFailure>, failures: Failure[]) {
+  for (const failure of failures) {
+    const key = `${failure.source}|${failure.code}`
+    const previous = summary.get(key)
+    const worst = previous && previous.measured > failure.measured ? previous : failure
+    summary.set(key, { ...worst, count: (previous?.count ?? 0) + 1 })
+  }
+}
+
+/** A failed solve cannot contribute nominal values to a corner or count as a passing draw.
+ * Compare like-for-like readings across points so a missing branch never changes a denominator. */
+export function tolerancePoint(
+  world: World,
+  solve: ToleranceSolve,
+  projectAmbientC?: number,
+  reference?: Map<string, PartReading>,
+): { readings: Map<string, PartReading>; failures: Failure[] } | string {
+  const result = solve(world)
+  const thermal = 'solution' in result ? result : undefined
+  const solution = 'solution' in result ? result.solution : result
+  const problem = marginProblem(solution, thermal)
+  if (problem) return problem
+  const readings = marginReadings(world, solution, thermal?.temperaturesC, projectAmbientC)
+  if (readings.size === 0) return 'No electrical readings are available to check.'
+  if (reference && readings.size !== reference.size) return 'The set of measured parts changed.'
+  for (const [partId, reading] of readings) {
+    for (const q of QUANTITIES) {
+      const value = readingOf(reading, q)
+      if (value !== undefined && !Number.isFinite(value)) return `Invalid ${q} for ${partId}.`
+      if (
+        reference &&
+        (value === undefined) !== (readingOf(reference.get(partId), q) === undefined)
+      )
+        return `Inconsistent ${q} readings for ${partId}.`
+    }
+  }
+  const failures = detectFailures(world, solution, projectAmbientC, thermal?.temperaturesC)
+  return { readings, failures }
+}
+
 export interface WorstCaseEntry {
   partId: string
   quantity: Quantity
@@ -145,115 +302,155 @@ export interface WorstCaseEntry {
 
 export interface WorstCaseResult {
   entries: WorstCaseEntry[]
+  failures: MarginFailure[]
+  unassessed: string[]
   toleranceParts: TolerancePart[]
-  /** True once a real sweep ran (≥1 toleranced part); false = nothing to vary. */
+  /** A sweep requires a toleranced part and a complete set of corner readings. */
   swept: boolean
+  problem?: string
+  derating: DeratingResult | null
 }
 
-/**
- * Sweep every toleranced part's band and report each reading's min/max envelope,
- * crossed against ratings. `solve` is the project's real solve (heat-aware), passed
- * in so this stays decoupled and testable; it must return the solved `Solution`.
- * projectAmbientC is the board ambient that solve was bound to, so the temperature
- * reading lands at the same ambient the corners were solved at (not 25 °C).
- */
+export function unavailableMargins(problem: string): WorstCaseResult {
+  return {
+    entries: [],
+    failures: [],
+    unassessed: [],
+    toleranceParts: [],
+    swept: false,
+    problem,
+    derating: null,
+  }
+}
+
 export function worstCaseAnalysis(
   world: World,
-  solve: (w: World) => Solution,
+  solve: ToleranceSolve,
   projectAmbientC?: number,
 ): WorstCaseResult {
+  return finishSweep(worstCaseSteps(world, solve, projectAmbientC))
+}
+
+/** Reuse the nominal point for the derating scorecard and each distinct corner
+ * for every reading it informs. Yield between solves and between sensitivity rows. */
+export function* worstCaseSteps(
+  world: World,
+  solve: ToleranceSolve,
+  projectAmbientC?: number,
+): Generator<void, WorstCaseResult> {
   const parts = toleranceParts(world)
-  const nominalReadings = partReadings(world, solve(world), undefined, projectAmbientC)
-
-  if (parts.length === 0) {
-    // Nothing to vary — every envelope collapses to the nominal point.
-    return {
-      entries: collectEntries(world, nominalReadings, () => undefined),
-      toleranceParts: [],
-      swept: false,
-    }
-  }
-
-  // Sensitivity pass: each part to its HIGH end alone, to learn every reading's
-  // sign of response to it (and to bank real corner samples for the min/max).
-  const perturbed = new Map<string, Map<string, PartReading>>()
-  for (const part of parts) {
-    const cornered = worldAtCorner(world, parts, new Map([[part.id, 1]]))
-    perturbed.set(part.id, partReadings(cornered, solve(cornered), undefined, projectAmbientC))
-  }
-
-  // Cache corner solves by their direction pattern — many readings share a corner.
-  const cornerCache = new Map<string, Map<string, PartReading>>()
-  const cornerKey = (dirs: Map<string, number>) =>
-    parts.map((p) => `${dirs.get(p.id) ?? 0}`).join('')
-  const readingsAtCorner = (dirs: Map<string, number>): Map<string, PartReading> => {
-    if (parts.every((p) => (dirs.get(p.id) ?? 0) === 0)) return nominalReadings
-    const key = cornerKey(dirs)
-    const hit = cornerCache.get(key)
-    if (hit !== undefined) return hit
-    const cornered = worldAtCorner(world, parts, dirs)
-    const solved = partReadings(cornered, solve(cornered), undefined, projectAmbientC)
-    cornerCache.set(key, solved)
-    return solved
-  }
-
-  const cornerForReading = (partId: string, q: Quantity, nom: number, sign: 1 | -1): number => {
-    const hiDirs = new Map<string, number>()
-    for (const part of parts) {
-      const sample = readingOf(perturbed.get(part.id)?.get(partId), q)
-      const slope = sample === undefined ? 0 : Math.sign(sample - nom)
-      hiDirs.set(part.id, sign * slope)
-    }
-    return readingOf(readingsAtCorner(hiDirs).get(partId), q) ?? nom
-  }
-
-  const minMax = (partId: string, q: Quantity, nom: number): { min: number; max: number } => {
-    // Candidates: nominal, every single-part high sample, and the two assembled corners.
-    const candidates = [
-      nom,
-      cornerForReading(partId, q, nom, 1),
-      cornerForReading(partId, q, nom, -1),
-    ]
-    for (const part of parts) {
-      const sample = readingOf(perturbed.get(part.id)?.get(partId), q)
-      if (sample !== undefined) candidates.push(sample)
-    }
-    return { min: Math.min(...candidates), max: Math.max(...candidates) }
-  }
-
-  return {
-    entries: collectEntries(world, nominalReadings, minMax),
+  const point = tolerancePoint(world, solve, projectAmbientC)
+  if (typeof point === 'string') return { ...unavailableMargins(point), toleranceParts: parts }
+  const nominal = point.readings
+  const unassessed = unassessedRatings(world, nominal)
+  const failures = new Map<string, MarginFailure>()
+  recordFailures(failures, point.failures)
+  const derating = deratingFromReadings(world, nominal, projectAmbientC)
+  const incomplete = (reason: string): WorstCaseResult => ({
+    entries: [],
+    failures: [...failures.values()],
+    unassessed,
     toleranceParts: parts,
-    swept: true,
+    swept: false,
+    problem: `Incomplete corner analysis. ${reason}`,
+    derating,
+  })
+  yield
+
+  const entries: WorstCaseEntry[] = []
+  for (const [partId, reading] of nominal) {
+    for (const quantity of QUANTITIES) {
+      const value = readingOf(reading, quantity)
+      if (value !== undefined)
+        entries.push({ partId, quantity, nominal: value, min: value, max: value })
+    }
+  }
+
+  // Only the sensitivity pass needs to keep full readings. Remember the directions of
+  // every solved corner so other readings sharing that corner do not trigger new solves.
+  const checked = new Set<string>()
+  const perturbed = new Map<string, Map<string, PartReading>>()
+  const checkCorner = (dirs: Map<string, number>, sensitivityPart?: string) => {
+    if (dirs.size === 0) return
+    const key = parts.map((p) => dirs.get(p.id) ?? 0).join(',')
+    if (checked.has(key)) return
+    const corner = worldAtCorner(world, parts, dirs)
+    const point = tolerancePoint(corner, solve, projectAmbientC, nominal)
+    if (typeof point === 'string') return point
+    const { readings } = point
+    recordFailures(failures, point.failures)
+    checked.add(key)
+    if (sensitivityPart !== undefined) perturbed.set(sensitivityPart, readings)
+    // Keep every observed extreme, including those found while checking another part.
+    for (const entry of entries) {
+      const value = readingOf(readings.get(entry.partId), entry.quantity)
+      if (value === undefined) continue
+      entry.min = Math.min(entry.min, value)
+      entry.max = Math.max(entry.max, value)
+    }
+  }
+
+  for (const part of parts) {
+    const problem = checkCorner(new Map([[part.id, 1]]), part.id)
+    if (problem) return incomplete(problem)
+    yield
+  }
+
+  for (const entry of entries) {
+    const high = new Map<string, number>()
+    const low = new Map<string, number>()
+    for (const [id, readings] of perturbed) {
+      const sample = readingOf(readings.get(entry.partId), entry.quantity)
+      if (sample === undefined || sample === entry.nominal) continue
+      const slope = Math.sign(sample - entry.nominal)
+      high.set(id, slope)
+      low.set(id, -slope)
+    }
+    for (const dirs of [high, low]) {
+      const problem = checkCorner(dirs)
+      if (problem) return incomplete(problem)
+      yield
+    }
+  }
+
+  for (const entry of entries) {
+    const inst = world.instances.get(entry.partId)
+    if (!inst) continue
+    const rating = ratingFor(inst, entry.quantity)
+    if (rating !== undefined && rating > 0) {
+      entry.rating = rating
+      entry.worstFractionOfRating = ratingFraction(
+        inst,
+        entry.quantity,
+        entry.max,
+        rating,
+        projectAmbientC,
+      )
+      entry.exceedsRating = entry.max > rating
+    }
+  }
+  return {
+    entries,
+    failures: [...failures.values()],
+    unassessed,
+    toleranceParts: parts,
+    swept: parts.length > 0,
+    derating,
   }
 }
 
-/** Build one entry per (part, present-quantity), with min/max from `bounds`
- *  (undefined bounds = the no-sweep case where everything collapses to nominal). */
-function collectEntries(
-  world: World,
-  nominalReadings: Map<string, PartReading>,
-  bounds: (partId: string, q: Quantity, nom: number) => { min: number; max: number } | undefined,
-): WorstCaseEntry[] {
-  const entries: WorstCaseEntry[] = []
-  for (const [partId, reading] of nominalReadings) {
-    const inst = world.instances.get(partId)
-    if (inst === undefined) continue
-    for (const q of QUANTITIES) {
-      const nom = readingOf(reading, q)
-      if (nom === undefined) continue
-      const { min, max } = bounds(partId, q, nom) ?? { min: nom, max: nom }
-      const entry: WorstCaseEntry = { partId, quantity: q, nominal: nom, min, max }
-      const rating = ratingFor(inst, q)
-      if (rating !== undefined && rating > 0) {
-        entry.rating = rating
-        entry.worstFractionOfRating = max / rating
-        entry.exceedsRating = max > rating
-      }
-      entries.push(entry)
-    }
-  }
-  return entries
+function ratingFraction(
+  inst: Instance,
+  quantity: Quantity,
+  value: number,
+  rating: number,
+  projectAmbientC?: number,
+): number {
+  if (quantity === 'voltage') return Math.max(0, value) / rating
+  if (quantity !== 'temperature') return Math.abs(value) / rating
+  const ambient = readScalarParam(inst, 'ambient_temperature') ?? projectAmbientC
+  // If the ambient itself meets the limit, there is no thermal headroom left.
+  return Math.max(value >= rating ? 1 : 0, thermalSeverity(value, rating, ambient))
 }
 
 export type DeratingBand = 'safe' | 'caution' | 'critical'
@@ -300,7 +497,18 @@ export function deratingDashboard(
   solution: Solution,
   projectAmbientC?: number,
 ): DeratingResult {
-  const readings = partReadings(world, solution, undefined, projectAmbientC)
+  return deratingFromReadings(
+    world,
+    marginReadings(world, solution, undefined, projectAmbientC),
+    projectAmbientC,
+  )
+}
+
+function deratingFromReadings(
+  world: World,
+  readings: Map<string, PartReading>,
+  projectAmbientC?: number,
+): DeratingResult {
   const entries: DeratingEntry[] = []
   let worstFraction = 0
   for (const [partId, reading] of readings) {
@@ -309,10 +517,10 @@ export function deratingDashboard(
     for (const q of QUANTITIES) {
       const value = readingOf(reading, q)
       if (value === undefined) continue
+      if (q === 'voltage' && value < 0) continue
       const rating = ratingFor(inst, q)
       if (rating === undefined || rating <= 0) continue
-      const fraction =
-        q === 'temperature' ? thermalSeverity(value, rating) : Math.abs(value) / rating
+      const fraction = ratingFraction(inst, q, value, rating, projectAmbientC)
       entries.push({ partId, quantity: q, value, rating, fraction, band: deratingBand(fraction) })
       if (fraction > worstFraction) worstFraction = fraction
     }

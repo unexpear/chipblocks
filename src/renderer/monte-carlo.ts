@@ -1,14 +1,9 @@
 /**
- * Monte-Carlo tolerance analysis -- the realistic DISTRIBUTION on top of the worst-case
- * corners. Worst-case asks "is the single worst combination safe?"; that corner can be
- * astronomically unlikely (every part at its extreme, all the wrong way at once). This
- * asks the production question instead: "across the boards I will actually build, what is
- * the spread, and what fraction fail?" -- it draws each toleranced part from its band many
- * times, solves each draw, and reports each reading's mean / spread / 1st-99th percentile
- * plus the share of samples that breach a rating (the failure rate = 1 - yield).
+ * Monte Carlo estimates the spread of DC operating points and counts the
+ * sampled boards that fail any of the modeled device or rating checks.
  *
  * Distribution: manufactured values are modeled as Gaussian centered on nominal with the
- * tolerance as the 3-sigma bound (~99.7 % land in band), truncated to the band since a
+ * tolerance as the 3-sigma bound (~99.7 % land in band), clamped to the band since a
  * part is guaranteed within its tolerance. A real population can differ -- bimodal if the
  * tight parts are sorted out -- so this is the standard "typical spread" assumption, not a
  * measured one. No new physics: it re-runs the existing solver with sampled values, the
@@ -16,15 +11,19 @@
  */
 
 import type { World } from '../cross-fk-validator.ts'
-import type { Solution } from '../dc-solver.ts'
-import { type PartReading, partReadings } from './part-readings.ts'
+import type { PartReading } from './part-readings.ts'
 import {
+  finishSweep,
+  type MarginFailure,
   QUANTITIES,
   type Quantity,
   ratingFor,
   readingOf,
+  recordFailures,
   type TolerancePart,
+  type ToleranceSolve,
   toleranceParts,
+  tolerancePoint,
   worldWithPartValues,
 } from './worst-case.ts'
 
@@ -39,18 +38,21 @@ export interface MonteCarloStat {
   p1: number
   p99: number
   rating?: number
-  /** Share of samples whose |reading| breached the rating (0..1) -- the failure rate. */
+  /** Share of samples whose reading breached the rating (0..1) -- the failure rate. */
   exceedFraction?: number
 }
 
 export interface MonteCarloResult {
   stats: MonteCarloStat[]
+  failures: MarginFailure[]
   samples: number
   toleranceParts: TolerancePart[]
   /** True once a real run sampled tolerances (>= 1 toleranced part); false = nothing to vary. */
   swept: boolean
-  /** The worst (highest) per-reading failure rate across all rated readings. */
-  worstExceedFraction: number
+  /** Count each sampled board at most once, even if multiple ratings were exceeded.
+   * Undefined when the run was incomplete or there were no rated readings. */
+  failedBoards?: number
+  problem?: string
 }
 
 export const MONTE_CARLO_DEFAULT_SAMPLES = 500
@@ -75,6 +77,7 @@ function summarize(
   quantity: Quantity,
   values: number[],
   rating: number | undefined,
+  failed: Set<number>,
 ): MonteCarloStat {
   const n = values.length
   const mean = values.reduce((a, b) => a + b, 0) / n
@@ -92,7 +95,16 @@ function summarize(
   }
   if (rating !== undefined && rating > 0) {
     stat.rating = rating
-    stat.exceedFraction = values.filter((v) => Math.abs(v) > rating).length / n
+    let over = 0
+    for (const [i, value] of values.entries()) {
+      // Capacitor voltage and Celsius temperatures are signed. Reverse polarity
+      // is checked separately by the device failure detector.
+      if (value > rating) {
+        failed.add(i)
+        over++
+      }
+    }
+    stat.exceedFraction = over / n
   }
   return stat
 }
@@ -105,17 +117,56 @@ function summarize(
  */
 export function monteCarloAnalysis(
   world: World,
-  solve: (w: World) => Solution,
+  solve: ToleranceSolve,
   options?: { samples?: number; random?: () => number },
   projectAmbientC?: number,
 ): MonteCarloResult {
+  return finishSweep(monteCarloSteps(world, solve, options, projectAmbientC))
+}
+
+export function* monteCarloSteps(
+  world: World,
+  solve: ToleranceSolve,
+  options?: { samples?: number; random?: () => number },
+  projectAmbientC?: number,
+): Generator<void, MonteCarloResult> {
   const parts = toleranceParts(world)
-  const samples = Math.max(1, Math.floor(options?.samples ?? MONTE_CARLO_DEFAULT_SAMPLES))
+  const count = options?.samples ?? MONTE_CARLO_DEFAULT_SAMPLES
+  const samples = parts.length === 0 || !Number.isFinite(count) ? 1 : Math.max(1, Math.floor(count))
   const random = options?.random ?? Math.random
 
   // Accumulate every reading across the runs, keyed by part + quantity.
   const series = new Map<string, { partId: string; quantity: Quantity; values: number[] }>()
-  const record = (readings: Map<string, PartReading>) => {
+  const failures = new Map<string, MarginFailure>()
+  const failed = new Set<number>()
+  let reference: Map<string, PartReading> | undefined
+  for (let s = 0; s < samples; s++) {
+    const sampled =
+      parts.length === 0
+        ? world
+        : worldWithPartValues(world, parts, (part) => {
+            const sigma = (part.tolFraction / 3) * part.nominal
+            const bound = part.tolFraction * part.nominal
+            const offset = Math.max(-bound, Math.min(bound, gaussian(random) * sigma))
+            return part.nominal + offset
+          })
+    const point = tolerancePoint(sampled, solve, projectAmbientC, reference)
+    if (typeof point === 'string') {
+      return {
+        stats: [],
+        failures: [],
+        samples: s,
+        toleranceParts: parts,
+        swept: false,
+        problem: `Stopped at sample ${s + 1} of ${samples}. ${point}`,
+      }
+    }
+    const { readings } = point
+    if (point.failures.length) {
+      failed.add(s)
+      recordFailures(failures, point.failures)
+    }
+    reference ??= readings
     for (const [partId, reading] of readings) {
       for (const q of QUANTITIES) {
         const v = readingOf(reading, q)
@@ -126,40 +177,25 @@ export function monteCarloAnalysis(
         else bucket.values.push(v)
       }
     }
-  }
-
-  if (parts.length === 0) {
-    // Nothing to vary -- one nominal solve; every distribution is a spike.
-    record(partReadings(world, solve(world), undefined, projectAmbientC))
-  } else {
-    for (let s = 0; s < samples; s++) {
-      const sampled = worldWithPartValues(world, parts, (part) => {
-        const sigma = (part.tolFraction / 3) * part.nominal
-        const bound = part.tolFraction * part.nominal
-        const offset = Math.max(-bound, Math.min(bound, gaussian(random) * sigma))
-        return part.nominal + offset
-      })
-      record(partReadings(sampled, solve(sampled), undefined, projectAmbientC))
-    }
+    yield
   }
 
   const stats: MonteCarloStat[] = []
-  let worstExceedFraction = 0
   for (const { partId, quantity, values } of series.values()) {
     const inst = world.instances.get(partId)
     if (inst === undefined) continue
-    const stat = summarize(partId, quantity, values, ratingFor(inst, quantity))
-    if (stat.exceedFraction !== undefined && stat.exceedFraction > worstExceedFraction) {
-      worstExceedFraction = stat.exceedFraction
-    }
-    stats.push(stat)
+    stats.push(summarize(partId, quantity, values, ratingFor(inst, quantity), failed))
+    yield
   }
 
   return {
     stats,
-    samples: parts.length === 0 ? 1 : samples,
+    failures: [...failures.values()],
+    samples,
     toleranceParts: parts,
     swept: parts.length > 0,
-    worstExceedFraction,
+    ...(failed.size || stats.some((stat) => stat.rating !== undefined)
+      ? { failedBoards: failed.size }
+      : {}),
   }
 }
