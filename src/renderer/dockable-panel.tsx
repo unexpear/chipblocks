@@ -2,6 +2,8 @@ import {
   type CSSProperties,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  useId,
+  useRef,
   useState,
 } from 'react'
 import { THEME } from './theme.ts'
@@ -132,6 +134,36 @@ export function DockablePanel({
     borderBottom: `2px solid ${active ? (light ? THEME.accentBlueDeep : THEME.accentBlue) : 'transparent'}`,
   })
 
+  const toolRow = horizontal && activeId === 'tools'
+  const [expanded, setExpanded] = useState(false)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const scrollId = useId()
+  const scrollArea = (
+    <div
+      ref={scrollRef}
+      id={scrollId}
+      className={toolRow ? 'cb-tools-row' : 'cb-scroll-hidden'}
+      data-panel-scroll=""
+      style={{
+        display: 'flex',
+        flexDirection: column && !toolRow ? 'column' : 'row',
+        flex: 1,
+        minHeight: 0,
+        minWidth: 0,
+        gap: toolRow ? 6 : 8,
+        padding: toolRow ? '6px 8px' : 8,
+        // `safe center` centers a child that fits, and falls back to the start edge when it
+        // does not. Plain `center` with overflow:auto paints the extra height above the
+        // scrollport (the Gerber check's buttons sat at a negative y) where scrollTop
+        // cannot reach it.
+        alignItems: 'safe center',
+        overflow: 'auto',
+      }}
+    >
+      {children}
+    </div>
+  )
+
   return (
     <div
       data-panel-dock={activeId}
@@ -192,27 +224,27 @@ export function DockablePanel({
           </div>
         </HelpTip>
       )}
-      <div
-        className="cb-scroll-hidden"
-        data-panel-scroll=""
-        style={{
-          display: 'flex',
-          flexDirection: column ? 'column' : 'row',
-          flex: 1,
-          minHeight: 0,
-          minWidth: 0,
-          gap: 8,
-          padding: 8,
-          // `safe center` centers a child that fits, and falls back to the start edge when it
-          // does not. Plain `center` with overflow:auto paints the extra height above the
-          // scrollport (the Gerber check's buttons sat at a negative y) where scrollTop
-          // cannot reach it.
-          alignItems: 'safe center',
-          overflow: 'auto',
-        }}
-      >
-        {children}
-      </div>
+      {toolRow ? (
+        <div className="cb-tool-strip" data-expanded={expanded}>
+          <HelpTip helpId="toolbar.expand">
+            <button
+              type="button"
+              aria-controls={scrollId}
+              aria-expanded={expanded}
+              onClick={() => {
+                scrollRef.current?.scrollTo(0, 0)
+                setExpanded(!expanded)
+              }}
+            >
+              {expanded ? 'Collapse' : 'All tools'}
+              <span aria-hidden>{expanded ? '▴' : '▾'}</span>
+            </button>
+          </HelpTip>
+          {scrollArea}
+        </div>
+      ) : (
+        scrollArea
+      )}
     </div>
   )
 }

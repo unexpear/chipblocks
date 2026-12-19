@@ -68,6 +68,66 @@ button:disabled {
   outline-offset: 1px;
 }
 
+.cb-tool-strip {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  max-height: min(42vh, 280px);
+}
+.cb-tool-strip > button {
+  order: 1;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  align-self: flex-start;
+  margin: 11px 8px;
+  padding: 8px 10px;
+  background: var(--surfaceActive);
+  border: 1px solid var(--accentBlueDeep);
+  border-radius: 6px;
+  color: var(--accentBlueSoft);
+  font:
+    600 12px system-ui,
+    sans-serif;
+  cursor: pointer;
+}
+.cb-tools-row {
+  scrollbar-width: thin;
+  scrollbar-color: var(--borderStrong) transparent;
+  align-content: flex-start;
+}
+.cb-tools-row > * {
+  flex-shrink: 0;
+}
+.cb-tool-strip[data-expanded="true"] .cb-tools-row {
+  flex-wrap: wrap;
+}
+.cb-tool-options,
+.cb-solve-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.cb-tools-row .cb-tool-options {
+  display: contents;
+}
+.cb-tools-row .cb-solve-controls {
+  flex-direction: row;
+  align-items: center;
+  white-space: nowrap;
+  padding: 0 8px;
+  border-inline: 1px solid var(--borderStrong);
+}
+.cb-solve-controls input {
+  accent-color: var(--accentBlue);
+}
+[data-panel-dock="tools"] :focus-visible {
+  outline: 2px solid var(--accentBlue);
+  outline-offset: 2px;
+}
+
 .cb-test-bench fieldset {
   display: grid;
   gap: 8px;

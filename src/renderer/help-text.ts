@@ -154,6 +154,10 @@ export const HELP: Record<string, HelpEntry> = {
     name: 'Tests and preflight',
     summary: 'Save a check and run it on a copy of the circuit, leaving the sheet unchanged.',
   },
+  'toolbar.expand': {
+    name: 'All tools',
+    summary: 'Switch between a single scrolling row and the full set of tools on multiple rows.',
+  },
   'lens.menu': {
     name: 'Lenses',
     summary: 'Colour the solved sheet by voltage, power, temperature, magnetic field, or energy.',

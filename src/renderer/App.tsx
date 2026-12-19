@@ -10424,6 +10424,7 @@ function Canvas({
                                       <ControlButton
                                         onClick={() => setAutoRouteWires((v) => !v)}
                                         aria-label="Auto-route wires"
+                                        aria-pressed={autoRouteWires}
                                         style={
                                           autoRouteWires
                                             ? {
@@ -11301,74 +11302,58 @@ function Canvas({
             title: 'Tools',
             visible: true,
             content: (
-              <>
-                <HelpTip
-                  helpId="toolbar.tests"
-                  detail={
-                    drawProgress !== null
-                      ? 'The design is still being drawn — there is no whole circuit to check yet'
-                      : undefined
-                  }
-                >
-                  <button
-                    type="button"
-                    disabled={drawProgress !== null}
-                    onClick={() => setTestBenchOpen((open) => !open)}
-                  >
-                    Tests and preflight
-                  </button>
-                </HelpTip>
-                <ToolbarItems
-                  tool={tool}
-                  onTool={setTool}
-                  wireStyle={wire.wireStyle}
-                  onWireStyle={wire.setWireStyle}
-                  curveRadius={wire.wireCurveRadius}
-                  onCurveRadius={wire.setWireCurveRadius}
-                  wireGauge={wireGauge}
-                  onWireGauge={setWireGauge}
-                  alwaysOn={alwaysOn}
-                  onAlwaysOn={setAlwaysOn}
-                  projectAmbientC={projectAmbientC}
-                  onProjectAmbient={onProjectAmbient}
-                  onSolve={handleSolve}
-                  solveBlocked={drawProgress !== null}
-                  onAddPart={() => setPickerOpen(true)}
-                  onNewPart={() => setNewPartOpen(true)}
-                  onNewFootprint={() => {
-                    setOwnedFootprintEdit(null)
-                    setNewFootprintOpen(true)
-                  }}
-                  onScope={runScope}
-                  onTimeline={() => setTimelineOpen((open) => !open)}
-                  onMath={() => setShowMath((open) => !open)}
-                  onBode={() => setBodeOpen((open) => !open)}
-                  onReflection={() => setReflectionOpen((open) => !open)}
-                  onDistortion={() => setDistortionOpen((open) => !open)}
-                  onSParam={() => setSparamOpen((open) => !open)}
-                  onPcb={() => setPcbOpen((open) => !open)}
-                  onPlan={() => setPlanOpen((open) => !open)}
-                  onVerilog={() => setVerilogOpen((open) => !open)}
-                  onTrace={() => setTraceOpen((open) => !open)}
-                  onStress={() => setStressOpen((open) => !open)}
-                  workspace={workspaceMode}
-                  onWorkspace={onWorkspace}
-                  onWorstCase={runWorstCase}
-                  onGroup={() => setGroupPrompt({ name: '', error: null })}
-                  canGroup={selectedCount >= 2}
-                  onClipboard={() => setShowClipboard((open) => !open)}
-                  clipboardCount={clipboard.copies.length + (clipboard.cut !== null ? 1 : 0)}
-                  lens={lens}
-                  onLens={selectLens}
-                  flow={flow}
-                  onFlow={selectFlow}
-                  connectMode={connect.connectMode}
-                  onConnectMode={connect.setConnectMode}
-                  connectQueueCount={connect.connectQueue.length}
-                  onRouteConnectQueue={connect.routeConnectQueue}
-                  onClearConnectQueue={connect.clearConnectQueue}
-                />
-              </>
+              <ToolbarItems
+                onTests={() => setTestBenchOpen((open) => !open)}
+                testsOpen={testBenchOpen}
+                tool={tool}
+                onTool={setTool}
+                wireStyle={wire.wireStyle}
+                onWireStyle={wire.setWireStyle}
+                curveRadius={wire.wireCurveRadius}
+                onCurveRadius={wire.setWireCurveRadius}
+                wireGauge={wireGauge}
+                onWireGauge={setWireGauge}
+                alwaysOn={alwaysOn}
+                onAlwaysOn={setAlwaysOn}
+                projectAmbientC={projectAmbientC}
+                onProjectAmbient={onProjectAmbient}
+                onSolve={handleSolve}
+                solveBlocked={drawProgress !== null}
+                onAddPart={() => setPickerOpen(true)}
+                onNewPart={() => setNewPartOpen(true)}
+                onNewFootprint={() => {
+                  setOwnedFootprintEdit(null)
+                  setNewFootprintOpen(true)
+                }}
+                onScope={runScope}
+                onTimeline={() => setTimelineOpen((open) => !open)}
+                onMath={() => setShowMath((open) => !open)}
+                onBode={() => setBodeOpen((open) => !open)}
+                onReflection={() => setReflectionOpen((open) => !open)}
+                onDistortion={() => setDistortionOpen((open) => !open)}
+                onSParam={() => setSparamOpen((open) => !open)}
+                onPcb={() => setPcbOpen((open) => !open)}
+                onPlan={() => setPlanOpen((open) => !open)}
+                onVerilog={() => setVerilogOpen((open) => !open)}
+                onTrace={() => setTraceOpen((open) => !open)}
+                onStress={() => setStressOpen((open) => !open)}
+                workspace={workspaceMode}
+                onWorkspace={onWorkspace}
+                onWorstCase={runWorstCase}
+                onGroup={() => setGroupPrompt({ name: '', error: null })}
+                canGroup={selectedCount >= 2}
+                onClipboard={() => setShowClipboard((open) => !open)}
+                clipboardCount={clipboard.copies.length + (clipboard.cut !== null ? 1 : 0)}
+                lens={lens}
+                onLens={selectLens}
+                flow={flow}
+                onFlow={selectFlow}
+                connectMode={connect.connectMode}
+                onConnectMode={connect.setConnectMode}
+                connectQueueCount={connect.connectQueue.length}
+                onRouteConnectQueue={connect.routeConnectQueue}
+                onClearConnectQueue={connect.clearConnectQueue}
+              />
             ),
           },
           properties: {

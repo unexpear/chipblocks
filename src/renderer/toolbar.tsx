@@ -51,6 +51,7 @@ const AMBIENT_PRESETS: { label: string; c: number }[] = [
  */
 export type ToolbarActionId =
   | 'addPart'
+  | 'tests'
   | 'newPart'
   | 'newFootprint'
   | 'scope'
@@ -90,20 +91,19 @@ export const TOOLBAR_ACTIONS: ToolbarAction[] = [
       'Add Part — open a searchable list of every part (like KiCad’s Choose Symbol); pick one and it drops at the centre of the view, ready to drag into place. The parts palette still works too.',
   },
   {
-    id: 'newPart',
-    label: 'New Part',
-    icon: '✎',
-    color: THEME.accentPurple,
-    title:
-      'New Part — author your own custom part: give it a name, pins (each on a chosen side with an electrical role), and optional default values. It draws itself from those pins and joins the palette, ready to drop and wire like any built-in.',
+    id: 'tests',
+    label: 'Tests and preflight',
+    icon: '✓',
+    color: THEME.statusOk,
+    title: 'Run saved checks and inspect the circuit before simulation.',
   },
   {
-    id: 'newFootprint',
-    label: 'New Footprint',
-    icon: '⬛',
-    color: THEME.accentPink,
+    id: 'math',
+    label: 'Math',
+    icon: 'Σ',
+    color: THEME.statusWarn,
     title:
-      'New Footprint — draw the PHYSICAL package a part solders to: the copper pads, the component body and the assembly keep-out. Stamp a whole row of pads from the numbers a datasheet prints (how many, what pitch, how big), drag any of them to fine-tune, and the package joins the footprint list so a part can be given it and land on a real board.',
+      "Math — see every equation behind the current circuit: each part's law with the real numbers in it, and Kirchhoff's current law re-summed at every net (the checkmark is computed, not assumed)",
   },
   {
     id: 'scope',
@@ -193,6 +193,22 @@ export const TOOLBAR_ACTIONS: ToolbarAction[] = [
       'Stress bench — ramp the ambient temperature, the supply voltage, or a component’s value across a range and see, part by part, the safe operating window and exactly where each part gives out (and why). Runs the real electro-thermal solver + failure checks at every point.',
   },
   {
+    id: 'newPart',
+    label: 'New Part',
+    icon: '✎',
+    color: THEME.accentPurple,
+    title:
+      'New Part — author your own custom part: give it a name, pins (each on a chosen side with an electrical role), and optional default values. It draws itself from those pins and joins the palette, ready to drop and wire like any built-in.',
+  },
+  {
+    id: 'newFootprint',
+    label: 'New Footprint',
+    icon: '⬛',
+    color: THEME.accentPink,
+    title:
+      'New Footprint — draw the PHYSICAL package a part solders to: the copper pads, the component body and the assembly keep-out. Stamp a whole row of pads from the numbers a datasheet prints (how many, what pitch, how big), drag any of them to fine-tune, and the package joins the footprint list so a part can be given it and land on a real board.',
+  },
+  {
     id: 'group',
     label: 'Group',
     icon: '⧉',
@@ -208,14 +224,6 @@ export const TOOLBAR_ACTIONS: ToolbarAction[] = [
       'Clipboard — the last 15 copies plus the one cut, like the Windows clipboard history. Click an item in the panel to paste it; Ctrl+V pastes the newest.',
   },
   {
-    id: 'math',
-    label: 'Math',
-    icon: 'Σ',
-    color: THEME.statusWarn,
-    title:
-      "Math — see every equation behind the current circuit: each part's law with the real numbers in it, and Kirchhoff's current law re-summed at every net (the checkmark is computed, not assumed)",
-  },
-  {
     id: 'margins',
     label: 'Margins',
     icon: '±',
@@ -227,6 +235,7 @@ export const TOOLBAR_ACTIONS: ToolbarAction[] = [
 
 const ACTION_HELP: Record<ToolbarActionId, string> = {
   addPart: 'toolbar.addPart',
+  tests: 'toolbar.tests',
   newPart: 'toolbar.newPart',
   newFootprint: 'toolbar.newFootprint',
   scope: 'toolbar.scope',
@@ -318,6 +327,8 @@ export function ToolbarItems({
   onSolve,
   solveBlocked,
   onAddPart,
+  onTests,
+  testsOpen,
   onNewPart,
   onNewFootprint,
   onScope,
@@ -365,6 +376,8 @@ export function ToolbarItems({
   /** True while a design is still being drawn — there is no whole circuit to solve yet. */
   solveBlocked: boolean
   onAddPart: () => void
+  onTests: () => void
+  testsOpen: boolean
   onNewPart: () => void
   onNewFootprint: () => void
   onScope: () => void
@@ -400,6 +413,7 @@ export function ToolbarItems({
   // add an entry here and in TOOLBAR_ACTIONS; rewire one → change it here.
   const actionHandlers: Record<ToolbarActionId, () => void> = {
     addPart: onAddPart,
+    tests: onTests,
     newPart: onNewPart,
     newFootprint: onNewFootprint,
     scope: onScope,
@@ -419,8 +433,53 @@ export function ToolbarItems({
     math: onMath,
     margins: onWorstCase,
   }
+  const renderAction = (action: ToolbarAction) => {
+    const disabled = (action.id === 'group' && !canGroup) || (action.id === 'tests' && solveBlocked)
+    const active =
+      action.id === 'tests' ? testsOpen : action.id === 'workspace' && workspace === 'board'
+    const label =
+      action.id === 'clipboard' && clipboardCount > 0
+        ? `${action.label} (${clipboardCount})`
+        : action.label
+    return (
+      <HelpTip
+        key={action.id}
+        helpId={ACTION_HELP[action.id]}
+        detail={
+          disabled
+            ? action.id === 'group'
+              ? 'Select at least two parts first.'
+              : 'Wait for the design to finish drawing before checking it.'
+            : undefined
+        }
+      >
+        <button
+          type="button"
+          aria-pressed={action.id === 'tests' ? testsOpen : undefined}
+          onClick={actionHandlers[action.id]}
+          disabled={disabled}
+          style={{
+            ...toolButton(active),
+            flexDirection: 'row',
+            gap: 6,
+            padding: '7px 10px',
+            ...(disabled ? { opacity: 0.45, cursor: 'default' } : {}),
+          }}
+        >
+          <span
+            aria-hidden
+            style={{ fontSize: 13, ...(action.color ? { color: action.color } : {}) }}
+          >
+            {action.icon}
+          </span>
+          <span style={{ fontSize: 12 }}>{label}</span>
+        </button>
+      </HelpTip>
+    )
+  }
   return (
     <>
+      {TOOLBAR_ACTIONS.filter((action) => action.id === 'addPart').map(renderAction)}
       {TOOL_MODES.map((mode) => {
         const active = tool === mode.tool
         return (
@@ -438,17 +497,30 @@ export function ToolbarItems({
             >
               <button
                 type="button"
+                aria-pressed={active}
                 onClick={() => onTool(active ? 'select' : mode.tool)}
-                style={{ ...toolButton(active), flexDirection: 'row', gap: 6, padding: '8px 10px' }}
+                style={{ ...toolButton(active), flexDirection: 'row', gap: 6, padding: '7px 10px' }}
               >
                 {mode.device ? (
-                  <DeviceGlyph definition={mode.device} />
+                  <span
+                    aria-hidden
+                    style={{
+                      display: 'flex',
+                      overflow: 'hidden',
+                      width: 18,
+                      height: 14,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <DeviceGlyph definition={mode.device} />
+                  </span>
                 ) : (
                   <span aria-hidden style={{ color: mode.color, fontSize: 13 }}>
                     {mode.icon}
                   </span>
                 )}
-                <span style={{ fontSize: 11 }}>{mode.label}</span>
+                <span style={{ fontSize: 12 }}>{mode.label}</span>
               </button>
             </HelpTip>
             {/* Wire is the one tool with its own options (style + gauge), shown right under it while
@@ -476,7 +548,7 @@ export function ToolbarItems({
         )
       })}
 
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 4 }}>
+      <div className="cb-solve-controls">
         <HelpTip
           helpId="toolbar.solve"
           detail={
@@ -491,17 +563,20 @@ export function ToolbarItems({
             disabled={solveBlocked}
             style={{
               ...toolButton(false),
+              background: THEME.accentBlue,
+              color: THEME.surfaceDeep,
+              fontWeight: 650,
               flexDirection: 'row',
               gap: 6,
-              padding: '8px 12px',
+              padding: '7px 12px',
               opacity: solveBlocked ? 0.45 : 1,
               cursor: solveBlocked ? 'not-allowed' : 'pointer',
             }}
           >
-            <span aria-hidden style={{ color: THEME.accentBlue, fontSize: 13 }}>
+            <span aria-hidden style={{ fontSize: 12 }}>
               ▶
             </span>
-            <span style={{ fontSize: 11 }}>Solve</span>
+            <span style={{ fontSize: 12 }}>Solve</span>
           </button>
         </HelpTip>
         <HelpTip helpId="toolbar.alwaysOn">
@@ -589,47 +664,7 @@ export function ToolbarItems({
         </HelpTip>
       </div>
 
-      {/* The panel/tool buttons — rendered from TOOLBAR_ACTIONS (edit that list to
-          reorder, rename, restyle, hide, or add). Group is disabled until 2+ parts
-          are selected; Clipboard shows its count — the only two per-button extras. */}
-      {TOOLBAR_ACTIONS.map((action) => {
-        const disabled = action.id === 'group' && !canGroup
-        // The board-workspace button is a toggle: it lights up while the main area shows the board.
-        const active = action.id === 'workspace' && workspace === 'board'
-        const label =
-          action.id === 'clipboard' && clipboardCount > 0
-            ? `${action.label} (${clipboardCount})`
-            : action.label
-        return (
-          <HelpTip
-            key={action.id}
-            helpId={ACTION_HELP[action.id]}
-            detail={disabled ? 'Select at least two parts first.' : undefined}
-          >
-            <button
-              type="button"
-              onClick={actionHandlers[action.id]}
-              disabled={disabled}
-              style={{
-                ...toolButton(active),
-                flexDirection: 'row',
-                gap: 6,
-                padding: '8px 12px',
-                ...(disabled ? { opacity: 0.45, cursor: 'default' } : {}),
-              }}
-            >
-              <span
-                aria-hidden
-                style={{ fontSize: 13, ...(action.color ? { color: action.color } : {}) }}
-              >
-                {action.icon}
-              </span>
-              <span style={{ fontSize: 11 }}>{label}</span>
-            </button>
-          </HelpTip>
-        )
-      })}
-
+      {TOOLBAR_ACTIONS.filter((action) => action.id !== 'addPart').map(renderAction)}
       {/* Lenses (S19-v3-50; consolidated into one tabbed tool): overlay the solved physics
           on the schematic. One color view at a time (Voltage / Power / Temp / Field / Energy),
           plus the independent Flow current-animation toggle. */}
@@ -712,10 +747,11 @@ function LensTool({
     padding: '5px 9px',
   })
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+    <div className="cb-tool-options">
       <HelpTip helpId="lens.menu">
         <button
           type="button"
+          aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
           style={{ ...toolButton(anyOn), flexDirection: 'row', gap: 6, padding: '8px 10px' }}
         >
@@ -731,7 +767,7 @@ function LensTool({
         </button>
       </HelpTip>
       {open ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, paddingLeft: 6 }}>
+        <div className="cb-tool-options">
           <HelpTip helpId="lens.off">
             <button type="button" onClick={() => onLens('none')} style={tab(lens === 'none')}>
               <span aria-hidden style={{ color: THEME.textMuted, fontSize: 13 }}>
@@ -802,7 +838,7 @@ function WireOptions({
   onWireGauge: (gaugeAwg: number) => void
 }) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+    <div className="cb-tool-options">
       <HelpTip helpId="wire.straight">
         <button
           type="button"
@@ -838,7 +874,7 @@ function WireOptions({
         </button>
       </HelpTip>
       {wireStyle === 'curve' ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, paddingLeft: 6 }}>
+        <div className="cb-tool-options">
           {CURVE_SIZES.map((size) => (
             <HelpTip key={size.label} helpId="wire.curveSize" name={size.label}>
               <button
@@ -930,7 +966,7 @@ function ConnectOptions({
     ...(enabled ? {} : { opacity: 0.45, cursor: 'default' }),
   })
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+    <div className="cb-tool-options">
       <HelpTip helpId="connect.single">
         <button
           type="button"
@@ -966,7 +1002,7 @@ function ConnectOptions({
         </button>
       </HelpTip>
       {connectMode === 'batch' ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, paddingLeft: 6 }}>
+        <div className="cb-tool-options">
           <HelpTip
             helpId="connect.routeAll"
             detail={queueCount === 0 ? 'Nothing is queued yet.' : undefined}
@@ -1013,6 +1049,7 @@ function toolButton(active: boolean): React.CSSProperties {
     justifyContent: 'center',
     gap: 2,
     padding: '6px 10px',
+    whiteSpace: 'nowrap',
     borderRadius: 6,
     cursor: 'pointer',
     background: active ? THEME.surfaceActive : THEME.surfaceRaised,

@@ -345,7 +345,8 @@
         "wire": {
           "sel": {
             "role": "button",
-            "name": "wire Wire"
+            "name": "Wire",
+            "exact": true
           },
           "does": "Wire tool (TOOL_MODES)."
         },
