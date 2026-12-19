@@ -6,11 +6,21 @@ A free, open-source, ground-up electronics builder. Real physical blocks all the
 >
 > **Errors may exist.** Cited values can have transcription errors, datasheet errata, or condition-dependent variation. Found something wrong? Open an issue or submit a PR with the corrected value and a source citation — community-curated errata is how data quality improves over time (same model KiCad uses).
 
-**Status:** A working desktop app lives on `master` — Electron + React + TypeScript. What's shipped: a fully-cited, JSON-Schema-validated catalog (19 materials, 13 behaviors, 28 primitive-device definitions — diodes, LEDs, BJTs, MOSFETs, transformers, plus switches, potentiometer, relay, fuse, thermistor, photodiode/phototransistor and more — with 17 example instances) checked by a cross-reference validator; **two physics solvers** — DC (Modified Nodal Analysis + Newton–Raphson, with electro-thermal feedback) and transient/time-domain (backward-Euler); a **full interactive schematic editor** (standard IEC 60617 / IEEE 315 symbols, CAD-style wiring, selection, undo/redo, reusable circuit blocks); in-app user symbol and footprint editors plus a board workspace; a **multimeter** and a **complete oscilloscope + curve tracer**; a Math panel, failure-mode checks, five visualization lenses, and circuit Save/Load. The digital chapter — logic gates built from real transistors → adders → flip-flops and a 4-bit register — is in. Nine JSON schemas; **5,712 tests** plus type-check, lint, and build commands. Work continued beyond Sprint 21.
+**Status:** A working desktop app lives on `master` — Electron + React + TypeScript. What's shipped: a fully-cited, JSON-Schema-validated catalog (19 materials, 13 behaviors, 28 primitive-device definitions — diodes, LEDs, BJTs, MOSFETs, transformers, plus switches, potentiometer, relay, fuse, thermistor, photodiode/phototransistor and more — with 17 example instances) checked by a cross-reference validator; **two physics solvers** — DC (Modified Nodal Analysis + Newton–Raphson, with electro-thermal feedback) and transient/time-domain (backward-Euler); a **full interactive schematic editor** (standard IEC 60617 / IEEE 315 symbols, CAD-style wiring, selection, undo/redo, reusable circuit blocks); in-app user symbol and footprint editors plus a board workspace; a **multimeter** and a **complete oscilloscope + curve tracer**; a Math panel, failure-mode checks, five visualization lenses, and circuit Save/Load. The digital chapter — logic gates built from real transistors → adders → flip-flops and a 4-bit register — is in. The project includes nine JSON schemas and a Vitest suite.
 
-Canonical measured implementation status and gate results: [PROJECT-STATUS.md](PROJECT-STATUS.md).
+See [project status](PROJECT-STATUS.md) for the latest local test and build results.
 
 This is a working tool, not a finished product — heed the disclaimer above. The docs in this repo track the design and the reasoning behind it.
+
+## Try a first circuit
+
+Search for `LED` in the launcher, select **LED + resistor**, and press Enter in the project name field.
+In the editor, **Find net or device** accepts a name like `R1` or a part type like `resistor`.
+Use **All tools** to see the full toolbar in a small window.
+
+With **Always on** enabled, circuit edits update the readings automatically. In manual mode,
+press **Solve** after editing to refresh the readings and board checks. Each open project remembers
+its own save location. Opening the same file from **My Projects** takes you back to its existing tab.
 
 ## Vision in one sentence
 
@@ -50,7 +60,7 @@ chipblocks/
 ├── electron/                   main process (native menu, Save/Load) + preload bridge
 ├── schemas/                    nine JSON Schemas (definition, instance, behavior, net, …)
 ├── fixtures/valid/             the cited catalog (materials, behaviors, devices, instances, nets)
-├── tests/                      5,712 Vitest tests
+├── tests/                      Vitest unit and integration tests
 ├── sprints/                    sprint plans + close-outs (sprint-2 … sprint-21)
 ├── OBJECT-MODEL.md             canonical v3 foundation spec
 ├── README.md                   this file
@@ -67,7 +77,14 @@ chipblocks/
                                 SPRINT-1, SPRINT-2, SPRINT-3
 ```
 
-Build and run it with `npm install`, then `npm run dev` (Electron dev app) or `npm run build`.
+## Develop and check the app
+
+Use Node.js 22 or later. Run `npm ci` from the repository root, then `npm run dev` to open the desktop app.
+
+- `npm run check` runs TypeScript, Biome, the full Vitest suite with up to four workers, and the production build. GitHub Actions uses the same command on pull requests and pushes to `master`.
+- `npm run build` builds the app into `out/`.
+- `npm run ui-checks:fast` exercises the browser editor. Install Chromium once with `npx playwright install chromium`.
+- `npm run ui-checks:electron:fast` exercises the built desktop app, including native menus and file saves. See the [UI checks guide](ui-checks/README.md) for setup and coverage.
 
 Content pack publishers: `scripts/pack-key-rotation.mjs` makes ed25519 keys, signs a pack, and moves a pack to a new signing key with a key rotation statement signed by the old key. ChipBlocks shows users the key change and pins the new key only after they confirm. See [PACK-KEY-ROTATION.md](PACK-KEY-ROTATION.md).
 

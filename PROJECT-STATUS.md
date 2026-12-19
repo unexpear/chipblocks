@@ -1,24 +1,39 @@
 # ChipBlocks — Project Status
 
-> Canonical implementation and verification snapshot. Last verified 2026-09-28.
-
-This snapshot describes the current working tree, which already contained unrelated user
-changes before this Phase 0 audit. It is the source of truth for measured gates and current
-implementation status; the README, CLAUDE.md, PRD.md, and TOOLCHAIN-ROADMAP.md provide product
-context and link here rather than carrying independent test-count claims.
+> Local verification on 2026-12-19 with Linux and Node.js 24.24.0.
 
 ## Verification gates
 
-| Gate | Command | Result |
-|---|---|---|
-| Tests | npm test -- --maxWorkers=2 | PASS — 414 files / 5,931 tests (2026-09-28 Phase 5 timing/Trace gate; log `%TEMP%/chipblocks-phase5-final-gates.log`) |
-| TypeScript | npm run typecheck | PASS |
-| Production build | npm run build | PASS — 22 main, 2 preload, 1,744 renderer modules (after the 2026-09-28 test suite) |
-| Biome | npm run lint | Previously recorded repository baseline: 60 errors and 2 warnings; Phase 5 scoped checks pass, not a claim of repository-wide cleanliness |
+Run `npm run check` for the four code checks in order. Run the two [UI suites](ui-checks/README.md)
+separately to exercise the editor and desktop integrations.
 
-The passing test run includes non-fatal warnings emitted by existing UI and fixture tests. The
-Biome failure is recorded as a baseline, not silently treated as clean; broad auto-formatting was
-not run because the worktree contains unrelated changes.
+| Gate | Command | Local result |
+|---|---|---|
+| TypeScript | `npm run typecheck` | Passed |
+| Biome | `npm run lint` | Passed across the repository |
+| Vitest | `npm test -- --maxWorkers=4` | 6,315 passed in 455 files |
+| Production build | `npm run build` | Main process, preload and renderer built |
+| Chromium | `npm run ui-checks:fast` | 164 steps passed, 6 desktop-only steps skipped |
+| Electron | `npm run ui-checks:electron:fast` | 137 steps passed, none skipped |
+
+The desktop suite covers all six features that need Electron, including file access and ZIP export.
+It ran in a temporary desktop profile with OS-backed secret storage and a local HTTPS registry.
+These checks cover the built app. Packaged installers and hosted CI were outside this local run.
+
+## Editor and project reliability
+
+- Each tab owns its save location. Reopening a file through the launcher focuses the edited tab.
+  Conflicting writes and replies from a replaced design are refused. Saves use atomic file replacement.
+- The launcher supports keyboard search across built-in templates at 640×600. At 800×600,
+  the editor exposes the full toolbar through **All tools**. Network search matches part types as
+  well as identifiers, labels, groups and net names.
+- In the LED example, selecting three components triggered zero extra solves, down from three.
+  Turning off automatic routing recalculates wire resistance. With automatic solving paused, the
+  board panel waits for a fresh solve before enabling export.
+- Stress sweeps use the routed wire paths and distinguish unchecked points from rating failures.
+  A missing ground or an incomplete solve cannot produce a successful sweep.
+
+The dated phase notes below record earlier checkpoints. Use the table above for current test and lint results.
 
 ## Phase 5 progress (incomplete)
 
@@ -31,7 +46,7 @@ Missing, stale, conflicting, failed, or unsettled results are not presented as v
 Power is explicitly a sum of available magnitudes, not signed net consumption or conservation proof.
 Timing is not complete internal characterization; AC/transient support is not certified by this report.
 
-September 23 verification includes 13 new reporting regressions, the complete test suite above,
+September 23 verification included 13 new reporting regressions, the full suite at that time,
 typecheck, scoped lint, production build, and browser interactions for stale reports, conflicting
 contracts, nested overrides, and a passing independently specified digital AND check. The browser
 test initially found panel overlap at the smaller default viewport. The subsequent localized sizing

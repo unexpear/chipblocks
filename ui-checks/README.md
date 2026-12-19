@@ -5,8 +5,7 @@ browser-only dev server (`vite.renderer.config.ts`, the default), and the real E
 (`--target electron`, see [Electron mode](#electron-mode)). The runner knows the app: `map/app-map.json` describes every screen it
 visits (how to reach it, its ready signal, the region to read, its controls and what they do, its
 invariants), and `workflows/*.json` are built from that map. **Coded asserts decide pass/fail.**
-The ~6000 vitest tests stay the deterministic unit/integration layer; this suite covers what they
-can't: clicking through the real UI.
+Vitest covers unit and integration tests. These workflows exercise the running app.
 
 ## Run
 
@@ -38,6 +37,8 @@ Browser target (default):
 | workflow | what |
 |---|---|
 | start-to-new-circuit | start screen, Create disabled until a template is picked, custom name, tab round trip, close tab |
+| launcher-search | At 640×600, choose a variant, clear an empty search with Escape, find an LED template across categories, reject a blank name, and create the project with Enter. |
+| editor-simulation | At 800×600, find resistor connections, pause live readings, change wire routing, verify board export waits for Solve, resume automatic updates, expand the toolbar, and confirm a missing ground prevents a successful sweep. |
 | led-circuit-simulate | LED template (4 parts, 4 wires, 3 nets), Math panel converged (`data-converged`), LED ≈ 2 V / 20 mA, Ohm's law, KCL balanced, Solve with Always on off |
 | test-bench | save a check, run → PASS with the actual value, wrong expectation → NOT PASSED, remove |
 | part-picker-search-place | picker dialog, sections, search narrows, Enter / Place place parts, Ctrl+Z / Ctrl+Y, no-match, Esc clears then closes |
@@ -99,6 +100,10 @@ the look of real native dialogs (stubbed), the registry download from a real rem
 self-signed server; plain http is refused by the app), and the packaged electron-builder build.
 
 ## Electron mode
+
+Run the desktop workflows from a graphical session with OS-backed secret storage available.
+On Linux, unlock the session keyring or wallet before running the publisher pin and rotation
+workflows. They check that Electron can store an encrypted seal in the temporary profile.
 
 ```sh
 npm run ui-checks:electron                                   # = run.mjs --target electron (Laya if configured)
