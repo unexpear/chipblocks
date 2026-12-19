@@ -69,6 +69,73 @@
       ]
     },
     {
+      "id": "resume-editing",
+      "title": "Editing cancels the pending chip file",
+      "screen": "workspace",
+      "do": {
+        "fill": "workspace.ambient",
+        "value": "34"
+      },
+      "expect": [
+        {
+          "type": "absent",
+          "sel": "workspace.chooseChipDescription",
+          "id": "stale-choice-gone"
+        },
+        {
+          "type": "value",
+          "sel": "workspace.ambient",
+          "equals": "34",
+          "id": "edit-kept"
+        },
+        {
+          "type": "visible",
+          "sel": "workspace.edited",
+          "id": "project-edited"
+        }
+      ]
+    },
+    {
+      "id": "retry-chip-file",
+      "title": "Reopen the chip file to start a fresh read",
+      "screen": "workspace",
+      "do": [
+        {
+          "dialog": {
+            "open": "{fixtures}/icebox-ice40-384-vendor-xor5.bin"
+          }
+        },
+        {
+          "dialog": {
+            "messageButton": "Replace project"
+          }
+        },
+        {
+          "menu": "File ▸ Read an FPGA Chip File"
+        }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": "workspace.chooseChipDescription",
+          "id": "fresh-choice"
+        },
+        {
+          "type": "value",
+          "sel": "workspace.ambient",
+          "equals": "34",
+          "id": "waiting-for-description"
+        },
+        {
+          "type": "dialogs",
+          "kind": "messageBox",
+          "count": 1,
+          "titleRe": "^Unsaved changes$",
+          "id": "confirm-replace"
+        }
+      ]
+    },
+    {
       "id": "choose-description",
       "title": "Choose the chip description…: asks for the 384 chip's description, then decodes the same file",
       "screen": "workspace",
@@ -117,12 +184,18 @@
             }
           ],
           "id": "remembered"
+        },
+        {
+          "type": "value",
+          "sel": "workspace.ambient",
+          "equals": "25",
+          "id": "imported-ambient"
         }
       ]
     },
     {
       "id": "reopen-asks-once",
-      "title": "Read the same chip file again: only the file chooser, no description dialog",
+      "title": "Confirm replacing the unsaved circuit and reuse the chip description",
       "screen": "workspace",
       "do": [
         {
@@ -131,6 +204,11 @@
         {
           "dialog": {
             "open": "{fixtures}/icebox-ice40-384-vendor-xor5.bin"
+          }
+        },
+        {
+          "dialog": {
+            "messageButton": "Replace project"
           }
         },
         {
@@ -151,6 +229,13 @@
             "textRe": "^Read a .+ chip — \\d+ logic parts? recovered$"
           },
           "id": "read-card"
+        },
+        {
+          "type": "dialogs",
+          "kind": "messageBox",
+          "count": 1,
+          "titleRe": "^Unsaved changes$",
+          "id": "confirm-replace"
         }
       ]
     },

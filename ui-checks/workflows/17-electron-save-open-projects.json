@@ -464,13 +464,21 @@
       "title": "Opening the same file focuses its edited tab, keeping unsaved changes",
       "screen": "workspace",
       "do": [
-        { "open": "start" },
-        { "click": "start.myProjects" },
+        {
+          "open": "start"
+        },
+        {
+          "click": "start.myProjects"
+        },
         {
           "click": "start.recentEntry",
-          "with": { "pathRe": "Documents[/\\\\]UicLed\\.chipblocks$" }
+          "with": {
+            "pathRe": "Documents[/\\\\]UicLed\\.chipblocks$"
+          }
         },
-        { "waitReady": "workspace" }
+        {
+          "waitReady": "workspace"
+        }
       ],
       "expect": [
         {
@@ -482,7 +490,12 @@
         {
           "type": "file",
           "path": "{home}/Documents/UicLed.chipblocks",
-          "json": [{ "at": "nodes.length", "eq": 5 }],
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 5
+            }
+          ],
           "id": "original-unchanged"
         }
       ]
@@ -690,6 +703,246 @@
             }
           ],
           "id": "original-untouched"
+        }
+      ]
+    },
+    {
+      "id": "external-change-blocks-save",
+      "title": "Replacing the file outside ChipBlocks prevents a silent overwrite",
+      "screen": "workspace",
+      "do": [
+        {
+          "writeFile": {
+            "path": "{files}/Other.chipblocks",
+            "copyFrom": "{home}/Documents/UicLed.chipblocks"
+          }
+        },
+        {
+          "menu": "File ▸ Save Circuit"
+        }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": {
+            "textRe": "^Nothing was written.*changed on disk.*Save Circuit As"
+          },
+          "id": "explain-conflict"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Other.chipblocks",
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 6
+            }
+          ],
+          "id": "external-edit-preserved"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Other\\.chipblocks$",
+          "id": "same-file"
+        }
+      ]
+    },
+    {
+      "id": "recover-with-save-as",
+      "title": "Save the local project separately and leave the changed file intact",
+      "screen": "workspace",
+      "do": [
+        {
+          "dialog": {
+            "save": "{files}/Recovered.chipblocks"
+          }
+        },
+        {
+          "menu": "File ▸ Save Circuit As"
+        }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{files}/Recovered.chipblocks",
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 1
+            }
+          ],
+          "id": "local-design-saved"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Other.chipblocks",
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 6
+            }
+          ],
+          "id": "external-edit-preserved"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Recovered\\.chipblocks$",
+          "id": "recovered-file"
+        },
+        {
+          "type": "absent",
+          "sel": {
+            "textRe": "^Nothing was written.*changed on disk"
+          },
+          "id": "conflict-dismissed"
+        },
+        {
+          "type": "visible",
+          "sel": "workspace.tab",
+          "with": {
+            "project": "Recovered"
+          },
+          "id": "recovery-tab-renamed"
+        }
+      ]
+    },
+    {
+      "id": "keep-before-replace",
+      "title": "Keep editing cancels a native Open without changing the save path or local edits",
+      "screen": "workspace",
+      "do": [
+        {
+          "fill": "workspace.ambient",
+          "value": "39"
+        },
+        {
+          "waitFor": {
+            "type": "visible",
+            "sel": "workspace.edited",
+            "id": "marked"
+          }
+        },
+        {
+          "dialog": {
+            "open": "{files}/Other.chipblocks"
+          }
+        },
+        {
+          "dialog": {
+            "messageButton": "Keep editing"
+          }
+        },
+        {
+          "menu": "File ▸ Open Circuit"
+        }
+      ],
+      "expect": [
+        {
+          "type": "dialogs",
+          "kind": "messageBox",
+          "count": 1,
+          "titleRe": "^Unsaved changes$",
+          "id": "confirm-replace"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Recovered\\.chipblocks$",
+          "id": "path-kept"
+        },
+        {
+          "type": "value",
+          "sel": "workspace.ambient",
+          "equals": "39",
+          "id": "edit-kept"
+        }
+      ]
+    },
+    {
+      "id": "save-edited-on-close",
+      "title": "Save and close writes the latest edit to the recovered file before leaving",
+      "screen": "start",
+      "do": [
+        {
+          "click": "workspace.closeTab"
+        },
+        {
+          "click": {
+            "role": "button",
+            "name": "Save and close"
+          }
+        },
+        {
+          "waitReady": "start"
+        }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{files}/Recovered.chipblocks",
+          "json": [
+            {
+              "at": "projectAmbientC",
+              "eq": 39
+            }
+          ],
+          "id": "saved-ambient"
+        },
+        {
+          "type": "absent",
+          "sel": "workspace.edited",
+          "id": "no-pending-edits"
+        }
+      ]
+    },
+    {
+      "id": "cancel-new-save",
+      "title": "Cancel at the save dialog keeps a new edited project open",
+      "screen": "workspace",
+      "do": [
+        {
+          "macro": "newNamedProject",
+          "with": {
+            "category": "start.circuit",
+            "template": "start.tplBlankCircuit",
+            "name": "Untouched"
+          }
+        },
+        {
+          "fill": "workspace.ambient",
+          "value": "34"
+        },
+        {
+          "dialog": {
+            "cancel": "save"
+          }
+        },
+        {
+          "click": "workspace.closeTab"
+        },
+        {
+          "click": {
+            "role": "button",
+            "name": "Save and close"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "type": "dialogs",
+          "kind": "save",
+          "count": 1,
+          "id": "asked"
+        },
+        {
+          "type": "visible",
+          "sel": "workspace.edited",
+          "id": "still-edited"
+        },
+        {
+          "type": "value",
+          "sel": "workspace.ambient",
+          "equals": "34",
+          "id": "kept-ambient"
         }
       ]
     }

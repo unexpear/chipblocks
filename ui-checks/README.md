@@ -38,10 +38,11 @@ Browser target (default):
 |---|---|
 | start-to-new-circuit | start screen, Create disabled until a template is picked, custom name, tab round trip, close tab |
 | launcher-search | At 640×600, choose a variant, clear an empty search with Escape, find an LED template across categories, reject a blank name, and create the project with Enter. |
+| project-edits | Open All tools at 800×600 and verify pointer access to the temperature field before editing. Check the unsaved marker, focus after cancelling close, reverting an edit, tolerance checks and discarding an edit from the launcher. |
 | editor-simulation | At 800×600, find resistor connections, pause live readings, change wire routing, verify board export waits for Solve, resume automatic updates, expand the toolbar, and confirm a missing ground prevents a successful sweep. |
 | led-circuit-simulate | LED template (4 parts, 4 wires, 3 nets), Math panel converged (`data-converged`), LED ≈ 2 V / 20 mA, Ohm's law, KCL balanced, Solve with Always on off |
 | test-bench | save a check, run → PASS with the actual value, wrong expectation → NOT PASSED, remove |
-| part-picker-search-place | picker dialog, sections, search narrows, Enter / Place place parts, Ctrl+Z / Ctrl+Y, no-match, Esc clears then closes |
+| part-picker-search-place | Search for “npn transistor” and check that NPN comes first. Use Tab and Enter to clear or cancel without placing. Check placement, undo, redo, empty results and Escape. |
 | pcb-led-panel | `pcb-summary` (data-placed / data-routed / data-drc), DRC clean, Export ZIP enabled with the right tooltip, Board header agrees |
 | pcb-export-logic | empty board → Export disabled with the reason, one part, good board → enabled, Export click passes validation |
 | gerber-check-led | Gerber check at 1600×1000: plot drawn, no refusal, 9 layer tabs, hidden empty bottom files, benign footer, every control actually clickable |
@@ -73,7 +74,8 @@ Electron target (`npm run ui-checks:electron`):
 | workflow | what |
 |---|---|
 | electron-native-menus | sandbox verified at launch; File / Edit / Settings / Tools / Shortcuts menu structure and accelerators; canvas-only File items grey on the launcher; Tools ▸ Plugin & Content Manager and Shortcuts ▸ View / Change open the panels; Edit ▸ Select All / Copy / Paste / Undo / Redo on the LED circuit; File ▸ Export Netlist… (save dialog default name + filter, file written, report card); cancelling Export Netlist, Export Verilog, and Export GDS writes nothing and shows no export card; Settings ▸ Theme ▸ Slate (radio checked, `--surfaceBase` changes) survives a relaunch |
-| electron-save-open-projects | First Save asks for a location. Save reuses that file and Save As switches to the selected copy. My Projects lists both and remembers an opened file across relaunch. A broken file is refused. Reopening a file keeps unsaved edits in its original tab. Two open projects keep their own files and window titles as the user switches tabs, saves a template, closes one tab and edits the other. |
+| electron-save-open-projects | Check Save, Save As, My Projects after relaunch, broken files and separate save locations for each tab. Reopening a file preserves edits. An external change blocks overwriting and Save As recovers the local copy. Test Keep editing during Open, Save and close, and cancelling a save while closing. |
+| electron-project-replacement | Open another project and verify Undo cannot restore the old circuit. Check that all 500 sampled boards flag a 16 V capacitor across 24 V. Save two projects with conflicting custom parts, check that the second gets a blank title block and verify a failed chip import keeps the save location. |
 | electron-user-templates | File ▸ Save as Template → toast + `~/.chipblocks/user-templates.json`; listed under My templates ("4 parts · schematic"); survives a relaunch; start a project from it; delete asks to confirm, then empties the file |
 | electron-content-packs | three packs built at test time with a throwaway ed25519 key (signed MIT, signature broken after signing, GPL-3.0); signed install from a local file → ENABLED badge, trust note, `libraries/<id>/pack.json` + `index.json` (valid-untrusted / match); bad signature and copyleft refused; disable / enable badges; the pack's part in the picker; survives a relaunch; tampered pack.json → `ENABLED · NOT LOADED` + SHA-256 mismatch note; uninstall |
 | electron-trusted-publisher-pin | real `~/.chipblocks` snapshotted first (names, sizes, mtimes; read-only); a signed local pack installs valid-untrusted with no pin file; Trust this publisher… → Confirm trust → `valid-trusted`, "1 publisher key pinned", and `{home}/.chipblocks/trusted-publishers.json` (sandbox) holds exactly that key; still pinned after a relaunch; Stop trusting → the key leaves the file; the real `~/.chipblocks` is unchanged after every step |
@@ -90,7 +92,7 @@ Electron target (`npm run ui-checks:electron`):
 | electron-key-rotation-shared-key | two packs signed by key A, pinned; moving one to key N and confirming keeps A pinned because the other pack is still signed by it, and says so; a rotation from A that reuses sequence 2 is refused as old or reused; sequence 3 installs untrusted and asks for confirmation; real `~/.chipblocks` unchanged |
 | electron-keybind-persistence | rebind Shortcuts panel → Ctrl+J and Rotate → T; `userData/keybinds.json` and the native menu accelerator follow; relaunch; Ctrl+K is dead and Ctrl+J opens the panel; Reset; defaults survive a relaunch |
 | electron-fab-zip | PCB panel on the LED circuit; cancelled Export ZIP writes nothing; Export ZIP saves through the dialog with the "manufacturing ZIP saved — …" note; the ZIP is parsed (central directory, sizes, CRC-32): copper/mask/silkscreen/Edge_Cuts Gerbers with FileFunction, the PTH Excellon drill (`M48`), job file, BOM, placement, netlist, validation report, README, stackup, none empty |
-| electron-fpga-chip-description | File ▸ Read an FPGA Chip File… on the repo's iCE40-384 fixture: refusal asking for the chip description, choose it (open dialog title), decoded card, remembered in `~/.chipblocks/fpga-chip-descriptions.json`, asked once on reopen, remembered after a relaunch |
+| electron-fpga-chip-description | Open the iCE40-384 chip file, then change the ambient temperature to cancel the pending description request. Reopen the chip file, choose the description and verify that decoding works without another description prompt, even after relaunch. |
 | electron-https-registry-live | a real https registry on `127.0.0.1` (random port) with a self-signed localhost cert made at test time; only the test Electron trusts it, through `NODE_EXTRA_CA_CERTS` pointing at `{sandbox}/test-ca.pem` (nothing goes into the OS cert store, no shipping code changed for trust); Save + Load the https index (3 packs, nothing installed); a download whose socket is destroyed half way is refused ("did not complete (terminated: …)") with no badge and no `libraries/` folder; a bad SHA-256 is refused with the expected and actual hashes; the good pack installs ENABLED / valid-untrusted and `libraries/` holds only `index.json` + `https_good/pack.json`; both refusals again leave it unchanged with no temp files; an https index listing a file:// download is refused; the server log shows each request; real `~/.chipblocks` unchanged |
 
 **Not covered by either target** (listed in `map.electron.notCovered` and in the Electron report):
@@ -115,7 +117,9 @@ node ui-checks/src/run.mjs --target electron --workflow electron-fab-zip --keep-
   `file://` with the production CSP), not a dev server. It runs `npx electron-vite build` (~20 s)
   first when `out/` is missing or older than anything in `electron/`, `src/`, `schemas/`,
   `electron.vite.config.ts` or `package-lock.json`. `--build` forces a rebuild, `--no-build` uses
-  `out/` as is. The repo's own `electron` package is the binary.
+  `out/` as is. The repo's own `electron` package is the binary. Let `npm run check` finish
+  before starting this suite. Its final build replaces the renderer files that Electron reads
+  on each relaunch.
 - **Isolation, no app hook.** Each workflow gets a fresh `os.tmpdir()/chipblocks-uic-*` sandbox.
   `src/isolate.cjs` is preloaded into the main process (`electron -r isolate.cjs .`) and calls
   `app.setPath` for home, appData, userData, documents, desktop and downloads before
@@ -125,10 +129,10 @@ node ui-checks/src/run.mjs --target electron --workflow electron-fab-zip --keep-
   the real `~/.chipblocks`, keybinds and localStorage are never read or written. Nothing in
   `electron/` was changed for testing. The sandbox is deleted afterwards; it is kept (path in the
   report) when a workflow fails or with `--keep-sandbox`.
-- **Dialogs.** `dialog.showOpenDialog` / `showSaveDialog` are replaced in the main process with a
-  queue filled by the `dialog` action; a dialog nothing was queued for is answered "cancel" and
-  fails the step. `showErrorBox` / `showMessageBox` are recorded, never shown; one fails the step
-  unless the step asserts it with `dialogs`.
+- **Dialogs.** The `dialog` action queues answers to native file dialogs. The runner cancels
+  unexpected file dialogs and fails the step. Use `dialog.messageButton` with the exact button label
+  (such as `Keep editing`) to answer the next message box. A missing button fails the step.
+  The runner records error and message boxes and requires a `dialogs` assertion for each.
 - **Native menus.** `menu: "File ▸ Export Netlist"` clicks the real `MenuItem` in the main process
   (disabled items are refused) and then waits two animation frames, since a person can't pick two
   menu items in one frame. `menuItem` asserts read label, enabled, checked, accelerator and submenu.
@@ -225,6 +229,7 @@ realHomeUnchanged (the real `~/.chipblocks` matches a `realHomeSnapshot`), https
 requests the test https server logged for a path, `min` / `max`).
 Actions: open, macro, waitReady, ifVisible, goto, click, dblclick, fill, select, type, press,
 dispatch, waitFor, capture, setViewport, mouseClickAt, settle; Electron: menu, dialog
-(`open` / `save` / `cancel`), relaunch, writeFile, editFile, makePack (`keyVar` → `{keyVar}`; `keyName` signs several packs with one in-memory key),
+(`open` / `save` / `cancel` / `messageButton`), relaunch, writeFile, editFile,
+makePack (`keyVar` → `{keyVar}`, `keyName` signs several packs with one in-memory key),
 makeRegistry (sets `{registryUrl}`), startHttpsRegistry (`httpsTestCa` workflows only; sets
 `{registryUrl}`, `{registryFileIndexUrl}`, `{registryOrigin}`; stopped after the workflow), tamperInstalledPack (edit an installed pack.json, or put another file in its place with `replaceWith`, and/or its index row in the sandbox home, and rewrite the row's contentHash), writeContentLock (`live` / `dead`: a `content.lock` held by another process, sandbox only), realHomeSnapshot (all writes stay inside the sandbox). `goto` reloads the window in Electron.

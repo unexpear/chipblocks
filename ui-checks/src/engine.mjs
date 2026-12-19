@@ -859,12 +859,13 @@ export class Engine {
     } else if (act.settle) {
       await this.settle()
     } else if (act.dialog) {
-      // queue the answer the next native open/save dialog gets
+      // Queue an answer for the next native file dialog or confirmation.
       const s = this.electronOnly('dialog')
       const d = act.dialog
       if (d.open)
         await s.queueDialog('open', { paths: [].concat(d.open).map((f) => path.resolve(f)) })
       else if (d.save) await s.queueDialog('save', { path: path.resolve(d.save) })
+      else if (d.messageButton) await s.queueDialog('messageBox', d.messageButton)
       else if (d.cancel) await s.queueDialog(d.cancel, { cancel: true })
       else throw new StepError('driver', `bad dialog action ${JSON.stringify(d)}`)
     } else if (act.relaunch) {

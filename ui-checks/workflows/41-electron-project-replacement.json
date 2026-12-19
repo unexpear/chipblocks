@@ -1,0 +1,563 @@
+{
+  "name": "electron-project-replacement",
+  "targets": ["electron"],
+  "title": "Native Open isolates undo and custom definitions, Margins flags a capacitor overload, and a refused chip import keeps the save path",
+  "covers": ["start", "workspace"],
+  "steps": [
+    {
+      "id": "original",
+      "title": "Save a modified LED project with a placement on the undo stack",
+      "screen": "workspace",
+      "do": [
+        {
+          "macro": "newProject",
+          "with": { "category": "start.circuit", "template": "start.tplLed" }
+        },
+        { "macro": "placePart", "with": { "query": "resistor" } },
+        {
+          "waitFor": {
+            "type": "text",
+            "region": "workspace.status",
+            "matches": "— 5 components?, 4 wires?",
+            "id": "canvas-counts"
+          }
+        },
+        { "waitFor": { "type": "visible", "sel": "workspace.edited", "id": "marked" } },
+        { "dialog": { "save": "{files}/Original.chipblocks" } },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{files}/Original.chipblocks",
+          "json": [{ "at": "nodes.length", "eq": 5 }],
+          "id": "original-contents"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Original\\.chipblocks$",
+          "id": "window-title"
+        },
+        {
+          "type": "menuItem",
+          "path": "File ▸ Open Circuit",
+          "enabled": true,
+          "id": "ready-for-open"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "clean" }
+      ]
+    },
+    {
+      "id": "open-voltage",
+      "title": "Open a 24 V circuit with a 16 V capacitor in the same tab",
+      "screen": "workspace",
+      "do": [
+        {
+          "writeFile": {
+            "path": "{files}/Voltage.chipblocks",
+            "json": {
+              "format": "chipblocks-circuit",
+              "version": 1,
+              "nodes": [
+                {
+                  "id": "V1",
+                  "definition": "power_source",
+                  "x": 0,
+                  "y": 0,
+                  "parameters": {
+                    "nominal_voltage": {
+                      "value": { "kind": "scalar", "amount": 24, "unit": "volt" }
+                    },
+                    "internal_resistance": {
+                      "value": { "kind": "scalar", "amount": 0, "unit": "ohm" }
+                    }
+                  }
+                },
+                {
+                  "id": "R1",
+                  "definition": "resistor",
+                  "x": 270,
+                  "y": 0,
+                  "parameters": {
+                    "resistance": { "value": { "kind": "scalar", "amount": 4700, "unit": "ohm" } },
+                    "tolerance_percent": {
+                      "value": { "kind": "scalar", "amount": 5, "unit": "percent" }
+                    },
+                    "power_rating": {
+                      "value": { "kind": "scalar", "amount": 0.25, "unit": "watt" }
+                    }
+                  }
+                },
+                {
+                  "id": "C1",
+                  "definition": "capacitor",
+                  "x": 490,
+                  "y": 40,
+                  "parameters": {
+                    "capacitance": {
+                      "value": { "kind": "scalar", "amount": 0.0001, "unit": "farad" }
+                    },
+                    "voltage_rating": {
+                      "value": { "kind": "scalar", "amount": 16, "unit": "volt" }
+                    }
+                  }
+                },
+                { "id": "G1", "definition": "ground", "x": 0, "y": 280 }
+              ],
+              "wires": [
+                {
+                  "id": "w1",
+                  "source": "V1",
+                  "sourceHandle": "terminal_positive",
+                  "target": "R1",
+                  "targetHandle": "terminal_a"
+                },
+                {
+                  "id": "w2",
+                  "source": "V1",
+                  "sourceHandle": "terminal_positive",
+                  "target": "C1",
+                  "targetHandle": "terminal_a"
+                },
+                {
+                  "id": "w3",
+                  "source": "V1",
+                  "sourceHandle": "terminal_negative",
+                  "target": "R1",
+                  "targetHandle": "terminal_b"
+                },
+                {
+                  "id": "w4",
+                  "source": "V1",
+                  "sourceHandle": "terminal_negative",
+                  "target": "C1",
+                  "targetHandle": "terminal_b"
+                },
+                {
+                  "id": "w5",
+                  "source": "V1",
+                  "sourceHandle": "terminal_negative",
+                  "target": "G1",
+                  "targetHandle": "reference_terminal"
+                }
+              ],
+              "projectAmbientC": 30
+            }
+          }
+        },
+        { "dialog": { "open": "{files}/Voltage.chipblocks" } },
+        { "menu": "File ▸ Open Circuit" }
+      ],
+      "expect": [
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Voltage\\.chipblocks$",
+          "id": "window-title"
+        },
+        {
+          "type": "visible",
+          "sel": { "role": "button", "name": "Voltage", "exact": true },
+          "id": "renamed-tab"
+        },
+        {
+          "type": "text",
+          "region": "workspace.status",
+          "matches": "— 4 components?, 5 wires?",
+          "id": "canvas-counts"
+        },
+        { "type": "value", "sel": "workspace.ambient", "equals": "30", "id": "ambient" },
+        {
+          "type": "menuItem",
+          "path": "File ▸ Open Circuit",
+          "enabled": true,
+          "id": "ready-for-open"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "clean" }
+      ]
+    },
+    {
+      "id": "margins",
+      "title": "Margins identifies the overvoltage on C1 and shows the measured voltage and limit",
+      "screen": "workspace",
+      "do": { "click": "workspace.margins" },
+      "expect": [
+        {
+          "type": "text",
+          "sel": { "role": "region", "name": "Margins over tolerances", "exact": true },
+          "matches": "DC limits exceeded.*C1 · capacitor overvoltage · 24\\.0 V exceeds 16\\.0 V",
+          "notMatches": "No DC limit violations",
+          "id": "c1-overvoltage"
+        }
+      ]
+    },
+    {
+      "id": "sampled",
+      "title": "The capacitor exceeds its rating on every sampled board",
+      "screen": "workspace",
+      "do": {
+        "click": {
+          "within": { "role": "region", "name": "Margins over tolerances", "exact": true },
+          "role": "button",
+          "nameRe": "^Run [0-9]+ samples$"
+        }
+      },
+      "expect": [
+        {
+          "type": "text",
+          "sel": { "role": "region", "name": "Margins over tolerances", "exact": true },
+          "matches": "500 of 500 sampled boards \\(100\\.0%\\).*C1 · capacitor overvoltage on 500 of 500 boards",
+          "id": "every-board-fails"
+        }
+      ]
+    },
+    {
+      "id": "undo-after-open",
+      "title": "Undo cannot bring the LED circuit back into the newly opened project",
+      "screen": "workspace",
+      "do": [
+        {
+          "click": {
+            "within": { "role": "region", "name": "Margins over tolerances", "exact": true },
+            "role": "button",
+            "name": "✕ Close",
+            "exact": true
+          }
+        },
+        { "menu": "Edit ▸ Undo" }
+      ],
+      "expect": [
+        {
+          "type": "text",
+          "region": "workspace.status",
+          "matches": "— 4 components?, 5 wires?",
+          "id": "canvas-counts"
+        },
+        { "type": "value", "sel": "workspace.ambient", "equals": "30", "id": "ambient" },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Voltage\\.chipblocks$",
+          "id": "window-title"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "clean" }
+      ]
+    },
+    {
+      "id": "save-after-undo",
+      "title": "Save writes the capacitor circuit and leaves the previous file alone",
+      "screen": "workspace",
+      "do": [
+        { "fill": "workspace.ambient", "value": "31" },
+        { "waitFor": { "type": "visible", "sel": "workspace.edited", "id": "marked" } },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        { "type": "dialogs", "kind": "save", "count": 0, "id": "original-destination" },
+        {
+          "type": "file",
+          "path": "{files}/Voltage.chipblocks",
+          "json": [
+            { "at": "projectAmbientC", "eq": 31 },
+            { "at": "nodes[2].definition", "eq": "capacitor" },
+            { "at": "nodes[2].parameters.voltage_rating.value.amount", "eq": 16 },
+            { "at": "wires.length", "eq": 5 }
+          ],
+          "id": "voltage-contents"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Original.chipblocks",
+          "json": [{ "at": "nodes.length", "eq": 5 }],
+          "id": "original-contents"
+        },
+        {
+          "type": "menuItem",
+          "path": "File ▸ Open Circuit",
+          "enabled": true,
+          "id": "ready-for-open"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "clean" }
+      ]
+    },
+    {
+      "id": "open-alpha",
+      "title": "Open a project that defines custom_widget with the Alpha input pin",
+      "screen": "workspace",
+      "do": [
+        {
+          "writeFile": {
+            "path": "{files}/Alpha.chipblocks",
+            "json": {
+              "format": "chipblocks-circuit",
+              "version": 1,
+              "sheet": {
+                "size": "A3",
+                "title": "Alpha assembly",
+                "company": "Alpha Lab",
+                "comment": "Alpha internal"
+              },
+              "nodes": [{ "id": "U1", "definition": "custom_widget", "x": 80, "y": 80 }],
+              "wires": [],
+              "userParts": [
+                {
+                  "id": "custom_widget",
+                  "name": "Alpha part",
+                  "designatorPrefix": "U",
+                  "pins": [
+                    { "id": "a", "name": "Alpha input", "side": "left", "electrical": "passive" },
+                    { "id": "b", "name": "B", "side": "right", "electrical": "passive" }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        { "dialog": { "open": "{files}/Alpha.chipblocks" } },
+        { "menu": "File ▸ Open Circuit" }
+      ],
+      "expect": [
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Alpha\\.chipblocks$",
+          "id": "window-title"
+        },
+        {
+          "type": "visible",
+          "sel": { "role": "button", "name": "Alpha", "exact": true },
+          "id": "renamed-tab"
+        },
+        {
+          "type": "text",
+          "region": "workspace.status",
+          "matches": "— 1 components?, 0 wires?",
+          "id": "canvas-counts"
+        },
+        { "type": "value", "sel": "workspace.ambient", "equals": "25", "id": "ambient" },
+        {
+          "type": "menuItem",
+          "path": "File ▸ Open Circuit",
+          "enabled": true,
+          "id": "ready-for-open"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "clean" }
+      ]
+    },
+    {
+      "id": "save-alpha",
+      "title": "Save Alpha with its own drawing sheet, definition and pin name",
+      "screen": "workspace",
+      "do": [
+        { "fill": "workspace.ambient", "value": "32" },
+        { "waitFor": { "type": "visible", "sel": "workspace.edited", "id": "marked" } },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        { "type": "dialogs", "kind": "save", "count": 0, "id": "original-destination" },
+        {
+          "type": "file",
+          "path": "{files}/Alpha.chipblocks",
+          "json": [
+            { "at": "projectAmbientC", "eq": 32 },
+            { "at": "sheet.size", "eq": "A3" },
+            { "at": "sheet.title", "eq": "Alpha assembly" },
+            { "at": "sheet.company", "eq": "Alpha Lab" },
+            { "at": "sheet.comment", "eq": "Alpha internal" },
+            { "at": "nodes[0].definition", "eq": "custom_widget" },
+            { "at": "userParts.length", "eq": 1 },
+            { "at": "userParts[0].id", "eq": "custom_widget" },
+            { "at": "userParts[0].name", "eq": "Alpha part" },
+            { "at": "userParts[0].pins[0].name", "eq": "Alpha input" }
+          ],
+          "id": "alpha-contents"
+        },
+        {
+          "type": "menuItem",
+          "path": "File ▸ Open Circuit",
+          "enabled": true,
+          "id": "ready-for-open"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "clean" }
+      ]
+    },
+    {
+      "id": "open-beta",
+      "title": "Open a different custom_widget definition under the same ID",
+      "screen": "workspace",
+      "do": [
+        {
+          "writeFile": {
+            "path": "{files}/Beta.chipblocks",
+            "json": {
+              "format": "chipblocks-circuit",
+              "version": 1,
+              "nodes": [{ "id": "U1", "definition": "custom_widget", "x": 80, "y": 80 }],
+              "wires": [],
+              "userParts": [
+                {
+                  "id": "custom_widget",
+                  "name": "Beta part",
+                  "designatorPrefix": "U",
+                  "pins": [
+                    { "id": "a", "name": "Beta input", "side": "left", "electrical": "passive" },
+                    { "id": "b", "name": "B", "side": "right", "electrical": "passive" }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        { "dialog": { "open": "{files}/Beta.chipblocks" } },
+        { "menu": "File ▸ Open Circuit" }
+      ],
+      "expect": [
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Beta\\.chipblocks$",
+          "id": "window-title"
+        },
+        {
+          "type": "visible",
+          "sel": { "role": "button", "name": "Beta", "exact": true },
+          "id": "renamed-tab"
+        },
+        {
+          "type": "text",
+          "region": "workspace.status",
+          "matches": "— 1 components?, 0 wires?",
+          "id": "canvas-counts"
+        },
+        { "type": "value", "sel": "workspace.ambient", "equals": "25", "id": "ambient" },
+        {
+          "type": "menuItem",
+          "path": "File ▸ Open Circuit",
+          "enabled": true,
+          "id": "ready-for-open"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "clean" }
+      ]
+    },
+    {
+      "id": "save-beta",
+      "title": "Beta starts with a blank sheet and retains its own part name, pin name and original ID",
+      "screen": "workspace",
+      "do": [
+        { "fill": "workspace.ambient", "value": "33" },
+        { "waitFor": { "type": "visible", "sel": "workspace.edited", "id": "marked" } },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        { "type": "dialogs", "kind": "save", "count": 0, "id": "original-destination" },
+        {
+          "type": "file",
+          "path": "{files}/Beta.chipblocks",
+          "json": [
+            { "at": "projectAmbientC", "eq": 33 },
+            { "at": "sheet.size", "eq": "A4" },
+            { "at": "sheet.title", "eq": "" },
+            { "at": "sheet.company", "eq": "" },
+            { "at": "sheet.comment", "eq": "" },
+            { "at": "nodes[0].definition", "eq": "custom_widget" },
+            { "at": "userParts.length", "eq": 1 },
+            { "at": "userParts[0].id", "eq": "custom_widget" },
+            { "at": "userParts[0].name", "eq": "Beta part" },
+            { "at": "userParts[0].pins[0].name", "eq": "Beta input" }
+          ],
+          "id": "beta-contents"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Alpha.chipblocks",
+          "json": [
+            { "at": "projectAmbientC", "eq": 32 },
+            { "at": "nodes[0].definition", "eq": "custom_widget" },
+            { "at": "userParts.length", "eq": 1 },
+            { "at": "userParts[0].id", "eq": "custom_widget" },
+            { "at": "userParts[0].name", "eq": "Alpha part" },
+            { "at": "userParts[0].pins[0].name", "eq": "Alpha input" }
+          ],
+          "id": "alpha-contents"
+        },
+        {
+          "type": "menuItem",
+          "path": "File ▸ Open Circuit",
+          "enabled": true,
+          "id": "ready-for-open"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "clean" }
+      ]
+    },
+    {
+      "id": "refused-chip",
+      "title": "A chip file without its required description leaves Beta open",
+      "screen": "workspace",
+      "do": [
+        { "dialog": { "open": "{fixtures}/icebox-ice40-384-vendor-xor5.bin" } },
+        { "menu": "File ▸ Read an FPGA Chip File" }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": "workspace.chooseChipDescription",
+          "id": "missing-description"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Beta\\.chipblocks$",
+          "id": "window-title"
+        },
+        { "type": "value", "sel": "workspace.ambient", "equals": "33", "id": "ambient" },
+        {
+          "type": "text",
+          "region": "workspace.status",
+          "matches": "— 1 components?, 0 wires?",
+          "id": "canvas-counts"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "clean" }
+      ]
+    },
+    {
+      "id": "save-after-refusal",
+      "title": "The next plain Save still writes Beta without asking for a destination",
+      "screen": "workspace",
+      "do": [
+        { "fill": "workspace.ambient", "value": "34" },
+        { "waitFor": { "type": "visible", "sel": "workspace.edited", "id": "marked" } },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        { "type": "dialogs", "kind": "save", "count": 0, "id": "original-destination" },
+        {
+          "type": "file",
+          "path": "{files}/Beta.chipblocks",
+          "json": [
+            { "at": "projectAmbientC", "eq": 34 },
+            { "at": "nodes[0].definition", "eq": "custom_widget" },
+            { "at": "userParts.length", "eq": 1 },
+            { "at": "userParts[0].id", "eq": "custom_widget" },
+            { "at": "userParts[0].name", "eq": "Beta part" },
+            { "at": "userParts[0].pins[0].name", "eq": "Beta input" }
+          ],
+          "id": "beta-contents"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Alpha.chipblocks",
+          "json": [
+            { "at": "projectAmbientC", "eq": 32 },
+            { "at": "nodes[0].definition", "eq": "custom_widget" },
+            { "at": "userParts.length", "eq": 1 },
+            { "at": "userParts[0].id", "eq": "custom_widget" },
+            { "at": "userParts[0].name", "eq": "Alpha part" },
+            { "at": "userParts[0].pins[0].name", "eq": "Alpha input" }
+          ],
+          "id": "alpha-contents"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Beta\\.chipblocks$",
+          "id": "window-title"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "clean" }
+      ]
+    }
+  ]
+}

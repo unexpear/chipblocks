@@ -173,7 +173,7 @@ export class ElectronSession {
    */
   async installDialogStubs() {
     await this.app.evaluate(({ dialog }) => {
-      const S = { queue: { open: [], save: [] }, calls: [] }
+      const S = { queue: { open: [], save: [], messageBox: [] }, calls: [] }
       globalThis.__uic = S
       const optsOf = (a, b) => (b && typeof b === 'object' ? b : a && !a.webContents ? a : {}) ?? {}
       const rec = (kind, o, answer) =>
@@ -213,26 +213,26 @@ export class ElectronSession {
           content: String(content).slice(0, 600),
           at: Date.now(),
         })
-      dialog.showMessageBox = async (a, b) => {
+      const messageBox = (a, b) => {
         const o = optsOf(a, b)
+        const button = S.queue.messageBox.shift()
+        const response = button === undefined ? 0 : o.buttons?.indexOf(button)
+        if (response === undefined || response < 0)
+          throw new Error(`The message box "${o.title}" has no "${button}" button`)
         S.calls.push({
           kind: 'messageBox',
           title: o.title ?? null,
           content: o.message ?? null,
+          answer: o.buttons?.[response],
           at: Date.now(),
         })
-        return { response: 0, checkboxChecked: false }
+        return response
       }
-      dialog.showMessageBoxSync = (a, b) => {
-        const o = optsOf(a, b)
-        S.calls.push({
-          kind: 'messageBox',
-          title: o.title ?? null,
-          content: o.message ?? null,
-          at: Date.now(),
-        })
-        return 0
-      }
+      dialog.showMessageBox = async (a, b) => ({
+        response: messageBox(a, b),
+        checkboxChecked: false,
+      })
+      dialog.showMessageBoxSync = messageBox
     })
   }
 

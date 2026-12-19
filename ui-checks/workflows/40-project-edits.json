@@ -1,0 +1,231 @@
+{
+  "name": "project-edits",
+  "title": "Unsaved edits, keyboard cancellation, reverting changes and closing a project",
+  "covers": ["start", "workspace"],
+  "viewport": {
+    "width": 800,
+    "height": 600
+  },
+  "steps": [
+    {
+      "id": "clean",
+      "title": "A freshly opened LED example is clean",
+      "screen": "workspace",
+      "do": {
+        "macro": "newNamedProject",
+        "with": {
+          "category": "start.circuit",
+          "template": "start.tplLed",
+          "name": "Bench"
+        }
+      },
+      "expect": [
+        {
+          "type": "absent",
+          "sel": "workspace.edited",
+          "id": "clean-on-open"
+        }
+      ]
+    },
+    {
+      "id": "show-tools",
+      "title": "Expand the toolbar to expose the ambient temperature field",
+      "screen": "workspace",
+      "do": { "click": { "role": "button", "name": "All tools" } },
+      "expect": [{ "type": "clickable", "sel": "workspace.ambient", "id": "ambient-reachable" }]
+    },
+    {
+      "id": "edit",
+      "title": "An ambient change marks the project and invalidates the old margin analysis",
+      "screen": "workspace",
+      "do": [
+        {
+          "click": "workspace.alwaysOn"
+        },
+        {
+          "fill": "workspace.ambient",
+          "value": "37"
+        }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": "workspace.edited",
+          "id": "unsaved-mark"
+        },
+        {
+          "type": "disabled",
+          "sel": "workspace.margins",
+          "id": "stale-margins"
+        }
+      ]
+    },
+    {
+      "id": "protect",
+      "title": "Closing an edited tab offers a way to keep working",
+      "screen": "workspace",
+      "do": {
+        "click": "workspace.closeTab"
+      },
+      "expect": [
+        {
+          "type": "focused",
+          "sel": {
+            "role": "button",
+            "name": "Keep editing"
+          },
+          "id": "keep-option"
+        }
+      ]
+    },
+    {
+      "id": "cancel",
+      "title": "Escape returns to the same circuit with its edit intact",
+      "screen": "workspace",
+      "do": {
+        "press": "Escape"
+      },
+      "expect": [
+        {
+          "type": "value",
+          "sel": "workspace.ambient",
+          "equals": "37",
+          "id": "kept-edit"
+        },
+        { "type": "focused", "sel": "workspace.closeTab", "id": "escape-restored-focus" }
+      ]
+    },
+    {
+      "id": "keep-editing",
+      "title": "Enter reopens the prompt and accepts Keep editing without losing keyboard focus",
+      "screen": "workspace",
+      "do": [
+        { "press": "Enter" },
+        { "waitFor": { "type": "focused", "sel": { "role": "button", "name": "Keep editing" } } },
+        { "press": "Enter" }
+      ],
+      "expect": [
+        { "type": "focused", "sel": "workspace.closeTab", "id": "kept-focus" },
+        { "type": "visible", "sel": "workspace.edited", "id": "edits-kept" }
+      ]
+    },
+    {
+      "id": "revert",
+      "title": "Reverting the change clears the marker and re-enables margins",
+      "screen": "workspace",
+      "do": [
+        {
+          "fill": "workspace.ambient",
+          "value": "25"
+        },
+        {
+          "click": "workspace.solve"
+        }
+      ],
+      "expect": [
+        {
+          "type": "absent",
+          "sel": "workspace.edited",
+          "id": "restored"
+        },
+        {
+          "type": "enabled",
+          "sel": "workspace.margins",
+          "id": "fresh"
+        }
+      ]
+    },
+    {
+      "id": "margins",
+      "title": "Measure the example across tolerance limits and count sampled boards",
+      "screen": "workspace",
+      "do": [
+        {
+          "click": "workspace.margins"
+        },
+        {
+          "click": {
+            "role": "button",
+            "nameRe": "^Run [0-9]+ samples$"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": {
+            "textRe": "sampled boards"
+          },
+          "id": "board-results"
+        },
+        {
+          "type": "visible",
+          "sel": {
+            "role": "button",
+            "name": "Re-run"
+          },
+          "id": "repeat"
+        }
+      ]
+    },
+    {
+      "id": "dirty-inactive",
+      "title": "An edited project stays marked on the launcher",
+      "screen": "start",
+      "do": [
+        {
+          "fill": "workspace.ambient",
+          "value": "38"
+        },
+        {
+          "click": "workspace.homeTab"
+        }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": "workspace.edited",
+          "id": "unsaved-in-background"
+        },
+        {
+          "type": "absent",
+          "sel": {
+            "role": "region",
+            "name": "Margins over tolerances"
+          },
+          "id": "hidden-old-margins"
+        }
+      ]
+    },
+    {
+      "id": "discard",
+      "title": "Only explicit discard removes the edited project",
+      "screen": "start",
+      "do": [
+        {
+          "click": "workspace.closeTab"
+        },
+        {
+          "click": {
+            "role": "button",
+            "name": "Discard changes"
+          }
+        },
+        {
+          "waitReady": "start"
+        }
+      ],
+      "expect": [
+        {
+          "type": "absent",
+          "sel": {
+            "role": "button",
+            "name": "Bench",
+            "exact": true
+          },
+          "id": "removed"
+        }
+      ]
+    }
+  ]
+}

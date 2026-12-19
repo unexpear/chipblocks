@@ -481,11 +481,22 @@
           },
           "does": "The project's tab (name from Project name)."
         },
+        "ambient": {
+          "sel": { "css": "input[aria-label='Ambient temperature']" },
+          "does": "Set the board ambient in degrees Celsius."
+        },
+        "edited": {
+          "sel": { "role": "img", "nameRe": "^Unsaved changes in " },
+          "does": "Marks a tab with unsaved project edits."
+        },
+        "margins": {
+          "sel": { "role": "button", "name": "Margins", "exact": true },
+          "does": "Check rated readings across the parts' tolerance bands."
+        },
         "closeTab": {
           "sel": {
             "role": "button",
-            "name": "×",
-            "exact": true
+            "nameRe": "^Close project "
           },
           "does": "Close a project tab. First visible one when several are open."
         },
