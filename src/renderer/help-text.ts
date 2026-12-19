@@ -1262,7 +1262,7 @@ export const HELP: Record<string, HelpEntry> = {
   },
   'stress.point': {
     name: 'Sweep point',
-    summary: 'Whether every part is inside its limits at this point on the sweep.',
+    summary: 'Shows whether this part exceeded a checked limit or had no usable reading here.',
   },
   'stress.close': {
     name: 'Close stress',

@@ -6,9 +6,17 @@
  */
 
 import type { Edge, Node } from '@xyflow/react'
-import { type JSX, useEffect, useMemo, useState } from 'react'
-import { runStressSweep, type StressAxis, type StressResult } from './stress-bench.ts'
+import { type JSX, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { blockAnalysisInputKey } from './block-analysis.ts'
+import type { Point } from './net-edge.tsx'
+import {
+  MAX_STRESS_STEPS,
+  runStressSweep,
+  type StressAxis,
+  type StressResult,
+} from './stress-bench.ts'
 import { HelpTip } from './tooltip.tsx'
+import { getUserPartsSnapshot, subscribeUserParts } from './user-parts.ts'
 
 type Mode = 'ambient' | 'supply' | 'component'
 
@@ -30,20 +38,31 @@ export function StressBench({
   nodes,
   edges,
   baseAmbientC,
+  routedGeoms,
   onClose,
 }: {
   nodes: Node[]
   edges: Edge[]
   baseAmbientC: number
+  routedGeoms?: Map<string, Point[]> | undefined
   onClose: () => void
 }): JSX.Element {
   const [mode, setMode] = useState<Mode>('ambient')
   const [componentId, setComponentId] = useState('')
-  const [from, setFrom] = useState(-20)
-  const [to, setTo] = useState(150)
-  const [steps, setSteps] = useState(24)
-  const [result, setResult] = useState<StressResult | null>(null)
+  const [from, setFrom] = useState('-20')
+  const [to, setTo] = useState('150')
+  const [steps, setSteps] = useState('24')
+  const [result, setResult] = useState<{ inputKey: string; sweep: StressResult } | null>(null)
 
+  const userParts = useSyncExternalStore(
+    subscribeUserParts,
+    getUserPartsSnapshot,
+    getUserPartsSnapshot,
+  )
+  const inputKey = useMemo(
+    () => blockAnalysisInputKey(nodes, edges, baseAmbientC, routedGeoms, userParts),
+    [nodes, edges, baseAmbientC, routedGeoms, userParts],
+  )
   const supplies = useMemo(() => nodes.filter(isSupply), [nodes])
   const loads = useMemo(() => nodes.filter(isLoad), [nodes])
 
@@ -52,18 +71,18 @@ export function StressBench({
   useEffect(() => {
     setResult(null)
     if (mode === 'ambient') {
-      setFrom(-20)
-      setTo(150)
+      setFrom('-20')
+      setTo('150')
     } else if (mode === 'supply') {
       const v = Math.max(...supplies.map((s) => paramAmount(s, 'nominal_voltage') ?? 0), 5)
-      setFrom(0)
-      setTo(Math.round(v * 2))
+      setFrom('0')
+      setTo(String(Math.round(v * 2)))
     } else {
       const load = loads.find((l) => l.id === componentId) ?? loads[0]
       if (load) setComponentId(load.id)
       const r = load ? (paramAmount(load, 'resistance') ?? 100) : 100
-      setFrom(Math.round(r / 2))
-      setTo(Math.round(r * 2))
+      setFrom(String(r / 2))
+      setTo(String(r * 2))
     }
   }, [mode])
 
@@ -84,12 +103,38 @@ export function StressBench({
           ? { kind: 'param', targets: [{ nodeId: componentId, param: 'resistance' }] }
           : null
 
+  const stepCount = Number(steps)
+  const problem = (): string | undefined => {
+    if (!axis)
+      return mode === 'supply' ? 'Add a voltage source to sweep.' : 'Select a resistor to sweep.'
+    if (inputKey === null)
+      return 'The circuit could not be read. Check the parts and ambient temperature.'
+    if (!from || !to || !Number.isFinite(Number(to) - Number(from)))
+      return 'Enter both ends of the sweep range.'
+    if (!Number.isInteger(stepCount) || stepCount < 2 || stepCount > MAX_STRESS_STEPS)
+      return `Enter a whole number of steps from 2 to ${MAX_STRESS_STEPS}.`
+    return undefined
+  }
+  const disabledReason = problem()
   const run = () => {
-    if (axis) setResult(runStressSweep(nodes, edges, axis, from, to, steps, baseAmbientC))
+    if (disabledReason || !axis || inputKey === null) return
+    setResult({
+      inputKey,
+      sweep: runStressSweep(
+        nodes,
+        edges,
+        axis,
+        Number(from),
+        Number(to),
+        stepCount,
+        baseAmbientC,
+        routedGeoms,
+      ),
+    })
   }
 
   const fmt = (v: number | null): string =>
-    v === null ? '—' : `${Number.isInteger(v) ? v : v.toFixed(1)}${unit}`
+    v === null ? '—' : `${Number(v.toPrecision(5))}${unit}`
 
   return (
     <div
@@ -99,7 +144,8 @@ export function StressBench({
         bottom: 16,
         right: 16,
         width: 660,
-        maxWidth: 'calc(100vw - 32px)',
+        maxWidth: 'calc(100% - 32px)',
+        boxSizing: 'border-box',
         display: 'flex',
         flexDirection: 'column',
         background: 'var(--surfacePanel)',
@@ -173,6 +219,7 @@ export function StressBench({
               <HelpTip key={m} helpId={helpId} detail={whyOff}>
                 <button
                   type="button"
+                  aria-pressed={mode === m}
                   disabled={disabled}
                   onClick={() => setMode(m)}
                   style={{
@@ -196,7 +243,8 @@ export function StressBench({
           })}
           {mode === 'component' && loads.length > 0 && (
             <select
-              value={componentId}
+              aria-label="Resistor to sweep"
+              value={axis ? componentId : ''}
               onChange={(e) => {
                 setComponentId(e.target.value)
                 setResult(null) // a stale result for the old component would be misleading
@@ -210,6 +258,11 @@ export function StressBench({
                 fontSize: 12,
               }}
             >
+              {!axis && (
+                <option value="" disabled>
+                  Select a resistor
+                </option>
+              )}
               {loads.map((l) => (
                 <option key={l.id} value={l.id}>
                   {labelOf(l)} (resistance)
@@ -235,14 +288,20 @@ export function StressBench({
               ['from', from, setFrom],
               ['to', to, setTo],
               ['steps', steps, setSteps],
-            ] as [string, number, (n: number) => void][]
+            ] as const
           ).map(([name, val, set]) => (
             <label key={name}>
               {name}{' '}
               <input
                 type="number"
                 value={val}
-                onChange={(e) => set(Number(e.target.value))}
+                min={name === 'steps' ? 2 : undefined}
+                max={name === 'steps' ? MAX_STRESS_STEPS : undefined}
+                step={name === 'steps' ? 1 : 'any'}
+                onChange={(e) => {
+                  set(e.target.value)
+                  setResult(null)
+                }}
                 style={{
                   width: 64,
                   background: 'var(--surfaceInput)',
@@ -256,27 +315,18 @@ export function StressBench({
               {name !== 'steps' ? unit : ''}
             </label>
           ))}
-          <HelpTip
-            helpId="stress.sweep"
-            detail={
-              axis === null
-                ? mode === 'supply'
-                  ? 'This sheet has no voltage source to sweep.'
-                  : 'This sheet has no resistor to sweep.'
-                : undefined
-            }
-          >
+          <HelpTip helpId="stress.sweep" detail={disabledReason}>
             <button
               type="button"
               onClick={run}
-              disabled={axis === null}
+              disabled={Boolean(disabledReason)}
               style={{
                 padding: '6px 14px',
                 borderRadius: 6,
                 border: '1px solid var(--borderStrong)',
-                background: axis ? 'var(--accentBlueDeep)' : 'var(--surfaceRaised)',
-                color: axis ? 'var(--white)' : 'var(--textFaint)',
-                cursor: axis ? 'pointer' : 'default',
+                background: disabledReason ? 'var(--surfaceRaised)' : 'var(--accentBlueDeep)',
+                color: disabledReason ? 'var(--textFaint)' : 'var(--white)',
+                cursor: disabledReason ? 'default' : 'pointer',
                 fontSize: 12,
                 fontWeight: 600,
               }}
@@ -286,7 +336,17 @@ export function StressBench({
           </HelpTip>
         </div>
 
-        {result && <StressResults result={result} unit={unit} fmt={fmt} />}
+        <div role="status">
+          {disabledReason ? (
+            <span style={{ color: 'var(--statusWarn)', fontSize: 12 }}>{disabledReason}</span>
+          ) : result && result.inputKey !== inputKey ? (
+            <span style={{ color: 'var(--statusWarn)', fontSize: 12 }}>
+              The circuit changed. Run the sweep again to update the results.
+            </span>
+          ) : (
+            result && <StressResults result={result.sweep} fmt={fmt} />
+          )}
+        </div>
       </div>
     </div>
   )
@@ -294,44 +354,50 @@ export function StressBench({
 
 function StressResults({
   result,
-  unit,
   fmt,
 }: {
   result: StressResult
-  unit: string
   fmt: (v: number | null) => string
 }): JSX.Element {
+  if (result.warning) {
+    return <div style={{ fontSize: 12, color: 'var(--statusWarn)' }}>{result.warning}</div>
+  }
   const lo = result.values[0] ?? 0
   const hi = result.values[result.values.length - 1] ?? 0
+  const unchecked = result.points.filter((point) => !point.converged)
+  const reasons = [...new Set(unchecked.map((point) => point.reason))]
+  const complete = unchecked.length === 0
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ fontSize: 12, color: 'var(--textSoft)' }}>
-        swept {fmt(lo)}–{fmt(hi)} · {result.totalParts} parts · {result.noFailure} flagged no
-        failure
+        {fmt(lo)} to {fmt(hi)} · {result.points.length - unchecked.length} of {result.points.length}{' '}
+        points checked · {result.totalParts} parts with readings
       </div>
-
-      {result.warning && (
-        <div style={{ fontSize: 12, color: 'var(--statusWarn)' }}>⚠ {result.warning}</div>
-      )}
-
-      {result.failingParts.length === 0 ? (
-        <div style={{ color: 'var(--statusOk)', fontSize: 12 }}>
-          ✓ no part failed anywhere in this range
+      {reasons.map((reason) => (
+        <div key={reason} style={{ fontSize: 12, color: 'var(--statusWarn)' }}>
+          ⚠ {reason}
         </div>
-      ) : (
+      ))}
+      {complete && result.failingParts.length === 0 ? (
+        <div style={{ color: 'var(--statusOk)', fontSize: 12 }}>
+          ✓ No rated limit was exceeded at the sampled points.
+        </div>
+      ) : result.failingParts.length > 0 && unchecked.length < result.points.length ? (
         <div style={{ fontSize: 12, color: 'var(--textBright)' }}>
-          Safe operating window:{' '}
           {result.safeWindow ? (
-            <strong style={{ color: 'var(--statusOk)' }}>
-              {fmt(result.safeWindow.from)} to {fmt(result.safeWindow.to)}
-            </strong>
+            <>
+              Longest checked range within limits{' '}
+              <strong style={{ color: 'var(--statusOk)' }}>
+                {fmt(result.safeWindow.from)} to {fmt(result.safeWindow.to)}
+              </strong>
+            </>
           ) : (
             <strong style={{ color: 'var(--statusDanger)' }}>
-              none — a part fails at every point
+              A limit was exceeded at every checked point.
             </strong>
           )}
         </div>
-      )}
+      ) : null}
 
       {/* per failing part: a safe(green)/fail(red) bar across the swept axis + the reason */}
       {result.failingParts.map((p) => (
@@ -339,7 +405,7 @@ function StressResults({
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
             <span style={{ color: 'var(--textBright)', fontWeight: 600 }}>{p.label}</span>
             <span style={{ color: 'var(--statusDanger)' }}>
-              fails at {fmt(p.firstFailValue)} — {p.worstNote}
+              First failure at {fmt(p.firstFailValue)} · worst {p.worstNote}
             </span>
           </div>
           <div
@@ -352,10 +418,7 @@ function StressResults({
             }}
           >
             {result.points.map((pt, i) => {
-              // A part is unsafe here if it tripped a limit OR the whole point ran away thermally (an
-              // unconverged solve isn't a survivable operating point). Keyed by index — sweep values can
-              // repeat (e.g. from === to).
-              const unsafe = !pt.converged || pt.failures.some((f) => f.partId === p.partId)
+              const failure = pt.failures.find((f) => f.partId === p.partId)
               return (
                 <HelpTip
                   // biome-ignore lint/suspicious/noArrayIndexKey: sweep values can repeat (from === to)
@@ -363,17 +426,17 @@ function StressResults({
                   helpId="stress.point"
                   name={fmt(pt.value)}
                   detail={
-                    !pt.converged
-                      ? 'The solve ran away thermally here.'
-                      : unsafe
-                        ? 'A part is past its limit here.'
-                        : 'Every part is inside its limits here.'
+                    failure?.note ?? pt.reason ?? 'This part stayed within its checked limits.'
                   }
                 >
                   <div
                     style={{
                       flex: 1,
-                      background: unsafe ? 'var(--statusDanger)' : 'var(--statusOk)',
+                      background: failure
+                        ? 'var(--statusDanger)'
+                        : !pt.converged
+                          ? 'var(--statusWarn)'
+                          : 'var(--statusOk)',
                     }}
                   />
                 </HelpTip>
@@ -390,21 +453,18 @@ function StressResults({
           >
             <span>{fmt(lo)}</span>
             <span>
-              safe {fmt(p.safeFrom)}–{fmt(p.safeTo)}
+              {p.safeFrom === null
+                ? 'No checked point within limits'
+                : `Within limits ${fmt(p.safeFrom)} to ${fmt(p.safeTo)}`}
             </span>
             <span>{fmt(hi)}</span>
           </div>
         </div>
       ))}
 
-      {result.points.some((p) => !p.converged) && (
-        <div style={{ fontSize: 11, color: 'var(--statusWarn)' }}>
-          ⚠ some points didn't reach a thermal steady state (runaway) — treat those as failing
-        </div>
-      )}
       <div style={{ fontSize: 11, color: 'var(--textFaint)', lineHeight: 1.5 }}>
-        A part with no rating for this stress can't be checked, so “safe throughout” means “no rated
-        limit was exceeded”, not a guarantee. Units: {unit || 'component value'}.
+        Only declared ratings can be checked. Values between samples are untested.
+        {!complete && ' Unchecked points are excluded from all ranges.'}
       </div>
     </div>
   )

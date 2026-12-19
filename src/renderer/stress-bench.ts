@@ -9,7 +9,10 @@
  */
 
 import type { Edge, Node } from '@xyflow/react'
+import { dcRefused } from '../dc-solver.ts'
 import { detectFailures } from '../failure-detector.ts'
+import { refusalHeadline } from '../solver-budget.ts'
+import type { Point } from './net-edge.tsx'
 import { solveCanvasDispatch } from './pipeline/solve-canvas.ts'
 
 /** What to ramp. 'ambient' sweeps the board temperature; 'param' sets a scalar parameter on one or more
@@ -23,8 +26,9 @@ export type PartFailure = { partId: string; code: string; note: string; ratio: n
 
 export type SweepPoint = {
   value: number
-  /** Did the electro-thermal loop reach a steady state at this point? (false = thermal runaway.) */
+  /** Only settled electrical, thermal and relay readings can establish a checked point. */
   converged: boolean
+  reason?: string
   failures: PartFailure[]
 }
 
@@ -55,7 +59,7 @@ export type StressResult = {
   noFailure: number
   /** The contiguous stretch of the axis where every point converged and NO part failed (the safe window). */
   safeWindow: { from: number; to: number } | null
-  /** Set when the sweep couldn't actually vary anything (a param axis targeting a missing parameter). */
+  /** Invalid inputs prevent the sweep from running. */
   warning?: string
 }
 
@@ -67,12 +71,7 @@ const partLabelOf = (node: Node | undefined): string => {
 }
 
 /** Return a node array with `param`'s scalar amount set to `value` on each target (throwaway copy). */
-function withParam(
-  nodes: Node[],
-  targets: { nodeId: string; param: string }[],
-  value: number,
-): Node[] {
-  const byId = new Map(targets.map((t) => [t.nodeId, t.param]))
+function withParam(nodes: Node[], byId: ReadonlyMap<string, string>, value: number): Node[] {
   return nodes.map((n) => {
     const param = byId.get(n.id)
     if (param === undefined) return n
@@ -94,8 +93,36 @@ function withParam(
 
 /** Evenly spaced sweep values from `from` to `to` (inclusive), `steps` of them (min 2). */
 function linspace(from: number, to: number, steps: number): number[] {
-  const n = Math.max(2, Math.min(steps, MAX_STRESS_STEPS))
-  return Array.from({ length: n }, (_, i) => from + ((to - from) * i) / (n - 1))
+  const n = Number.isFinite(steps) ? Math.max(2, Math.min(Math.round(steps), MAX_STRESS_STEPS)) : 2
+  return Array.from({ length: n }, (_, i) =>
+    i === n - 1 ? to : from + (to - from) * (i / (n - 1)),
+  )
+}
+
+function electricalProblem(
+  solved: ReturnType<typeof solveCanvasDispatch>,
+  targets: ReadonlyMap<string, string> | null,
+): string | undefined {
+  const { solution } = solved
+  if (solution.status === 'no-ground') return 'Connect a ground reference before sweeping.'
+  if (solution.status !== 'solved')
+    return (
+      refusalHeadline(solution.status) ??
+      solution.warnings[0] ??
+      'The electrical solve did not settle.'
+    )
+  if (!solution.converged) return 'The electrical solve did not settle.'
+  if (!solved.relaysSettled) return 'The switching states did not settle.'
+  if (targets) {
+    for (const id of targets.keys()) {
+      if (solved.world.instances.has(id) && !solved.readings.has(id))
+        return `No reading for ${id}. Connect the part to the grounded circuit before sweeping.`
+    }
+  }
+  for (const id of solved.readings.keys()) {
+    if (solved.world.instances.get(id)?.definition !== 'wire') return undefined
+  }
+  return 'No electrical part readings are available to check.'
 }
 
 /** The longest contiguous run of indices where safeAt(i) holds, as the [firstValue, lastValue] window. */
@@ -134,8 +161,8 @@ export function runStressSweep(
   to: number,
   steps: number,
   baseAmbientC: number,
+  routedGeoms?: Map<string, Point[]>,
 ): StressResult {
-  const values = linspace(from, to, steps)
   const points: SweepPoint[] = []
   const allParts = new Set<string>()
   const nodeById = new Map(nodes.map((n) => [n.id, n]))
@@ -146,16 +173,38 @@ export function runStressSweep(
         | undefined
     )?.parameters?.[param]?.value?.amount
 
-  // A param sweep that lands on no real parameter would solve the identical circuit at every point and
-  // wrongly look safe across the whole range — detect that so we can say so instead of reporting a false pass.
-  const paramApplies =
-    axis.kind !== 'param' ||
-    axis.targets.some((t) => typeof amountAt(t.nodeId, t.param) === 'number')
+  const targets =
+    axis.kind === 'param' ? new Map(axis.targets.map((t) => [t.nodeId, t.param])) : null
+  let warning: string | undefined
+  if (!Number.isFinite(to - from) || (targets && !Number.isFinite(baseAmbientC))) {
+    warning = 'Enter a finite range and ambient temperature.'
+  } else if (
+    axis.kind === 'param' &&
+    (!axis.targets.length ||
+      targets?.size !== axis.targets.length ||
+      axis.targets.some((t) => !Number.isFinite(amountAt(t.nodeId, t.param))))
+  ) {
+    warning = 'Select an available numeric parameter on each part before sweeping.'
+  }
+  const values = warning ? [] : linspace(from, to, steps)
 
+  let stopped: string | undefined
   for (const value of values) {
-    const sweptNodes = axis.kind === 'param' ? withParam(nodes, axis.targets, value) : nodes
+    if (stopped) {
+      points.push({ value, converged: false, reason: stopped, failures: [] })
+      continue
+    }
+    const sweptNodes = targets ? withParam(nodes, targets, value) : nodes
     const ambient = axis.kind === 'ambient' ? value : baseAmbientC
-    const solved = solveCanvasDispatch(sweptNodes, edges, ambient)
+    const solved = solveCanvasDispatch(sweptNodes, edges, ambient, routedGeoms)
+    const reason = electricalProblem(solved, targets)
+    if (reason) {
+      points.push({ value, converged: false, reason, failures: [] })
+      // The topology cannot gain a ground mid-sweep. A refused solve must not spend its budget 80 times.
+      if (solved.solution.status === 'no-ground' || dcRefused(solved.solution.status))
+        stopped = reason
+      continue
+    }
     for (const id of solved.readings.keys()) allParts.add(id)
     const failures = detectFailures(
       solved.world,
@@ -168,11 +217,19 @@ export function runStressSweep(
       note: `${f.ratio.toFixed(2)}× over ${f.kind.replace(/_/g, ' ')}`,
       ratio: f.ratio,
     }))
-    points.push({ value, converged: solved.thermalConverged, failures })
+    // A part can burn open before temperatures settle, or a separate circuit can be
+    // skipped. Keep known failures but exclude incomplete points from safe windows.
+    const incomplete = solved.thermalConverged
+      ? solved.solution.warnings[0]
+      : 'The temperatures did not reach a steady state.'
+    points.push({
+      value,
+      converged: !incomplete,
+      failures,
+      ...(incomplete ? { reason: incomplete } : {}),
+    })
   }
 
-  // A point is safe only if it CONVERGED and tripped no rating — a thermal-runaway point is never "safe",
-  // even if the unreliable snapshot happened to violate no rating.
   const pointSafe = (i: number): boolean =>
     points[i]?.converged === true && (points[i]?.failures.length ?? 0) === 0
   const partSafeAt = (i: number, partId: string): boolean =>
@@ -221,11 +278,6 @@ export function runStressSweep(
     totalParts: allParts.size,
     noFailure: allParts.size - failingIds.size,
     safeWindow,
-    ...(paramApplies
-      ? {}
-      : {
-          warning:
-            'The swept value isn’t a parameter on the target part, so the circuit didn’t change across the sweep — this result is not meaningful.',
-        }),
+    ...(warning ? { warning } : {}),
   }
 }

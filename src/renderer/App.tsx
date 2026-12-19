@@ -10752,6 +10752,7 @@ function Canvas({
             nodes={nodes}
             edges={edges}
             baseAmbientC={projectAmbientC}
+            routedGeoms={autoRouteWires ? wireGeoms : undefined}
             onClose={() => setStressOpen(false)}
           />
         ) : null}
