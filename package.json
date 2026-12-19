@@ -9,7 +9,7 @@
   "author": "ChipBlocks contributors",
   "main": "./out/main/main.js",
   "engines": {
-    "node": ">=22"
+    "node": "^22.13.0 || >=24.0.0"
   },
   "scripts": {
     "check": "npm run typecheck && npm run lint && npm test -- --maxWorkers=4 && npm run build",
@@ -21,8 +21,8 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
-    "package": "electron-vite build && electron-builder",
-    "package:dir": "electron-vite build && electron-builder --dir",
+    "package": "npm run build && node scripts/bundled-licenses.mjs && electron-builder",
+    "package:dir": "npm run package -- --dir",
     "ui-checks": "node ui-checks/src/run.mjs",
     "ui-checks:fast": "node ui-checks/src/run.mjs --no-laya",
     "ui-checks:electron": "node ui-checks/src/run.mjs --target electron",
@@ -36,20 +36,26 @@
     "@vitejs/plugin-react": "^5.2.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
-    "electron": "^42.3.3",
-    "electron-builder": "^26.15.3",
+    "electron": "^43.10.1",
+    "electron-builder": "27.0.0-alpha.18",
     "electron-vite": "^5.0.0",
     "jsdom": "^29.1.1",
     "mathjs": "^15.2.0",
     "playwright": "^1.64.0",
     "typescript": "^6.0.3",
-    "vite": "^7.3.5",
-    "vitest": "^4.1.8",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12",
     "yaml": "^2.9.0"
   },
   "dependencies": {
     "@xyflow/react": "^12.11.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7"
-  }
+  },
+  "overrides": {
+    "node-gyp": {
+      "tar": "^8.1.10"
+    }
+  },
+  "desktopName": "com.chipblocks.app"
 }

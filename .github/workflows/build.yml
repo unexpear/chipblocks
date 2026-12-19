@@ -48,10 +48,8 @@ jobs:
         run: npm ci
 
       - name: Build + package
-        # `--publish never` is REQUIRED: on a v* tag push electron-builder would
-        # otherwise try to create a GitHub Release (it infers the repo from the git
-        # remote). We only want downloadable artifacts, never a publish. npm appends
-        # the flag to the end of the script → `electron-vite build && electron-builder --publish never`.
+        # Keep tag builds limited to downloadable artifacts. The package script
+        # builds the app, gathers license notices and passes this flag to electron-builder.
         run: npm run package -- --publish never
         env:
           # Unsigned on every platform (no certificate configured). Without this,

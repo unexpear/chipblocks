@@ -8,6 +8,10 @@ appId: com.chipblocks.app
 productName: ChipBlocks
 copyright: © 2026 ChipBlocks contributors — MIT
 
+# Distribute standalone installers through Actions artifacts. ChipBlocks has no
+# auto-updater, so don't infer an update feed from the GitHub remote.
+publish: null
+
 directories:
   # Output goes to dist/ (already in .gitignore) so packages never get committed.
   output: dist
@@ -16,10 +20,20 @@ directories:
 # `electron` + Node built-ins at runtime, so we ship the electron-vite output +
 # resources/ (main.ts reads resources/icon.ico at runtime) + package.json.
 # electron-builder still auto-includes production node_modules deps + package.json.
-files:
-  - out/**/*
-  - resources/**/*
-  - package.json
+fileOptions:
+  files:
+    - out/**/*
+    - resources/**/*
+    - package.json
+  # Keep distribution notices readable without opening the app archive.
+  extraResources:
+    - LICENSE
+    - NOTICE
+    - THIRD-PARTY-LICENSES.md
+    - from: node_modules/mathjs/LICENSE
+      to: LICENSE.mathjs.txt
+    - from: build/BUNDLED-LICENSES.txt
+      to: BUNDLED-LICENSES.txt
 
 # resources/ must be readable at runtime (the window icon), so keep it inside the
 # asar (default) — asar reads are transparent to fs. The .exe/taskbar icon below is

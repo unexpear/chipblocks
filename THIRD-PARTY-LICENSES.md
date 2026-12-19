@@ -2,7 +2,9 @@
 
 ChipBlocks depends on third-party software. This file lists each direct dependency, its license, copyright holder, source repository, and where to find the full license text. ChipBlocks complies with each license's redistribution requirements (preserving LICENSE files, preserving NOTICE content where present per Apache-2.0 §4(d), retaining attribution notices).
 
-> **Last verified:** 2026-08-16 — vendored the first third-party **source code** (as opposed to data): 1801BM1's die-derived Intel 8080 core, **CC-BY 3.0**. See [Vendored source](#vendored-source-not-an-npm-dependency) below, and the **whitelist note** in that entry — CC-BY 3.0 is not one of the six licenses on CLAUDE.md principle 4's list and admitting it is the project lead's call, not an established precedent. Prior: 2026-07-17 — added `electron-builder` ^26.15.3 (MIT, dev-time-only packager) as the first new dependency since Sprint 18; verified MIT + no NOTICE + 0 production-dep vulnerabilities. Prior: 2026-07-05 — the board-road toolchain (footprint model, copper router, DRC, Gerber/Excellon writers, manufacturing ZIP) and the from-scratch 3-D board engine added **NO new dependencies** (all original TypeScript). Originally added during v3 Sprint 12 when `mathjs` brought the first NOTICE-bearing dependency.
+> **2026-12-19 verification** covered the desktop toolchain update and the [build-only dependencies](#desktop-packaging-dependencies). Both local npm audits reported zero vulnerabilities.
+>
+> **Previous review** on 2026-08-16 — vendored the first third-party **source code** (as opposed to data): 1801BM1's die-derived Intel 8080 core, **CC-BY 3.0**. See [Vendored source](#vendored-source-not-an-npm-dependency) below, and the **whitelist note** in that entry — CC-BY 3.0 is not one of the six licenses on CLAUDE.md principle 4's list and admitting it is the project lead's call, not an established precedent. Prior: 2026-07-17 — added `electron-builder` ^26.15.3 (MIT, dev-time-only packager) as the first new dependency since Sprint 18; verified MIT + no NOTICE + 0 production-dep vulnerabilities. Prior: 2026-07-05 — the board-road toolchain (footprint model, copper router, DRC, Gerber/Excellon writers, manufacturing ZIP) and the from-scratch 3-D board engine added **NO new dependencies** (all original TypeScript). Originally added during v3 Sprint 12 when `mathjs` brought the first NOTICE-bearing dependency.
 
 ---
 
@@ -20,7 +22,7 @@ ChipBlocks depends on third-party software. This file lists each direct dependen
 - **Usage tier:** dev-time only (build-time compiler; no runtime presence in shipped artifacts)
 
 #### Vitest
-- **Package:** `vitest` ^4.1.8
+- **Package:** `vitest` ^4.1.12
 - **License:** MIT
 - **Copyright:** Anthony Fu and contributors
 - **Source:** <https://github.com/vitest-dev/vitest>
@@ -80,13 +82,38 @@ ChipBlocks depends on third-party software. This file lists each direct dependen
 - **License text:** `node_modules/@types/node/LICENSE` after `npm install`
 
 #### electron-builder
-- **Package:** `electron-builder` ^26.15.3 (with its core `app-builder-lib` ^26.15.3, also MIT)
+- **Package:** `electron-builder` 27.0.0-alpha.18 (with its core `app-builder-lib` 27.0.0-alpha.18, also MIT)
 - **License:** MIT
 - **Copyright:** Copyright (c) 2015 Loopline Systems; maintained by Vladimir Krivosheev / electron-userland contributors
 - **Source:** <https://github.com/electron-userland/electron-builder>
 - **License text:** `node_modules/electron-builder/LICENSE` after `npm install`
 - **NOTICE:** none (`ls node_modules/electron-builder/NOTICE*` → absent)
-- **Usage tier:** dev-time only — packages the electron-vite `out/` build into a distributable at build time (`npm run package`); never present in the shipped runtime. `npm audit --omit=dev` reports **0 vulnerabilities**; the build-tool tree carries dev-only advisories (a `high` esbuild dev-server file-read on Windows) that do not reach the packaged app.
+- **Build use only.** The prerelease is pinned so the lockfile can use the patched packaging tools. The `tar` override applies only under `node-gyp`. Recheck both choices on the next stable packager update.
+
+#### Desktop packaging dependencies
+
+On 2026-12-19, after the packaging tests passed, the project lead approved
+`glob`, `path-scurry` and `@isaacs/nonrecursive-glob-match` under the
+[Blue Oak Model License 1.0.0](https://blueoakcouncil.org/license/1.0.0) **for build use only**.
+This exception covers only the three packages below. The desktop packager uses `glob`
+through `@electron/asar`. Its license changed from ISC to BlueOak-1.0.0 in this update.
+
+| Package | Version | License text in the installed package |
+|---|---|---|
+| [path-scurry](https://github.com/isaacs/path-scurry) | 3.0.3 | `node_modules/path-scurry/LICENSE.md` |
+| [@isaacs/nonrecursive-glob-match](https://github.com/isaacs/nonrecursive-glob-match) | 1.1.9 | `node_modules/@isaacs/nonrecursive-glob-match/LICENSE.md` |
+| [glob](https://github.com/isaacs/node-glob) | 14.0.9 | `node_modules/glob/LICENSE.md` |
+
+Other newly introduced build tools use MIT (`@electron-internal/extract-zip` and `bowser`)
+or Apache-2.0 (`@aws-sdk/*`, `@aws/lambda-invoke-store` and `@smithy/*`). The updated Electron,
+electron-builder, Vite and Vitest packages declare MIT. No new or updated package in the Linux
+installation had a top-level NOTICE file. Both the Linux AppImage and the Windows installer
+were built and extracted. Their `app.asar` archives matched the production output and excluded
+the three packages listed above.
+
+Electron's bundled Node.js runtime has its own copy of `minimatch` under BlueOak-1.0.0.
+The Electron 42.3.3 and 43.10.1 distributions both include its notice in
+`LICENSES.chromium.html`. That copy predates this packaging change.
 
 ### Physics / math (Sprint 12+)
 
@@ -108,9 +135,9 @@ All MIT; none ship a NOTICE file (verified 2026-06-06 via `ls node_modules/<pkg>
 | `react` | ^19.2 | MIT | UI framework (renderer) | <https://github.com/facebook/react> |
 | `react-dom` | ^19.2 | MIT | DOM renderer | <https://github.com/facebook/react> |
 | `@xyflow/react` (React Flow) | ^12.11 | MIT | canvas engine | <https://github.com/xyflow/xyflow> |
-| `electron` | ^42.3 | MIT | desktop shell | <https://github.com/electron/electron> |
+| `electron` | ^43.10.1 | MIT | desktop shell | <https://github.com/electron/electron> |
 | `electron-vite` | ^5.0 | MIT | Electron + Vite build integration | <https://github.com/alex8088/electron-vite> |
-| `vite` | ^7.3 | MIT | renderer bundler (pinned to 7 for electron-vite compat) | <https://github.com/vitejs/vite> |
+| `vite` | ^7.3.8 | MIT | renderer bundler (pinned to 7 for electron-vite compat) | <https://github.com/vitejs/vite> |
 | `@vitejs/plugin-react` | ^5.2 | MIT | React JSX + fast-refresh | <https://github.com/vitejs/vite-plugin-react> |
 | `@types/react`, `@types/react-dom` | ^19 | MIT | types (DefinitelyTyped) | <https://github.com/DefinitelyTyped/DefinitelyTyped> |
 
@@ -134,7 +161,9 @@ All 9 transitive deps mathjs pulls in are MIT-licensed (verified 2026-06-05 via 
 | `tiny-emitter` | MIT | Scott Corgan |
 | `typed-function` | MIT | Jos de Jong |
 
-All transitive LICENSE files available at `node_modules/<pkg>/LICENSE` after `npm install`.
+The installed packages use several filenames for licenses. `seedrandom` and
+`javascript-natural-sort` include notices in source headers. The packaging script collects
+these notices with the license files in `BUNDLED-LICENSES.txt`.
 
 ---
 
@@ -252,7 +281,7 @@ Apache-2.0 §4(d) obligations on ChipBlocks attach only to deps that travel with
 - **Dev-time-only deps** (TypeScript compiler, Biome linter, Vitest runner, Ajv schema-validator-at-test-time, etc.) — used during development and CI. None of these ship inside the eventual Electron binary; only their *output* (compiled JS, lint-clean source, passing tests) does. Apache-2.0 §4(d) doesn't bind ChipBlocks to surface their NOTICE content in the shipped product.
 - **Runtime deps** (mathjs as of Sprint 12, plus any future deps required for the app's runtime behavior) — ship inside the binary. Their LICENSE + NOTICE content MUST travel with the distribution per §4(d).
 
-Today every dep is in `devDependencies` per the schema-validator-at-dev-time pattern. Once an Electron runtime appears, deps split into actual `dependencies` (runtime) vs `devDependencies` (dev-time), and this section becomes the source of truth for which NOTICE content the shipped binary must surface.
+Electron is installed as a development dependency and supplies the packaged desktop runtime. Check the full dependency tree and packaged contents alongside the production-only audit.
 
 ---
 
@@ -266,7 +295,11 @@ For each new dependency added to the project:
 4. **Record the license** in the commit message that adds the dependency (per CLAUDE.md "Every new dependency needs a license check").
 5. **Sample the transitive deps** (`npm ls --all` or the per-package `license` field) for non-permissive surprises.
 
-When the application ships as a binary (Electron, etc.), `LICENSE` + `NOTICE` + `THIRD-PARTY-LICENSES.md` MUST be bundled with the distribution and accessible to end users — typically via an in-app "About → Licenses" screen. The compliance scaffold here is ready for that ship.
+The packager copies `LICENSE`, `NOTICE`, `THIRD-PARTY-LICENSES.md`, `LICENSE.mathjs.txt` and
+`BUNDLED-LICENSES.txt` into the application's resources directory alongside `app.asar`.
+[The notice generator](scripts/bundled-licenses.mjs) reads the installed packages for the
+production dependency tree and for `mathjs` and `yaml`, which are bundled into the renderer.
+These files can be read directly with a text editor.
 
 ---
 
