@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { RotationState } from '../src/renderer/rotation-state.ts'
 import type { SaveDialogOutcome } from '../src/renderer/save-outcome.ts'
 import type { TrustSealView } from '../src/renderer/trust-seal-view.ts'
-import type { CircuitSaveRequest } from './circuit-tabs.ts'
+import type { CircuitReplacement, CircuitSaveRequest } from './circuit-tabs.ts'
 import { subscribeOnly } from './ipc-subscribe.ts'
 
 const subscribe = <T>(channel: string, callback: (value: T) => void): (() => void) =>
@@ -32,10 +32,18 @@ contextBridge.exposeInMainWorld('chipblocks', {
     subscribe('file:save-request', callback),
   saveCircuitData: (text: string, request: CircuitSaveRequest): Promise<SaveDialogOutcome> =>
     ipcRenderer.invoke('file:save-data', text, request),
-  onCircuitOpened: (callback: (text: string) => void) => subscribe('file:opened', callback),
-  // The opened file's design was still being drawn when the user pressed Stop, so the canvas went
-  // back to what it was. Tell the window to forget the file too — otherwise the next plain Save
-  // writes the old canvas over the newly opened file with no dialog.
+  onCircuitOpened: (
+    callback: (opened: { text: string; path: string; replacement: CircuitReplacement }) => void,
+  ) => subscribe('file:opened', callback),
+  // Only the final, in-memory ticket check is synchronous. Dialogs, decoding and file I/O
+  // have finished before the renderer asks to commit the replacement.
+  acceptCircuitReplacement: (replacement: CircuitReplacement): boolean =>
+    ipcRenderer.sendSync('circuit:accept-replacement', replacement),
+  finishCircuitOpen: (replacement: CircuitReplacement, stopped: boolean) =>
+    ipcRenderer.send('circuit:finish-open', replacement, stopped),
+  setCircuitDrawing: (tabId: string, drawing: boolean) =>
+    ipcRenderer.send('circuit:drawing', tabId, drawing),
+  // A refused or stopped load in a fresh launcher tab restores an empty canvas.
   forgetCircuitPath: (tabId: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('circuit:forget-path', tabId),
   // Open a .chipblocks project into a NEW TAB (tabbed shell): a request/response round-trip that
@@ -61,18 +69,26 @@ contextBridge.exposeInMainWorld('chipblocks', {
     ipcRenderer.invoke('circuit:scan'),
   // Import Netlist (rung 1b): the chosen files' raw text arrives; the renderer parses them. A Verilog design
   // may span several files, so this is always a list — SPICE and KiCad read the first one.
-  onNetlistOpened: (callback: (files: { name: string; text: string }[]) => void) =>
-    subscribe('file:netlist-opened', callback),
+  onNetlistOpened: (
+    callback: (opened: {
+      files: { name: string; text: string }[]
+      replacement: CircuitReplacement
+    }) => void,
+  ) => subscribe('file:netlist-opened', callback),
   // Read an FPGA Chip File: a programmed chip's BYTES arrive (binary — utf8 would corrupt it) and the
   // renderer decodes them back into a circuit. Decoding also needs the open-source description of the chip
   // itself, which is megabytes and is not shipped, so the renderer asks for it by chip; main remembers where
   // it is. `ask: false` answers only from what was remembered and never pops a dialog.
-  onBitstreamOpened: (callback: (file: { name: string; bytes: Uint8Array }) => void) =>
-    subscribe('file:bitstream-opened', callback),
+  onBitstreamOpened: (
+    callback: (file: { name: string; bytes: Uint8Array; replacement: CircuitReplacement }) => void,
+  ) => subscribe('file:bitstream-opened', callback),
   // Whether a project's circuit canvas is on screen at all. The three File items that REPLACE that canvas
   // (Open Circuit, Import Netlist, Read an FPGA Chip File) do nothing without one, so the menu greys them out
   // rather than reading a file and dropping it.
-  selectCircuitTab: (tabId: string | null) => ipcRenderer.send('window:select-circuit-tab', tabId),
+  selectCircuitTab: (tabId: string | null, edited: boolean) =>
+    ipcRenderer.send('window:select-circuit-tab', tabId, edited),
+  requestCircuitSave: (tabId: string, closeAfterSave: boolean) =>
+    ipcRenderer.send('file:request-save', tabId, closeAfterSave),
   closeCircuitTab: (tabId: string) => ipcRenderer.send('circuit:close-tab', tabId),
   requestChipDescription: (
     family: string,

@@ -20,10 +20,19 @@ import { DEFAULT_KEYBINDS, type Keybinds, mergeKeybinds } from '../src/renderer/
 import { isRotationState } from '../src/renderer/rotation-state.ts'
 import type { SaveDialogOutcome } from '../src/renderer/save-outcome.ts'
 import { writeFileAtomic } from './atomic-write.ts'
-import { type CanvasLoadingItemId, canvasLoadingItems } from './canvas-menu.ts'
+import {
+  CANVAS_LOADING_ITEMS,
+  type CanvasLoadingItemId,
+  canvasLoadingItems,
+} from './canvas-menu.ts'
 import { planChipDescriptionRequest } from './chip-description.ts'
 import { type CircuitOpenDecision, decideCircuitOpen } from './circuit-open.ts'
-import { type CircuitSaveRequest, CircuitTabs, circuitPathBusy } from './circuit-tabs.ts'
+import {
+  type CircuitReplacement,
+  type CircuitSaveRequest,
+  CircuitTabs,
+  circuitPathBusy,
+} from './circuit-tabs.ts'
 import { type ContentStore, createContentStore } from './content-store.ts'
 import { createChangeNotifier, watchContentHome } from './content-watch.ts'
 import { ContentLock } from './home-lock.ts'
@@ -103,6 +112,24 @@ const CHIP_DESCRIPTION_FILTERS = [
 ]
 
 let circuitTabs = new CircuitTabs()
+let activeEdited = false
+
+function allowReplacement(window: BrowserWindow): boolean {
+  if (!circuitTabs.canReplace) return false
+  if (!activeEdited) return true
+  return (
+    dialog.showMessageBoxSync(window, {
+      type: 'warning',
+      title: 'Unsaved changes',
+      message: 'Replace the project in this tab?',
+      detail:
+        'Replacing it will discard your unsaved changes. Choose Keep editing to save them first.',
+      buttons: ['Replace project', 'Keep editing'],
+      defaultId: 1,
+      cancelId: 1,
+    }) === 0
+  )
+}
 
 function updateCircuitTitle(window: BrowserWindow): void {
   if (window.isDestroyed()) return
@@ -123,44 +150,49 @@ function updateCircuitTitle(window: BrowserWindow): void {
 function updateCanvasMenu(): void {
   const file = Menu.getApplicationMenu()?.items.find((item) => item.label === 'File')
   for (const item of file?.submenu?.items ?? []) {
-    if (item.type !== 'separator' && item.role !== 'quit') item.enabled = !!circuitTabs.active
+    if (item.type === 'separator' || item.role === 'quit') continue
+    item.enabled = CANVAS_LOADING_ITEMS.some((load) => load.id === item.id)
+      ? circuitTabs.canReplace
+      : !!circuitTabs.active
   }
 }
 
 async function openCircuit(window: BrowserWindow): Promise<void> {
   const tab = circuitTabs.active
-  if (!tab) return
+  if (!tab || !circuitTabs.canReplace) return
   const picked = await dialog.showOpenDialog(window, {
     filters: CIRCUIT_FILTERS,
     properties: ['openFile'],
   })
   const path = picked.filePaths[0]
   if (picked.canceled || path === undefined) return
-  let text: string
+  let bytes: Buffer
   try {
-    text = await readFile(path, 'utf8')
+    bytes = await readFile(path)
   } catch (error) {
     dialog.showErrorBox('Could not open circuit', `Reading the file failed: ${String(error)}`)
     return
   }
   // Refuse invalid or oversized designs before changing the tab's save destination.
   if (tab !== circuitTabs.active) return
+  const text = bytes.toString('utf8')
   const decision = decideCircuitOpen(text)
   if (!decision.ok) {
     dialog.showErrorBox('Could not open circuit', decision.reason)
     return
   }
-  if (!circuitTabs.replace(tab.id, path)) {
+  if (!allowReplacement(window)) return
+  const replacement = circuitTabs.proposeReplacement({ path, bytes })
+  if (!replacement) {
     dialog.showErrorBox('Could not open circuit', circuitPathBusy)
     return
   }
-  window.webContents.send('file:opened', text)
-  updateCircuitTitle(window)
+  window.webContents.send('file:opened', { text, path, replacement })
 }
 
 async function importNetlist(window: BrowserWindow): Promise<void> {
   const tab = circuitTabs.active
-  if (!tab) return
+  if (!tab || !circuitTabs.canReplace) return
   // Several files at once, because a real Verilog design IS several files — a CPU core in one, the system
   // that instantiates it in another. Picking only the system file made the core look like a module nobody
   // defined, and the whole design was refused for a definition sitting in the folder beside it.
@@ -177,17 +209,15 @@ async function importNetlist(window: BrowserWindow): Promise<void> {
     )
     return
   }
-  // The renderer parses the netlist and shows the conversion report. An import is a NEW unsaved
-  // circuit (not the opened .chipblocks file), so clear the current path → Save asks for a location.
-  if (tab !== circuitTabs.active) return
-  window.webContents.send('file:netlist-opened', files)
-  circuitTabs.replace(tab.id, null)
-  updateCircuitTitle(window)
+  // The renderer may refuse a netlist after parsing it. Only an accepted import detaches the old file.
+  if (tab !== circuitTabs.active || !allowReplacement(window)) return
+  const replacement = circuitTabs.proposeReplacement(null)
+  if (replacement) window.webContents.send('file:netlist-opened', { files, replacement })
 }
 
 async function openBitstream(window: BrowserWindow): Promise<void> {
   const tab = circuitTabs.active
-  if (!tab) return
+  if (!tab || !circuitTabs.canReplace) return
   const picked = await dialog.showOpenDialog(window, {
     filters: BITSTREAM_FILTERS,
     properties: ['openFile'],
@@ -204,14 +234,14 @@ async function openBitstream(window: BrowserWindow): Promise<void> {
   // Bytes, not text: a bitstream is binary and utf8 decoding would corrupt it. The renderer decides what the
   // file IS — main deliberately does not validate here, because the renderer's refusal names the chip and says
   // which description file to go and find, which a native error box cannot.
-  if (tab !== circuitTabs.active) return
+  if (tab !== circuitTabs.active || !allowReplacement(window)) return
+  const replacement = circuitTabs.proposeReplacement(null)
+  if (!replacement) return
   window.webContents.send('file:bitstream-opened', {
     name: basename(path),
     bytes: new Uint8Array(bytes),
+    replacement,
   })
-  // A decoded chip file is a NEW unsaved circuit, not the currently-open .chipblocks file — same as an import.
-  circuitTabs.replace(tab.id, null)
-  updateCircuitTitle(window)
 }
 
 /** Which of the three canvas-loading File items runs what. Keyed by the id the menu carries, so an item and
@@ -314,19 +344,23 @@ function registerSaveHandler(window: BrowserWindow): void {
     'file:save-data',
     async (_event, text: string, request: CircuitSaveRequest): Promise<SaveDialogOutcome> => {
       try {
-        const result = await circuitTabs.save(request, text, async (defaultPath) => {
+        const saving = circuitTabs.save(request, text, async (defaultPath) => {
           const picked = await dialog.showSaveDialog(window, {
             filters: CIRCUIT_FILTERS,
             defaultPath,
           })
           return picked.canceled ? undefined : picked.filePath
         })
+        updateCanvasMenu()
+        const result = await saving
         if (result.ok) updateCircuitTitle(window)
         return result
       } catch (error) {
         const reason = `Writing the file failed: ${String(error)}`
         dialog.showErrorBox('Could not save circuit', reason)
         return { ok: false, reason }
+      } finally {
+        updateCanvasMenu()
       }
     },
   )
@@ -438,9 +472,9 @@ async function readCircuitAt(
   | { ok: true; path: string; text: string; tabId: string }
   | Extract<CircuitOpenDecision, { ok: false }>
 > {
-  let text: string
+  let bytes: Buffer
   try {
-    text = await readFile(path, 'utf8')
+    bytes = await readFile(path)
   } catch (error) {
     return {
       ok: false,
@@ -449,9 +483,9 @@ async function readCircuitAt(
       reason: `Reading the file failed: ${String(error)}`,
     }
   }
-  const read = decideCircuitOpen(text)
+  const read = decideCircuitOpen(bytes.toString('utf8'))
   if (!read.ok) return read
-  const tabId = circuitTabs.open(path)
+  const tabId = circuitTabs.open({ path, bytes })
   if (!tabId) return { ok: false, kind: 'unreadable', reason: circuitPathBusy }
   return { ok: true, path, text: read.text, tabId }
 }
@@ -536,7 +570,7 @@ function registerCircuitOpenHandlers(window: BrowserWindow): void {
     }
     return read
   })
-  // A stopped draw has restored the old design. Its tab must not overwrite the abandoned file.
+  // A new tab opened by the launcher has no previous design to restore.
   ipcMain.removeHandler('circuit:forget-path')
   ipcMain.handle('circuit:forget-path', (_event, tabId: string) => {
     circuitTabs.replace(tabId, null)
@@ -941,9 +975,9 @@ let menuThemeActive = 'midnight'
 let hoverHelpMode: 'full' | 'brief' | 'off' = 'full'
 
 function installMenu(window: BrowserWindow): void {
-  const requestSave = (saveAs: boolean) => {
+  const requestSave = (saveAs: boolean, closeAfterSave = false) => {
     const request = circuitTabs.requestSave(saveAs)
-    if (request) window.webContents.send('file:save-request', request)
+    if (request) window.webContents.send('file:save-request', { ...request, closeAfterSave })
   }
   const sendGrid = (color: string) => window.webContents.send('settings:grid-color', color)
   const chooseHoverHelp = (mode: 'full' | 'brief' | 'off') => {
@@ -958,7 +992,7 @@ function installMenu(window: BrowserWindow): void {
     {
       label: 'File',
       submenu: [
-        ...canvasLoadingItems(!!circuitTabs.active).map((item) => ({
+        ...canvasLoadingItems(circuitTabs.canReplace).map((item) => ({
           ...item,
           ...(item.id === 'open-circuit' ? { accelerator: keybinds.openCircuit } : {}),
           click: () => void openCanvasLoad[item.id](window),
@@ -1194,9 +1228,40 @@ function installMenu(window: BrowserWindow): void {
       apply(menuThemes, menuThemeActive)
     }
   })
+  ipcMain.removeAllListeners('file:request-save')
+  ipcMain.on('file:request-save', (event, tabId: string, closeAfterSave: boolean) => {
+    if (event.sender === window.webContents && circuitTabs.active?.id === tabId)
+      requestSave(false, closeAfterSave === true)
+  })
   ipcMain.removeAllListeners('window:select-circuit-tab')
-  ipcMain.on('window:select-circuit-tab', (_event, tabId: unknown) => {
+  ipcMain.on('window:select-circuit-tab', (_event, tabId: unknown, edited: boolean) => {
+    activeEdited = edited === true
     circuitTabs.select(typeof tabId === 'string' && tabId ? tabId : null)
+    updateCircuitTitle(window)
+    updateCanvasMenu()
+  })
+  ipcMain.removeAllListeners('circuit:drawing')
+  ipcMain.on('circuit:drawing', (event, tabId: string, drawing: boolean) => {
+    if (event.sender !== window.webContents || typeof tabId !== 'string') return
+    circuitTabs.setDrawing(tabId, drawing === true)
+    updateCanvasMenu()
+  })
+  // A synchronous, in-memory handoff leaves no gap for an edit, tab switch or Save
+  // between accepting the destination in main and installing the design in the renderer.
+  ipcMain.removeAllListeners('circuit:accept-replacement')
+  ipcMain.on('circuit:accept-replacement', (event, request: CircuitReplacement) => {
+    const accepted =
+      event.sender === window.webContents && !!request && circuitTabs.acceptReplacement(request)
+    event.returnValue = accepted
+    if (accepted) {
+      updateCircuitTitle(window)
+      updateCanvasMenu()
+    }
+  })
+  ipcMain.removeAllListeners('circuit:finish-open')
+  ipcMain.on('circuit:finish-open', (event, request: CircuitReplacement, stopped: boolean) => {
+    if (event.sender !== window.webContents || !request || typeof stopped !== 'boolean') return
+    circuitTabs.finishOpen(request, stopped)
     updateCircuitTitle(window)
     updateCanvasMenu()
   })
@@ -1259,6 +1324,7 @@ function hardenNavigation(window: BrowserWindow, devUrl: string | undefined): vo
 
 function createWindow(): void {
   circuitTabs = new CircuitTabs()
+  activeEdited = false
   const window = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -1297,6 +1363,28 @@ function createWindow(): void {
     window.loadFile(join(moduleDir, '../renderer/index.html'))
   }
 
+  window.webContents.on('will-prevent-unload', (event) => {
+    if (circuitTabs.saving) {
+      dialog.showMessageBoxSync(window, {
+        type: 'info',
+        title: 'Saving project',
+        message: 'Wait for the project to finish saving before closing this window.',
+        buttons: ['Keep editing'],
+      })
+      return
+    }
+    const choice = dialog.showMessageBoxSync(window, {
+      type: 'warning',
+      title: 'Unsaved changes',
+      message: 'Discard unsaved changes in all open projects?',
+      detail: 'Choose Keep editing to return and save your work.',
+      buttons: ['Discard changes', 'Keep editing'],
+      defaultId: 1,
+      cancelId: 1,
+    })
+    // For will-prevent-unload, preventing the event permits the window to close.
+    if (choice === 0) event.preventDefault()
+  })
   hardenNavigation(window, devUrl)
   installMenu(window)
   registerSaveHandler(window)

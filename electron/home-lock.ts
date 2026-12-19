@@ -32,6 +32,8 @@ export type LockFs = {
 }
 
 export type LockOptions = {
+  /** Project writers are independent, including those in the same process. */
+  purpose?: 'content' | 'project'
   /** How long to wait for another holder before giving up. */
   timeoutMs?: number
   /** A lock not refreshed for this long is stale. */
@@ -64,7 +66,6 @@ const TRANSIENT = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
 const realLockFs: LockFs = {
   create: async (path, text) => {
-    await mkdir(dirname(path), { recursive: true })
     const handle = await open(path, 'wx')
     try {
       await handle.writeFile(text, 'utf8')
@@ -109,6 +110,7 @@ function parseOwner(text: string): LockOwner | null {
 
 export async function acquireFileLock(path: string, opts: LockOptions = {}): Promise<LockResult> {
   const io: LockFs = { ...realLockFs, ...opts.fs }
+  const project = opts.purpose === 'project'
   const timeoutMs = opts.timeoutMs ?? 5000
   const staleMs = opts.staleMs ?? 30_000
   const retryMs = opts.retryMs ?? 50
@@ -128,6 +130,8 @@ export async function acquireFileLock(path: string, opts: LockOptions = {}): Pro
     }
     const text = JSON.stringify(owner)
     try {
+      // A project folder may have been moved since Open. Never recreate it on Save.
+      if (!project && !opts.fs?.create) await mkdir(dirname(path), { recursive: true })
       await io.create(path, text)
       return { ok: true, lock: heldLock(path, owner, io, now) }
     } catch (error) {
@@ -159,10 +163,14 @@ export async function acquireFileLock(path: string, opts: LockOptions = {}): Pro
     const holder = parseOwner(seen)
     if (holder !== null) lastOwner = holder
     const age = now() - mtime
-    // Our own pid can only be a leftover: inside this process the queue never asks while holding.
+    // Only the content queue guarantees that our own pid can only be a leftover.
     const ownerGone =
-      holder !== null && holder.host === host && (holder.pid === pid || !isAlive(holder.pid))
-    if (ownerGone || age > staleMs) {
+      holder !== null &&
+      holder.host === host &&
+      ((!project && holder.pid === pid) || !isAlive(holder.pid))
+    // Do not remove an unrelated file in a user's project directory, or steal a live local writer's lock.
+    const expired = age > staleMs && (!project || (holder !== null && holder.host !== host))
+    if (ownerGone || expired) {
       // Take it over only if it is still the same stale lock (not one a third process just made).
       try {
         if ((await io.read(path)) === seen) await io.remove(path)

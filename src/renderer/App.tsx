@@ -41,12 +41,13 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from 'react'
-import type { CircuitSaveRequest } from '../../electron/circuit-tabs.ts'
+import type { CircuitReplacement, CircuitSaveRequest } from '../../electron/circuit-tabs.ts'
 import type { Instance } from '../cross-fk-validator.ts'
 import { solveTransientThermal } from '../electro-thermal.ts'
 import { overcurrentFuseIds } from '../failure-detector.ts'
@@ -280,6 +281,9 @@ import {
 } from './placement-pad-edit.ts'
 import { PlanPanel } from './plan-panel.tsx'
 import { ProjectBrowser, type ProjectChoice } from './project-browser.tsx'
+import { hasProjectEdits, type ProjectDraft } from './project-edits.ts'
+import { bindProjectLibrary, type LibraryIds, restoreProjectIds } from './project-library.ts'
+import { type ProjectTab, ProjectTabBar } from './project-tabs.tsx'
 import { projectNameFromPath, recordRecentProject } from './recent-projects.ts'
 import { ReflectionPanel } from './reflection-panel.tsx'
 import { deriveResistorOhms, resistivityOhmM } from './resistor-derive.ts'
@@ -395,12 +399,19 @@ declare global {
       registerThemes?: (themes: { id: string; label: string }[], active: string) => void
       onHoverHelp?: (callback: (mode: string) => void) => void
       registerHoverHelp?: (mode: string) => void
-      onSaveRequest: (callback: (request: CircuitSaveRequest) => void) => () => void
+      onSaveRequest: (
+        callback: (request: CircuitSaveRequest & { closeAfterSave?: boolean }) => void,
+      ) => () => void
       saveCircuitData: (text: string, request: CircuitSaveRequest) => Promise<SaveDialogOutcome>
       // The three that hand a file to THIS canvas return an unsubscribe, because only the tab on screen may
       // be listening — see `selectCircuitTab`.
-      onCircuitOpened: (callback: (text: string) => void) => () => void
-      /** Undoes the path `file:opened` set, for a staged open the user stopped. */
+      onCircuitOpened: (
+        callback: (opened: { text: string; path: string; replacement: CircuitReplacement }) => void,
+      ) => () => void
+      acceptCircuitReplacement: (replacement: CircuitReplacement) => boolean
+      finishCircuitOpen?: (replacement: CircuitReplacement, stopped: boolean) => void
+      setCircuitDrawing?: (tabId: string, drawing: boolean) => void
+      /** Release a new launcher's save path if its initial draw failed or was stopped. */
       forgetCircuitPath?: (tabId: string) => Promise<{ ok: boolean }>
       openCircuitDialog?: () => Promise<{
         ok: boolean
@@ -418,11 +429,21 @@ declare global {
         reason?: string
       }>
       scanProjects?: () => Promise<{ path: string; name: string; savedAt: number }[]>
-      onNetlistOpened?: (callback: (files: { name: string; text: string }[]) => void) => () => void
-      onBitstreamOpened?: (
-        callback: (file: { name: string; bytes: Uint8Array }) => void,
+      onNetlistOpened?: (
+        callback: (opened: {
+          files: { name: string; text: string }[]
+          replacement: CircuitReplacement
+        }) => void,
       ) => () => void
-      selectCircuitTab?: (tabId: string | null) => void
+      onBitstreamOpened?: (
+        callback: (file: {
+          name: string
+          bytes: Uint8Array
+          replacement: CircuitReplacement
+        }) => void,
+      ) => () => void
+      selectCircuitTab?: (tabId: string | null, edited: boolean) => void
+      requestCircuitSave?: (tabId: string, closeAfterSave: boolean) => void
       closeCircuitTab?: (tabId: string) => void
       requestChipDescription?: (
         family: string,
@@ -685,6 +706,26 @@ function placementsToSaved(placements: ReadonlyMap<string, PlacementOverride>): 
     .map(([id, { x, y, rotation }]) => ({ id, x, y, rotation }))
 }
 
+function projectFile(draft: ProjectDraft, libraryIds: LibraryIds | undefined) {
+  const file = serializeCircuit(
+    draft.nodes.map((n) => ({ id: n.id, position: n.position, data: n.data as DeviceNodeData })),
+    draft.edges,
+    draft.ambient,
+    draft.sheet,
+    placementsToSaved(draft.placements),
+    draft.userParts,
+    draft.chipLayout,
+    draft.traces,
+    draft.vias,
+    draft.stackup,
+    draft.vScoredSides,
+    draft.boardProfile ?? undefined,
+    draft.userFootprints,
+    draft.simulationTests,
+  )
+  return restoreProjectIds(file, libraryIds)
+}
+
 /**
  * Map a loaded / imported CircuitFile to the canvas's React Flow nodes + edges. Shared by Open (a
  * .chipblocks file), Import (a parsed netlist), Read-a-chip-file, and a tab opening on a saved project,
@@ -789,101 +830,6 @@ function meterDialStyle(active: boolean, light: boolean): React.CSSProperties {
 }
 
 /**
- * The canvas page. Sprint 18 rendered the loaded circuit; Sprint 19 makes it
- * interactive — drag a part from the palette to place it (S19-v3-6), drag to
- * rearrange (S19-v3-3), draw wires between handles, with physics-driven current
- * arrows on the solved circuit (S19-v3-5). useReactFlow needs a provider, so the
- * page splits into App (provider) + Canvas (content).
- */
-type ProjectTab = { id: string; project: ProjectChoice }
-
-/** The window's tab strip: a permanent "My Projects" home tab (the launcher) + one tab per open
- *  project. Clicking a tab makes it the active (live) one; × closes a project tab. */
-function ProjectTabBar({
-  tabs,
-  activeId,
-  onSelect,
-  onClose,
-}: {
-  tabs: ProjectTab[]
-  activeId: string
-  onSelect: (id: string) => void
-  onClose: (id: string) => void
-}) {
-  const renderTab = (id: string, label: string, closable: boolean) => {
-    const on = activeId === id
-    return (
-      <div
-        key={id}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 4,
-          padding: '0 10px',
-          fontSize: 12,
-          color: on ? '#e8eef6' : '#8fa0b4',
-          background: on ? '#141f33' : 'transparent',
-          borderRight: '1px solid #1c2740',
-          borderTop: `2px solid ${on ? '#4f9dff' : 'transparent'}`,
-          whiteSpace: 'nowrap',
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => onSelect(id)}
-          style={{
-            all: 'unset',
-            cursor: 'pointer',
-            color: 'inherit',
-            padding: '5px 2px',
-            fontWeight: on ? 600 : 400,
-          }}
-        >
-          {label}
-        </button>
-        {closable && (
-          <HelpTip helpId="project.close">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                onClose(id)
-              }}
-              style={{
-                all: 'unset',
-                cursor: 'pointer',
-                color: '#6b7c93',
-                fontSize: 14,
-                lineHeight: 1,
-                padding: '0 2px',
-              }}
-            >
-              ×
-            </button>
-          </HelpTip>
-        )}
-      </div>
-    )
-  }
-  return (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'stretch',
-        height: 30,
-        flexShrink: 0,
-        background: '#0a0f18',
-        borderBottom: '1px solid #1c2740',
-        overflowX: 'auto',
-      }}
-    >
-      {renderTab('home', '⌂ My Projects', false)}
-      {tabs.map((t) => renderTab(t.id, t.project.name || t.project.templateName, true))}
-    </div>
-  )
-}
-
-/**
  * The level breadcrumb across the top of a project — Circuit ▸ Board ▸ Chip ▸ System. Circuit and
  * Board are the real levels (the schematic and the physical board workspace); Chip + System are
  * "coming soon" stops. This replaces the old schematic↔board toggle: click a level to travel to it.
@@ -979,25 +925,48 @@ export function App() {
     setTabs((ts) => (ts.some((tab) => tab.id === id) ? ts : [...ts, { id, project: choice }]))
     setActiveId(id)
   }, [])
-  const closeTab = useCallback(
-    (id: string) => {
-      window.chipblocks?.closeCircuitTab?.(id)
-      const idx = tabs.findIndex((t) => t.id === id)
-      const rest = tabs.filter((t) => t.id !== id)
-      setTabs(rest)
-      setActiveId((cur) =>
-        cur === id ? (rest[Math.min(idx, rest.length - 1)]?.id ?? 'home') : cur,
-      )
-    },
-    [tabs],
-  )
-
-  // Tell the native menu whether a project's canvas is on screen. Open Circuit, Import Netlist and Read an
-  // FPGA Chip File all hand a file TO that canvas, so from the launcher they have nowhere to put it — and a
-  // menu item that reads a file and then does nothing is worse than one that is plainly unavailable.
+  const tabsRef = useRef(tabs)
+  tabsRef.current = tabs
+  const closeTab = useCallback((id: string) => {
+    const current = tabsRef.current
+    const idx = current.findIndex((t) => t.id === id)
+    if (idx < 0) return
+    window.chipblocks?.closeCircuitTab?.(id)
+    setTabs((items) => items.filter((t) => t.id !== id))
+    setActiveId((cur) =>
+      cur === id ? (current[idx + 1]?.id ?? current[idx - 1]?.id ?? 'home') : cur,
+    )
+  }, [])
+  const renameTab = useCallback((id: string, name: string) => {
+    setTabs((items) =>
+      items.map((tab) =>
+        tab.id === id && tab.project.name !== name
+          ? { ...tab, project: { ...tab.project, name } }
+          : tab,
+      ),
+    )
+  }, [])
+  const markEdited = useCallback((id: string, edited: boolean, saving: boolean) => {
+    setTabs((items) => {
+      const tab = items.find((item) => item.id === id)
+      if (!tab || (!!tab.edited === edited && !!tab.saving === saving)) return items
+      return items.map((item) => (item === tab ? { ...item, edited, saving } : item))
+    })
+  }, [])
+  const activeEdited = tabs.some((tab) => tab.id === activeId && tab.edited)
+  const hasEdits = tabs.some((tab) => tab.edited || tab.saving)
   useEffect(() => {
-    window.chipblocks?.selectCircuitTab?.(activeId === 'home' ? null : activeId)
-  }, [activeId])
+    window.chipblocks?.selectCircuitTab?.(activeId === 'home' ? null : activeId, activeEdited)
+  }, [activeId, activeEdited])
+  useEffect(() => {
+    if (!hasEdits) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [hasEdits])
 
   // Load the personal parts library (~/.chipblocks/user-parts.json) ONCE at app start, before any
   // project opens, so your authored parts are in every tab's palette + draw on any project that uses
@@ -1045,7 +1014,14 @@ export function App() {
             }}
           >
             <ReactFlowProvider>
-              <Canvas tabId={t.id} project={t.project} active={activeId === t.id} />
+              <Canvas
+                onEdited={markEdited}
+                onRenameTab={renameTab}
+                onCloseTab={closeTab}
+                tabId={t.id}
+                project={t.project}
+                active={activeId === t.id}
+              />
             </ReactFlowProvider>
           </div>
         ))}
@@ -2683,10 +2659,16 @@ function solveAfterTheBurst(solve: () => void): () => void {
 }
 
 function Canvas({
+  onEdited,
+  onRenameTab,
+  onCloseTab,
   tabId,
   project,
   active,
 }: {
+  onEdited: (id: string, edited: boolean, saving: boolean) => void
+  onRenameTab: (id: string, name: string) => void
+  onCloseTab: (id: string) => void
   tabId: string
   project: ProjectChoice
   active: boolean
@@ -2712,9 +2694,10 @@ function Canvas({
     // open a .chipblocks from the file dialog) all land, and it had no check at all. Those doors refuse
     // in the launcher now, so a refusal reaching here means one got past them — the tab opens empty with
     // the reason on it rather than mounting a canvas nobody can wait for.
-    const loadedFlow = project.loaded ? circuitFileToFlow(project.loaded) : undefined
+    const loaded = project.loaded ? bindProjectLibrary(project.loaded) : undefined
+    const loadedFlow = loaded ? circuitFileToFlow(loaded.file) : undefined
     const refusedReason = loadedFlow !== undefined && !loadedFlow.ok ? loadedFlow.reason : undefined
-    const openable = refusedReason === undefined ? project.loaded : undefined
+    const openable = refusedReason === undefined ? loaded?.file : undefined
     if (openable?.userParts && openable.userParts.length > 0) {
       mergeUserParts(openable.userParts)
     }
@@ -2787,11 +2770,13 @@ function Canvas({
       // browser-opened project restores all of it instead of dropping to defaults. A refused project
       // seeds nothing: a board laid out for a circuit that is not here would be a board of ghosts.
       boardFab,
+      libraryIds: loaded?.ids,
       simulationTests: structuredClone(openable?.simulationTests ?? []),
       refusedReason,
       stagedFlow: stageOnMount ? wholeFlow : undefined,
     }
   }, [project.template, project.loaded])
+  const libraryIds = useRef(initial.libraryIds)
 
   // Live React Flow state — nodes are draggable (S19-v3-3); setNodes/setEdges
   // also let the palette drop new parts and the user draw new wires.
@@ -3184,164 +3169,39 @@ function Canvas({
   // is a report the user loses the moment they click the ×, and the parts it is about stay on the canvas.
   const [fpgaPanelDismissed, setFpgaPanelDismissed] = useState<FpgaPanel | null>(null)
   const [ice40Compile, setIce40Compile] = useState<Ice40CompileReport | null>(null)
-  const pendingBitstream = useRef<{ name: string; bytes: Uint8Array } | null>(null)
+  const pendingBitstream = useRef<{
+    name: string
+    bytes: Uint8Array
+    original: ProjectDraft
+    replacement: CircuitReplacement
+  } | null>(null)
+  const cancelChipRead = useCallback(() => {
+    pendingBitstream.current = null
+    setFpgaPanel(null)
+    setFpgaPanelDismissed(null)
+  }, [])
+  const designVersion = useRef(0)
+  // The native menu can be a frame behind the drawing state. Check again before
+  // replacing the canvas, after decoding (which may have needed a chip description).
+  const acceptReplacement = useCallback(
+    (request?: CircuitReplacement) => {
+      if (
+        !drawSessionRef.current.isDrawing &&
+        (!request ||
+          (request.tabId === tabId && window.chipblocks?.acceptCircuitReplacement(request)))
+      )
+        return true
+      setNetlistReport({
+        kind: 'refused',
+        title: 'Project unchanged',
+        reason: 'Wait for drawing or saving to finish, then reopen the file in the intended tab.',
+      })
+      return false
+    },
+    [tabId],
+  )
   // A brief confirmation after "Save as Template" lands the current canvas in My Templates.
   const [templateSaved, setTemplateSaved] = useState<string | null>(null)
-
-  // Save / Load (S19-v3-52). Save: the File menu asks, we answer with the
-  // serialized circuit (parts + values + wires — never solved data). Re-registers
-  // on every change so the answer always reflects the current canvas.
-  useEffect(() => {
-    if (!active) return
-    const bridge = window.chipblocks
-    if (bridge?.onSaveRequest === undefined) return
-    return bridge.onSaveRequest((request) => {
-      if (request.tabId !== tabId) return
-      // MEASURED, and the worst thing this canvas could do: a save fired while a design was still
-      // arriving serialized the half-drawn canvas and main wrote it straight over the remembered path
-      // with no dialog. A file holding 119 parts and 241 wires came back holding 10 parts and the old
-      // file's 241 wires (…/repair/before-save-mid-draw.json) — a circuit that never existed, in place
-      // of the user's. Nothing is written at all until the design on screen is the whole design.
-      if (drawSessionRef.current.isDrawing) {
-        setNetlistReport({
-          kind: 'refused',
-          title: 'Not saved',
-          reason:
-            'The design is still being drawn, so saving now would write half of it over your file. ' +
-            'Nothing was written. Wait for the drawing to finish, or press Stop, and save again.',
-        })
-        return
-      }
-      const file = serializeCircuit(
-        nodes.map((n) => ({ id: n.id, position: n.position, data: n.data as DeviceNodeData })),
-        edges,
-        projectAmbientRef.current,
-        sheetSettingsRef.current,
-        placementsToSaved(pcbPlacementsRef.current),
-        allUserParts(),
-        chipLayoutRef.current,
-        userTracesRef.current,
-        userViasRef.current,
-        pcbStackupOptionsRef.current,
-        pcbVScoredSidesRef.current,
-        pcbProfileRef.current ?? undefined,
-        allUserFootprints(),
-        simulationTestsRef.current,
-      )
-      void bridge.saveCircuitData(JSON.stringify(file, null, 2), request).then(
-        (r) => {
-          const effect = circuitSaveEffect(r)
-          if (effect.kind === 'remember') {
-            recordRecentProject({
-              name: project.name || projectNameFromPath(effect.path),
-              path: effect.path,
-              savedAt: Date.now(),
-            })
-            setNetlistReport((current) =>
-              current?.kind === 'refused' && current.title === 'Not saved' ? null : current,
-            )
-            return
-          }
-          if (effect.kind === 'failed') setNetlistReport(effect.report)
-        },
-        (error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error)
-          setNetlistReport(refusedSaveReport('Not saved', message))
-        },
-      )
-    })
-  }, [active, tabId, nodes, edges, project.name])
-
-  // "Save as Template" (File menu): stash the CURRENT canvas as a reusable starter in the personal
-  // templates library (~/.chipblocks/user-templates.json), so it shows up in the browser's "My templates"
-  // to spin fresh projects from — user-made blocks and all (serializeCircuit embeds the parts it uses).
-  // Read-modify-write, deduped by id; a brief toast confirms it landed.
-  useEffect(() => {
-    if (!active) return
-    const bridge = window.chipblocks
-    if (
-      bridge?.onSaveTemplateRequest === undefined ||
-      bridge.readUserTemplates === undefined ||
-      bridge.writeUserTemplates === undefined
-    ) {
-      return
-    }
-    const read = bridge.readUserTemplates
-    const write = bridge.writeUserTemplates
-    return bridge.onSaveTemplateRequest(() => {
-      // Same rule as Save: a design still arriving is not a design worth keeping a copy of.
-      if (drawSessionRef.current.isDrawing) {
-        setNetlistReport({
-          kind: 'refused',
-          title: 'Not saved as a template',
-          reason:
-            'The design is still being drawn, so only part of it exists to copy. Nothing was saved. ' +
-            'Wait for the drawing to finish and try again.',
-        })
-        return
-      }
-      const circuit = serializeCircuit(
-        nodes.map((n) => ({ id: n.id, position: n.position, data: n.data as DeviceNodeData })),
-        edges,
-        projectAmbientRef.current,
-        sheetSettingsRef.current,
-        placementsToSaved(pcbPlacementsRef.current),
-        allUserParts(),
-        chipLayoutRef.current,
-        userTracesRef.current,
-        userViasRef.current,
-        pcbStackupOptionsRef.current,
-        pcbVScoredSidesRef.current,
-        pcbProfileRef.current ?? undefined,
-        allUserFootprints(),
-        simulationTestsRef.current,
-      )
-      const name = project.name || 'My Template'
-      const template: UserTemplate = {
-        id: `tpl_${Date.now().toString(36)}`,
-        name,
-        workspace: workspaceModeRef.current,
-        circuit,
-        createdAt: Date.now(),
-      }
-      enqueueTemplateWrite(async () => {
-        let text: string | null
-        try {
-          text = await read()
-        } catch (error) {
-          setNetlistReport({
-            kind: 'refused',
-            title: 'Not saved as a template',
-            reason: `Your templates file could not be read (${String(error)}). Nothing was written.`,
-          })
-          return
-        }
-        const folded = templatesAfterSave(text, template)
-        if (!folded.ok) {
-          setNetlistReport({
-            kind: 'refused',
-            title: 'Not saved as a template',
-            reason: folded.reason,
-          })
-          return
-        }
-        const written = await write(folded.text)
-        const effect = templateSaveEffect(written)
-        if (effect.kind === 'failed') {
-          setNetlistReport(effect.report)
-          return
-        }
-        setNetlistReport((current) =>
-          current?.kind === 'refused' && current.title === 'Not saved as a template'
-            ? null
-            : current,
-        )
-        setTemplateSaved(name)
-        window.setTimeout(() => setTemplateSaved(null), 3200)
-        window.dispatchEvent(new CustomEvent('chipblocks:user-templates'))
-      })
-    })
-  }, [active, nodes, edges, project.name])
 
   // Export (rung 2): serialize the canvas to a CircuitFile, then to a SPICE netlist; hand the text to
   // the main process to write, and show the report — what exported, what has no SPICE equivalent.
@@ -3417,15 +3277,44 @@ function Canvas({
   const chipLayoutRef = useRef(chipLayout)
   chipLayoutRef.current = chipLayout
 
+  // Both import paths create an unsaved project. No sheet, board or undo history
+  // from the previous file belongs to the incoming design.
+  const installImport = useCallback(
+    (name: string, circuit: CircuitFile, flow: Extract<CanvasFromFile, { ok: true }>) => {
+      setSavedDraft(null)
+      setSheetSettings(DEFAULT_SHEET)
+      onRenameTab(tabId, projectNameFromPath(name))
+      libraryIds.current = undefined
+      undoHistory.current = emptyHistory()
+      designVersion.current++
+      projectAmbientRef.current = STANDARD_AMBIENT_C
+      setProjectAmbientC(STANDARD_AMBIENT_C)
+      setNodes(flow.nodes)
+      setEdges(flow.edges)
+      setPcbPlacements(new Map())
+      setChipLayout(EMPTY_CHIP_LAYOUT)
+      setSimulationTests([])
+      setUserTraces([])
+      setUserVias([])
+      setPcbStackupOptions(DEFAULT_STACKUP_OPTIONS)
+      setPcbVScoredSides([])
+      setPcbProfile(null)
+      setChipFloorplan(null)
+      dropCount.current = maxIdSuffix(circuit.nodes)
+    },
+    [tabId, onRenameTab, setNodes, setEdges],
+  )
+
   // Import (rung 1b): a SPICE netlist arrives as raw text; parse it to a CircuitFile, drop it on the
   // canvas exactly the way Open does, and surface the report — what converted, what didn't, what we
   // assumed. A netlist carries no board ambient, so it loads at the standard 25 °C.
   const openNetlistFiles = useCallback(
-    (files: { name: string; text: string }[]) => {
-      if (files.length === 0) return
+    (files: { name: string; text: string }[], replacement?: CircuitReplacement) => {
+      const first = files[0]
+      if (!first) return
       // SPICE, KiCad, and Verilog all arrive on this channel; tell them apart by the file's own shape.
       // Only Verilog is a multi-file language here, so the other two read the first file chosen.
-      const text = (files[0] as { name: string; text: string }).text
+      const text = first.text
       const isKicad = text.trimStart().startsWith('(kicad_sch')
       const isVerilog = !isKicad && isVerilogText(text)
       const { circuit, unsupported, warnings } = isVerilog
@@ -3440,29 +3329,17 @@ function Canvas({
       // parts from the netlist" over a note reading "Nothing was opened": a card whose first line says
       // the import happened.
       const flow = circuitFileToFlow(circuit)
-      if (!flow.ok) {
+      if (!flow.ok || flow.nodes.length === 0) {
         setNetlistReport({
           kind: 'refused',
           title: 'Could not import that netlist',
-          reason: flow.reason,
+          reason: !flow.ok ? flow.reason : (warnings[0] ?? 'No components could be imported.'),
         })
         return
       }
-      checkpointAction('import netlist')
-      projectAmbientRef.current = STANDARD_AMBIENT_C
-      setProjectAmbientC(STANDARD_AMBIENT_C)
-      setNodes(flow.nodes)
-      setEdges(flow.edges)
-      setPcbPlacements(new Map()) // imported netlists start from their own auto board
-      setChipLayout(EMPTY_CHIP_LAYOUT) // …and a fresh chip floorplan
-      setSimulationTests([])
-      setUserTraces([]) // …and no hand-laid copper (only what the auto-router lays)
-      setUserVias([])
-      setPcbStackupOptions(DEFAULT_STACKUP_OPTIONS) // …on the default 2-layer stack-up
-      setPcbVScoredSides([]) // …and every edge routed (no V-scoring)
-      setPcbProfile(null) // …and the auto-fit rectangular outline
-      setChipFloorplan(null)
-      dropCount.current = maxIdSuffix(circuit.nodes)
+      if (!acceptReplacement(replacement)) return
+      cancelChipRead()
+      installImport(first.name, circuit, flow)
       window.setTimeout(() => fitView({ padding: 0.15 }), 80)
       // A Verilog import arrives as one circuit block; report its gate count, not the node count (1).
       const count = isVerilog ? (circuit.nodes[0]?.block?.nodes.length ?? 0) : circuit.nodes.length
@@ -3474,14 +3351,14 @@ function Canvas({
         ...(isVerilog ? { format: 'verilog' as const } : {}),
       })
     },
-    [setNodes, setEdges, fitView, checkpointAction],
+    [fitView, acceptReplacement, cancelChipRead, installImport],
   )
 
   useEffect(() => {
     if (!active) return
     const bridge = window.chipblocks
     if (bridge?.onNetlistOpened === undefined) return
-    return bridge.onNetlistOpened(openNetlistFiles)
+    return bridge.onNetlistOpened(({ files, replacement }) => openNetlistFiles(files, replacement))
   }, [active, openNetlistFiles])
 
   // Read an FPGA Chip File. A programmed chip's bytes are decoded back into the logic that was put into it and
@@ -3526,7 +3403,10 @@ function Canvas({
   }, [nodesInitialized, nodes.length, getNodes, fitDesign])
 
   const readBitstream = useCallback(
-    (file: { name: string; bytes: Uint8Array }, descriptions: ChipDescriptionFile[]) => {
+    (
+      file: { name: string; bytes: Uint8Array; replacement?: CircuitReplacement },
+      descriptions: ChipDescriptionFile[],
+    ) => {
       const result = openFpgaDesign(file.bytes, descriptions)
       if (!result.ok) {
         // The chip can only be asked about when the file said which chip it is for; a file we could not even
@@ -3557,26 +3437,15 @@ function Canvas({
         setFpgaPanelDismissed(null)
         return
       }
-      checkpointAction('read FPGA chip file')
-      projectAmbientRef.current = STANDARD_AMBIENT_C
-      setProjectAmbientC(STANDARD_AMBIENT_C)
-      setNodes(flow.nodes)
-      setEdges(flow.edges)
-      setPcbPlacements(new Map())
-      setChipLayout(EMPTY_CHIP_LAYOUT)
-      setSimulationTests([])
-      setUserTraces([])
-      setUserVias([])
-      setPcbStackupOptions(DEFAULT_STACKUP_OPTIONS)
-      setPcbVScoredSides([])
-      setPcbProfile(null)
-      setChipFloorplan(null)
-      dropCount.current = maxIdSuffix(result.circuit.nodes)
+      if (!acceptReplacement(file.replacement)) return
+      pendingBitstream.current = null
+      setNetlistReport(null)
+      installImport(file.name, result.circuit, flow)
       fitWhenDrawn.current = true
       setFpgaPanel({ kind: 'read', fileName: file.name, report: result.report })
       setFpgaPanelDismissed(null)
     },
-    [setNodes, setEdges, checkpointAction],
+    [acceptReplacement, installImport],
   )
 
   useEffect(() => {
@@ -3584,7 +3453,14 @@ function Canvas({
     const bridge = window.chipblocks
     if (bridge?.onBitstreamOpened === undefined) return
     return bridge.onBitstreamOpened((opened) => {
-      const file = { name: opened.name, bytes: new Uint8Array(opened.bytes) }
+      if (opened.replacement.tabId !== tabId) return
+      cancelChipRead()
+      const file = {
+        name: opened.name,
+        bytes: new Uint8Array(opened.bytes),
+        original: latestDraft.current,
+        replacement: opened.replacement,
+      }
       pendingBitstream.current = file
       const identity = identifyBitstream(file.bytes)
       const ask = bridge.requestChipDescription
@@ -3597,10 +3473,15 @@ function Canvas({
       // The silent first try: answered from the description files this user already pointed at, so a chip they
       // have opened before never asks again.
       void ask(identity.family, identity.device, false).then((got) => {
+        if (
+          pendingBitstream.current !== file ||
+          hasProjectEdits(file.original, latestDraft.current)
+        )
+          return
         readBitstream(file, got.ok ? (got.files ?? []) : [])
       })
     })
-  }, [active, readBitstream])
+  }, [active, tabId, readBitstream, cancelChipRead])
 
   const chooseChipDescription = useCallback(() => {
     const file = pendingBitstream.current
@@ -3610,6 +3491,8 @@ function Canvas({
     if (!identity.ok) return
     void ask(identity.family, identity.device, true).then((got) => {
       if (!got.ok) return // cancelled, or the chosen files could not be read — the card stays as it is
+      if (pendingBitstream.current !== file || hasProjectEdits(file.original, latestDraft.current))
+        return
       readBitstream(file, got.files ?? [])
     })
   }, [readBitstream])
@@ -3775,6 +3658,9 @@ function Canvas({
   // A staged draw may start between scheduling the timer and its callback.
   const liveRoutes = autoRouteWires ? wireGeoms : undefined
   const drawing = drawProgress !== null
+  useEffect(() => {
+    window.chipblocks?.setCircuitDrawing?.(tabId, drawing)
+  }, [tabId, drawing])
   const pendingInputs = useMemo(() => {
     const inputs = { nodes, edges, routes: liveRoutes, ambientC: projectAmbientC, userParts }
     return needsLiveSolve(lastSolve, inputs) ? inputs : null
@@ -3805,6 +3691,7 @@ function Canvas({
   // Walk the undo timeline. The restored canvas re-solves immediately so the
   // currents, health, and Math panel always describe what is on screen.
   const doUndo = useCallback(() => {
+    if (drawSessionRef.current.isDrawing) return
     const result = undo(undoHistory.current, snapshotCanvas())
     if (result === null) return
     undoHistory.current = result.history
@@ -3817,6 +3704,7 @@ function Canvas({
     reSolve(result.restored.nodes, result.restored.edges)
   }, [snapshotCanvas, setNodes, setEdges, reSolve])
   const doRedo = useCallback(() => {
+    if (drawSessionRef.current.isDrawing) return
     const result = redo(undoHistory.current, snapshotCanvas(), Date.now())
     if (result === null) return
     undoHistory.current = result.history
@@ -4381,6 +4269,208 @@ function Canvas({
   // live on across a reload (else it would be orphaned onto a reverted 2-layer board).
   const pcbStackupOptionsRef = useRef(pcbStackupOptions)
   pcbStackupOptionsRef.current = pcbStackupOptions
+  // Snapshots include installed packs. Only locally authored definitions can be embedded in a save.
+  const projectParts = useMemo(() => {
+    void userParts
+    return allUserParts()
+  }, [userParts])
+  const projectFootprints = useMemo(() => {
+    void authoredFootprints
+    return allUserFootprints()
+  }, [authoredFootprints])
+  const draft = useMemo<ProjectDraft>(
+    () => ({
+      nodes,
+      edges,
+      userParts: projectParts,
+      userFootprints: projectFootprints,
+      simulationTests,
+      ambient: projectAmbientC,
+      sheet: sheetSettings,
+      placements: pcbPlacements,
+      chipLayout,
+      traces: userTraces,
+      vias: userVias,
+      stackup: pcbStackupOptions,
+      vScoredSides: pcbVScoredSides,
+      boardProfile: pcbProfile,
+    }),
+    [
+      nodes,
+      edges,
+      projectParts,
+      projectFootprints,
+      simulationTests,
+      projectAmbientC,
+      sheetSettings,
+      pcbPlacements,
+      chipLayout,
+      userTraces,
+      userVias,
+      pcbStackupOptions,
+      pcbVScoredSides,
+      pcbProfile,
+    ],
+  )
+  const [savedDraft, setSavedDraft] = useState<ProjectDraft | null>(() => ({
+    ...initial.boardFab,
+    userParts: projectParts,
+    userFootprints: projectFootprints,
+    nodes: initial.stagedFlow?.nodes ?? initial.nodes,
+    edges: initial.stagedFlow?.edges ?? initial.edges,
+    simulationTests: initial.simulationTests,
+  }))
+  // A dialog or write may finish after another edit or a new design has arrived.
+  const latestDraft = useRef(draft)
+  latestDraft.current = draft
+  // The chip description may arrive well after the user has resumed editing this tab.
+  useEffect(() => {
+    const file = pendingBitstream.current
+    if (file && hasProjectEdits(file.original, draft)) cancelChipRead()
+  }, [draft, cancelChipRead])
+  const [pendingSave, setPendingSave] = useState<ProjectDraft | null>(null)
+  const edited = useMemo(
+    () => !drawing && hasProjectEdits(savedDraft, draft, pendingSave),
+    [drawing, savedDraft, draft, pendingSave],
+  )
+  useLayoutEffect(() => {
+    if (!drawing) onEdited(tabId, edited, pendingSave !== null)
+  }, [tabId, onEdited, edited, drawing, pendingSave])
+
+  useEffect(() => {
+    if (!active) return
+    const bridge = window.chipblocks
+    if (bridge?.onSaveRequest === undefined) return
+    return bridge.onSaveRequest((request) => {
+      if (request.tabId !== tabId || pendingSave) return
+      // MEASURED, and the worst thing this canvas could do: a save fired while a design was still
+      // arriving serialized the half-drawn canvas and main wrote it straight over the remembered path
+      // with no dialog. A file holding 119 parts and 241 wires came back holding 10 parts and the old
+      // file's 241 wires (…/repair/before-save-mid-draw.json) — a circuit that never existed, in place
+      // of the user's. Nothing is written at all until the design on screen is the whole design.
+      if (drawSessionRef.current.isDrawing) {
+        setNetlistReport({
+          kind: 'refused',
+          title: 'Not saved',
+          reason:
+            'The design is still being drawn, so saving now would write half of it over your file. ' +
+            'Nothing was written. Wait for the drawing to finish, or press Stop, and save again.',
+        })
+        return
+      }
+      const version = designVersion.current
+      const file = projectFile(draft, libraryIds.current)
+      setPendingSave(draft)
+      void bridge.saveCircuitData(JSON.stringify(file, null, 2), request).then(
+        (r) => {
+          setPendingSave(null)
+          if (designVersion.current !== version) return
+          const effect = circuitSaveEffect(r)
+          if (effect.kind === 'remember') {
+            setSavedDraft(draft)
+            const name = projectNameFromPath(effect.path)
+            onRenameTab(tabId, name)
+            if (request.closeAfterSave && !hasProjectEdits(draft, latestDraft.current)) {
+              onCloseTab(tabId)
+            }
+            recordRecentProject({
+              name,
+              path: effect.path,
+              savedAt: Date.now(),
+            })
+            setNetlistReport((current) =>
+              current?.kind === 'refused' && current.title === 'Not saved' ? null : current,
+            )
+            return
+          }
+          if (effect.kind === 'failed') setNetlistReport(effect.report)
+        },
+        (error: unknown) => {
+          setPendingSave(null)
+          if (designVersion.current !== version) return
+          const message = error instanceof Error ? error.message : String(error)
+          setNetlistReport(refusedSaveReport('Not saved', message))
+        },
+      )
+    })
+  }, [active, tabId, draft, onRenameTab, onCloseTab, pendingSave])
+
+  // "Save as Template" (File menu): stash the CURRENT canvas as a reusable starter in the personal
+  // templates library (~/.chipblocks/user-templates.json), so it shows up in the browser's "My templates"
+  // to spin fresh projects from — user-made blocks and all (serializeCircuit embeds the parts it uses).
+  // Read-modify-write, deduped by id; a brief toast confirms it landed.
+  useEffect(() => {
+    if (!active) return
+    const bridge = window.chipblocks
+    if (
+      bridge?.onSaveTemplateRequest === undefined ||
+      bridge.readUserTemplates === undefined ||
+      bridge.writeUserTemplates === undefined
+    ) {
+      return
+    }
+    const read = bridge.readUserTemplates
+    const write = bridge.writeUserTemplates
+    return bridge.onSaveTemplateRequest(() => {
+      // Same rule as Save: a design still arriving is not a design worth keeping a copy of.
+      if (drawSessionRef.current.isDrawing) {
+        setNetlistReport({
+          kind: 'refused',
+          title: 'Not saved as a template',
+          reason:
+            'The design is still being drawn, so only part of it exists to copy. Nothing was saved. ' +
+            'Wait for the drawing to finish and try again.',
+        })
+        return
+      }
+      const circuit = projectFile(draft, libraryIds.current)
+      const name = project.name || 'My Template'
+      const template: UserTemplate = {
+        id: `tpl_${Date.now().toString(36)}`,
+        name,
+        workspace: workspaceModeRef.current,
+        circuit,
+        createdAt: Date.now(),
+      }
+      enqueueTemplateWrite(async () => {
+        let text: string | null
+        try {
+          text = await read()
+        } catch (error) {
+          setNetlistReport({
+            kind: 'refused',
+            title: 'Not saved as a template',
+            reason: `Your templates file could not be read (${String(error)}). Nothing was written.`,
+          })
+          return
+        }
+        const folded = templatesAfterSave(text, template)
+        if (!folded.ok) {
+          setNetlistReport({
+            kind: 'refused',
+            title: 'Not saved as a template',
+            reason: folded.reason,
+          })
+          return
+        }
+        const written = await write(folded.text)
+        const effect = templateSaveEffect(written)
+        if (effect.kind === 'failed') {
+          setNetlistReport(effect.report)
+          return
+        }
+        setNetlistReport((current) =>
+          current?.kind === 'refused' && current.title === 'Not saved as a template'
+            ? null
+            : current,
+        )
+        setTemplateSaved(name)
+        window.setTimeout(() => setTemplateSaved(null), 3200)
+        window.dispatchEvent(new CustomEvent('chipblocks:user-templates'))
+      })
+    })
+  }, [active, draft, project.name])
+
   const pcbStackup = useMemo(() => buildStackup(pcbStackupOptions), [pcbStackupOptions])
   // The ratsnest: the unrouted pad-to-pad connections the board owes, read from the SAME
   // canvas→world nets the solver uses (grounds + named rails merge exactly like they solve).
@@ -5786,12 +5876,8 @@ function Canvas({
   // no counts, no Stop — and it is the one that most needed the card, because it is the only door that
   // makes the opened file the file a plain Ctrl+S writes to.
   //
-  // That is also why staging it needed the main process to change too. A Stop puts the OLD canvas back;
-  // the window would still be pointed at the file just opened, and the next plain Save would write one
-  // over the other with no dialog. So a stopped open tells the window to forget the file, and it forgets
-  // it (`circuit:forget-path`, electron/main.ts). Everything else this file replaces — the board
-  // ambient, the sheet, the placements, the chip layer, the stack-up, the hand-laid copper, the id
-  // counter — is remembered here and put back by the same Stop.
+  // Main reserves the old file until the last batch. Stop restores that file's path
+  // and disk fingerprint together with the old canvas, history and board settings.
   //
   // ONE thing a Stop does not take back: the file's own user-authored parts, merged into the library on
   // the way in. Merging is additive and never overwrites a part already there, so what is left behind is
@@ -5800,18 +5886,23 @@ function Canvas({
     if (!active) return // only the tab ON SCREEN may be handed a file — see the note on `selectCircuitTab`
     const bridge = window.chipblocks
     if (bridge?.onCircuitOpened === undefined) return
-    return bridge.onCircuitOpened((text) => {
+    return bridge.onCircuitOpened(({ text, path, replacement }) => {
+      if (replacement.tabId !== tabId) return
       const result = deserializeCircuit(text)
       if (!result.ok) {
-        void bridge.forgetCircuitPath?.(tabId)
+        setNetlistReport({
+          kind: 'refused',
+          title: 'Could not open that circuit',
+          reason: result.reason,
+        })
         return
       }
       // Build the canvas BEFORE anything on this one is disturbed. Everything below replaces the tab's
       // state — ambient, sheet, placements, copper, the parts themselves — and a refusal that happened
       // half way through would have thrown away the work that was here in exchange for nothing.
-      const flow = circuitFileToFlow(result.file)
+      const loaded = bindProjectLibrary(result.file)
+      const flow = circuitFileToFlow(loaded.file)
       if (!flow.ok) {
-        void bridge.forgetCircuitPath?.(tabId)
         setNetlistReport({
           kind: 'refused',
           title: 'Could not open that circuit',
@@ -5819,6 +5910,7 @@ function Canvas({
         })
         return
       }
+      if (!acceptReplacement(replacement)) return
       // The saved board ambient (older files have none → the 25 °C default). The ref is set
       // synchronously below so the solve at the end of the draw runs at the loaded ambient.
       const loadedAmbient =
@@ -5827,6 +5919,8 @@ function Canvas({
           ? result.file.projectAmbientC
           : STANDARD_AMBIENT_C
       const previous = {
+        history: undoHistory.current,
+        libraryIds: libraryIds.current,
         ambientC: projectAmbientRef.current,
         sheet: sheetSettingsRef.current,
         placements: pcbPlacementsRef.current,
@@ -5843,19 +5937,29 @@ function Canvas({
         what: 'the circuit you opened',
         nodes: flow.nodes,
         edges: flow.edges,
-        undoTag: 'load',
         frameWhenDone: true,
+        afterwards: () => bridge.finishCircuitOpen?.(replacement, false),
         onStart: () => {
+          undoHistory.current = emptyHistory()
+          designVersion.current++
+          cancelChipRead()
+          onRenameTab(tabId, projectNameFromPath(path))
+          // Register embedded definitions before capturing the baseline for this file.
+          libraryIds.current = loaded.ids
+          mergeUserParts(loaded.file.userParts ?? [])
+          mergeUserFootprints(loaded.file.userFootprints ?? [])
+          const board = boardFabStateFromFile(result.file)
+          setSavedDraft({
+            ...board,
+            userParts: allUserParts(),
+            userFootprints: allUserFootprints(),
+            nodes: flow.nodes,
+            edges: flow.edges,
+            simulationTests: result.file.simulationTests ?? [],
+          })
           projectAmbientRef.current = loadedAmbient
           setProjectAmbientC(loadedAmbient)
-          // An older file has no sheet → keep the current one. Merged over the default so a partial
-          // or old sheet still fills every field.
-          if (result.file.sheet) setSheetSettings({ ...DEFAULT_SHEET, ...result.file.sheet })
-          // Register the project's custom parts (already validated by deserializeCircuit) so its nodes
-          // draw + wire as their real symbols. Non-clobbering: an id already in the library keeps the
-          // part that is there, so loading a project never silently rewrites a part in use elsewhere.
-          mergeUserParts(result.file.userParts ?? [])
-          mergeUserFootprints(result.file.userFootprints ?? [])
+          setSheetSettings(board.sheet)
           // THIS file's hand placements, chip floorplan layer, stack-up, V-scored edges, outline and
           // hand-laid copper replace the previous canvas's — node ids repeat across files, so nothing
           // may be inherited on a collision. Older files with none load on the defaults.
@@ -5871,6 +5975,10 @@ function Canvas({
           dropCount.current = maxIdSuffix(result.file.nodes)
         },
         onStop: () => {
+          undoHistory.current = previous.history
+          libraryIds.current = previous.libraryIds
+          onRenameTab(tabId, project.name)
+          setSavedDraft(savedDraft)
           projectAmbientRef.current = previous.ambientC
           setProjectAmbientC(previous.ambientC)
           setSheetSettings(previous.sheet)
@@ -5884,11 +5992,20 @@ function Canvas({
           setUserVias(previous.vias)
           setChipFloorplan(null)
           dropCount.current = previous.dropCount
-          void bridge.forgetCircuitPath?.(tabId)
+          bridge.finishCircuitOpen?.(replacement, true)
         },
       })
     })
-  }, [active, tabId, stageDraw])
+  }, [
+    active,
+    tabId,
+    stageDraw,
+    savedDraft,
+    cancelChipRead,
+    onRenameTab,
+    project.name,
+    acceptReplacement,
+  ])
   // A saved project's own parts, staged in the moment the tab mounts. `initial` deliberately handed the
   // canvas nothing, so this effect IS the load — and it is the door (the launcher, a tab remounting)
   // whose one-call draw held the window for half a minute with nothing on screen.
@@ -5903,7 +6020,11 @@ function Canvas({
       nodes: staged.nodes,
       edges: staged.edges,
       frameWhenDone: true,
-      onStop: forgetPath,
+      onStop: () => {
+        // Stop restores the empty pre-load canvas, with no user edits.
+        setSavedDraft(draft)
+        forgetPath()
+      },
     })
   }, [initial])
   const placeCalculator = useCallback(() => {

@@ -1410,7 +1410,7 @@ describe('the call sites no test can otherwise reach', () => {
     // It was the only remaining one-call load: `setNodes(flow.nodes); setEdges(flow.edges)` with no
     // card, no counts and no Stop. It is also the door that most needed them, because it is the only
     // one that makes the opened file the file a plain Ctrl+S then writes to.
-    const open = appSection('return bridge.onCircuitOpened((text) => {', '// A saved project')
+    const open = appSection('return bridge.onCircuitOpened(', '// A saved project')
     expect(open).toContain('stageDraw({')
     expect(open).not.toContain('setNodes(flow.nodes)')
     expect(open).not.toContain('setEdges(flow.edges)')
@@ -1433,22 +1433,14 @@ describe('the call sites no test can otherwise reach', () => {
     }
   })
 
-  test('a stopped open makes the window forget the file it opened', () => {
-    // The hazard staging this door CREATES, and the reason the previous pass left it unstaged. Stop
-    // puts the old canvas back; without this the window is still pointed at the file just opened, and
-    // the next plain Ctrl+S writes the old design over it with no dialog at all. This project has
-    // already destroyed a project file that way.
-    const open = appSection('return bridge.onCircuitOpened((text) => {', '// A saved project')
+  test('Open reports both completion and Stop with the original replacement ticket', () => {
+    const open = appSection('return bridge.onCircuitOpened(', '// A saved project')
     const onStop = open.slice(open.indexOf('onStop: () => {'))
-    expect(onStop).toContain('bridge.forgetCircuitPath?.(tabId)')
-    // …and the main process has to actually forget it. Setting the path to null is what makes the next
-    // Save ask for a location instead of writing over the file the user opened and did not keep.
-    const main = source('electron/main.ts')
-    expect(main).toContain(`ipcMain.handle('circuit:forget-path'`)
-    const handler = main.slice(main.indexOf(`ipcMain.handle('circuit:forget-path'`))
-    expect(handler.slice(0, 200)).toContain('circuitTabs.replace(tabId, null)')
+    expect(onStop).toContain('bridge.finishCircuitOpen?.(replacement, true)')
+    expect(open).toContain('afterwards: () => bridge.finishCircuitOpen?.(replacement, false)')
+    expect(source('electron/main.ts')).toContain('circuitTabs.finishOpen(request, stopped)')
     expect(source('electron/preload.ts')).toContain(
-      `ipcRenderer.invoke('circuit:forget-path', tabId)`,
+      `ipcRenderer.send('circuit:finish-open', replacement, stopped)`,
     )
   })
 
@@ -1528,12 +1520,12 @@ describe('the call sites no test can otherwise reach', () => {
     // parts and 241 wires came back holding 10 parts and the OLD file's 241 wires — a circuit that
     // never existed, in place of the user's (…/repair/before-save-mid-draw.json, reproduced twice).
     // Both serializing doors are held, because either one writes a partial design somewhere.
-    const save = appSection('bridge.onSaveRequest((request) => {', 'const file = serializeCircuit')
+    const save = appSection('bridge.onSaveRequest((request) => {', 'const file = projectFile')
     expect(save).toContain('if (drawSessionRef.current.isDrawing) {')
     expect(save).toContain('return')
     const template = appSection(
       'bridge.onSaveTemplateRequest(() => {',
-      'const circuit = serializeCircuit',
+      'const circuit = projectFile',
     )
     expect(template).toContain('if (drawSessionRef.current.isDrawing) {')
     expect(template).toContain('return')
@@ -1576,8 +1568,13 @@ describe('the call sites no test can otherwise reach', () => {
     // Clearing the flip-flop memory before the draw meant a Stop left the canvas restored and the
     // logic state of whatever had been running on it wiped — user work, quietly gone.
     const text = source('src/renderer/App.tsx')
-    // One per placer, plus File ▸ Open Circuit, and nowhere else.
-    expect(text.split("undoTag: '").length - 1).toBe(4)
+    // Open starts a new document. Stop must restore the previous document's undo and redo history.
+    const open = appSection('return bridge.onCircuitOpened(', '// A saved project')
+    expect(open).toContain('history: undoHistory.current')
+    expect(open).toContain('undoHistory.current = emptyHistory()')
+    expect(open).toContain('undoHistory.current = previous.history')
+    expect(open).not.toContain('undoTag:')
+    expect(text.split("undoTag: '").length - 1).toBe(3)
     for (const placer of [
       'const placeCalculator',
       'const placeVerilogCpuDemo',

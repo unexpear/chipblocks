@@ -1031,7 +1031,8 @@ export const HELP: Record<string, HelpEntry> = {
   },
   'project.close': {
     name: 'Close project',
-    summary: 'Close this project tab. Anything you have not saved goes with it.',
+    summary:
+      'Close this project tab. If you have unsaved edits, you can keep working or discard them.',
   },
   'fpga.reopen': {
     name: 'Report',
