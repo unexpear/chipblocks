@@ -6,6 +6,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { RotationState } from '../src/renderer/rotation-state.ts'
 import type { SaveDialogOutcome } from '../src/renderer/save-outcome.ts'
 import type { TrustSealView } from '../src/renderer/trust-seal-view.ts'
+import type { CircuitSaveRequest } from './circuit-tabs.ts'
 import { subscribeOnly } from './ipc-subscribe.ts'
 
 const subscribe = <T>(channel: string, callback: (value: T) => void): (() => void) =>
@@ -27,17 +28,19 @@ contextBridge.exposeInMainWorld('chipblocks', {
   // Save / Load (S19-v3-52): the File menu asks for the circuit, the renderer
   // answers with the serialized text; an opened file's (main-validated) text
   // arrives ready to load.
-  onSaveRequest: (callback: () => void) => subscribe('file:save-request', callback),
-  saveCircuitData: (text: string): Promise<SaveDialogOutcome> =>
-    ipcRenderer.invoke('file:save-data', text),
+  onSaveRequest: (callback: (request: CircuitSaveRequest) => void) =>
+    subscribe('file:save-request', callback),
+  saveCircuitData: (text: string, request: CircuitSaveRequest): Promise<SaveDialogOutcome> =>
+    ipcRenderer.invoke('file:save-data', text, request),
   onCircuitOpened: (callback: (text: string) => void) => subscribe('file:opened', callback),
   // The opened file's design was still being drawn when the user pressed Stop, so the canvas went
   // back to what it was. Tell the window to forget the file too — otherwise the next plain Save
   // writes the old canvas over the newly opened file with no dialog.
-  forgetCircuitPath: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('circuit:forget-path'),
+  forgetCircuitPath: (tabId: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('circuit:forget-path', tabId),
   // Open a .chipblocks project into a NEW TAB (tabbed shell): a request/response round-trip that
   // returns the file's text + path, so the launcher can spin up a tab instead of replacing a canvas.
-  openCircuitDialog: (): Promise<{ ok: boolean; path?: string; text?: string }> =>
+  openCircuitDialog: (): Promise<{ ok: boolean; path?: string; text?: string; tabId?: string }> =>
     ipcRenderer.invoke('circuit:open-dialog'),
   // Reopen a recent project by its known path (the My Projects list); ok:false + reason if it moved or
   // is too big to draw. `kind` tells those apart — a file that moved is pruned from the list, a file
@@ -48,6 +51,8 @@ contextBridge.exposeInMainWorld('chipblocks', {
     ok: boolean
     path?: string
     text?: string
+    tabId?: string
+    missing?: boolean
     kind?: 'unreadable' | 'too-big'
     reason?: string
   }> => ipcRenderer.invoke('circuit:read', path),
@@ -67,7 +72,8 @@ contextBridge.exposeInMainWorld('chipblocks', {
   // Whether a project's circuit canvas is on screen at all. The three File items that REPLACE that canvas
   // (Open Circuit, Import Netlist, Read an FPGA Chip File) do nothing without one, so the menu greys them out
   // rather than reading a file and dropping it.
-  setCircuitCanvasOpen: (open: boolean) => ipcRenderer.send('window:circuit-canvas-open', open),
+  selectCircuitTab: (tabId: string | null) => ipcRenderer.send('window:select-circuit-tab', tabId),
+  closeCircuitTab: (tabId: string) => ipcRenderer.send('circuit:close-tab', tabId),
   requestChipDescription: (
     family: string,
     device: string,

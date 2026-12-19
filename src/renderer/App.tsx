@@ -46,6 +46,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import type { CircuitSaveRequest } from '../../electron/circuit-tabs.ts'
 import type { Instance } from '../cross-fk-validator.ts'
 import { solveTransientThermal } from '../electro-thermal.ts'
 import { overcurrentFuseIds } from '../failure-detector.ts'
@@ -390,18 +391,25 @@ declare global {
       registerThemes?: (themes: { id: string; label: string }[], active: string) => void
       onHoverHelp?: (callback: (mode: string) => void) => void
       registerHoverHelp?: (mode: string) => void
-      onSaveRequest: (callback: () => void) => void
-      saveCircuitData: (text: string) => Promise<SaveDialogOutcome>
+      onSaveRequest: (callback: (request: CircuitSaveRequest) => void) => () => void
+      saveCircuitData: (text: string, request: CircuitSaveRequest) => Promise<SaveDialogOutcome>
       // The three that hand a file to THIS canvas return an unsubscribe, because only the tab on screen may
-      // be listening — see `setCircuitCanvasOpen`.
+      // be listening — see `selectCircuitTab`.
       onCircuitOpened: (callback: (text: string) => void) => () => void
       /** Undoes the path `file:opened` set, for a staged open the user stopped. */
-      forgetCircuitPath?: () => Promise<{ ok: boolean }>
-      openCircuitDialog?: () => Promise<{ ok: boolean; path?: string; text?: string }>
+      forgetCircuitPath?: (tabId: string) => Promise<{ ok: boolean }>
+      openCircuitDialog?: () => Promise<{
+        ok: boolean
+        path?: string
+        text?: string
+        tabId?: string
+      }>
       readCircuitFile?: (path: string) => Promise<{
         ok: boolean
         path?: string
         text?: string
+        tabId?: string
+        missing?: boolean
         kind?: 'unreadable' | 'too-big'
         reason?: string
       }>
@@ -410,27 +418,28 @@ declare global {
       onBitstreamOpened?: (
         callback: (file: { name: string; bytes: Uint8Array }) => void,
       ) => () => void
-      setCircuitCanvasOpen?: (open: boolean) => void
+      selectCircuitTab?: (tabId: string | null) => void
+      closeCircuitTab?: (tabId: string) => void
       requestChipDescription?: (
         family: string,
         device: string,
         ask: boolean,
       ) => Promise<{ ok: boolean; files?: { name: string; text: string }[] }>
-      onExportNetlistRequest?: (callback: () => void) => void
+      onExportNetlistRequest?: (callback: () => void) => () => void
       saveNetlistData?: (text: string) => Promise<SaveDialogOutcome>
-      onExportVerilogRequest?: (callback: () => void) => void
+      onExportVerilogRequest?: (callback: () => void) => () => void
       saveVerilogData?: (text: string) => Promise<SaveDialogOutcome>
       saveFabZip?: (data: Uint8Array) => Promise<SaveDialogOutcome>
-      onExportGdsRequest?: (callback: () => void) => void
+      onExportGdsRequest?: (callback: () => void) => () => void
       onCompileIce40Request?: (callback: () => void) => () => void
       saveGdsData?: (data: Uint8Array) => Promise<SaveDialogOutcome>
-      onExportLefRequest?: (callback: () => void) => void
+      onExportLefRequest?: (callback: () => void) => () => void
       saveLefData?: (text: string) => Promise<SaveDialogOutcome>
-      onExportDefRequest?: (callback: () => void) => void
+      onExportDefRequest?: (callback: () => void) => () => void
       saveDefData?: (text: string) => Promise<SaveDialogOutcome>
-      onExportLibRequest?: (callback: () => void) => void
+      onExportLibRequest?: (callback: () => void) => () => void
       saveLibData?: (text: string) => Promise<SaveDialogOutcome>
-      onExportOasisRequest?: (callback: () => void) => void
+      onExportOasisRequest?: (callback: () => void) => () => void
       saveOasisData?: (data: Uint8Array) => Promise<SaveDialogOutcome>
       readUserLibrary?: () => Promise<string | null>
       writeUserLibrary?: (text: string) => Promise<{ ok: boolean; path?: string }>
@@ -465,7 +474,7 @@ declare global {
       releaseContentLock?: (token: string) => Promise<boolean>
       readTrustSeal?: () => Promise<import('./trust-seal-view.ts').TrustSealView>
       onContentChanged?: (callback: () => void) => void
-      onSaveTemplateRequest?: (callback: () => void) => void
+      onSaveTemplateRequest?: (callback: () => void) => () => void
       getKeybinds?: () => Promise<Record<string, string>>
       setKeybinds?: (binds: Record<string, string>) => Promise<Record<string, string>>
       onShortcutsOpen?: (callback: () => void) => void
@@ -957,15 +966,14 @@ export function App() {
   // from the launcher opens a new tab and switches to it.
   const [tabs, setTabs] = useState<ProjectTab[]>([])
   const [activeId, setActiveId] = useState('home')
-  const nextId = useRef(1)
-
   const openProject = useCallback((choice: ProjectChoice) => {
-    const id = `proj_${nextId.current++}`
-    setTabs((ts) => [...ts, { id, project: choice }])
+    const id = choice.tabId ?? crypto.randomUUID()
+    setTabs((ts) => (ts.some((tab) => tab.id === id) ? ts : [...ts, { id, project: choice }]))
     setActiveId(id)
   }, [])
   const closeTab = useCallback(
     (id: string) => {
+      window.chipblocks?.closeCircuitTab?.(id)
       const idx = tabs.findIndex((t) => t.id === id)
       const rest = tabs.filter((t) => t.id !== id)
       setTabs(rest)
@@ -980,7 +988,7 @@ export function App() {
   // FPGA Chip File all hand a file TO that canvas, so from the launcher they have nowhere to put it — and a
   // menu item that reads a file and then does nothing is worse than one that is plainly unavailable.
   useEffect(() => {
-    window.chipblocks?.setCircuitCanvasOpen?.(activeId !== 'home')
+    window.chipblocks?.selectCircuitTab?.(activeId === 'home' ? null : activeId)
   }, [activeId])
 
   // Load the personal parts library (~/.chipblocks/user-parts.json) ONCE at app start, before any
@@ -1029,7 +1037,7 @@ export function App() {
             }}
           >
             <ReactFlowProvider>
-              <Canvas project={t.project} active={activeId === t.id} />
+              <Canvas tabId={t.id} project={t.project} active={activeId === t.id} />
             </ReactFlowProvider>
           </div>
         ))}
@@ -2666,7 +2674,15 @@ function solveAfterTheBurst(solve: () => void): () => void {
   return () => clearTimeout(pending)
 }
 
-function Canvas({ project, active = true }: { project: ProjectChoice; active?: boolean }) {
+function Canvas({
+  tabId,
+  project,
+  active,
+}: {
+  tabId: string
+  project: ProjectChoice
+  active: boolean
+}) {
   // Only the active tab is "live" — a background tab keeps its state mounted but must NOT grab global
   // keystrokes (delete/copy/paste) or the single window.__chip CDP slot. activeRef lets the
   // always-attached global handlers no-op while this tab is in the background.
@@ -3170,9 +3186,11 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
   // serialized circuit (parts + values + wires — never solved data). Re-registers
   // on every change so the answer always reflects the current canvas.
   useEffect(() => {
+    if (!active) return
     const bridge = window.chipblocks
     if (bridge?.onSaveRequest === undefined) return
-    bridge.onSaveRequest(() => {
+    return bridge.onSaveRequest((request) => {
+      if (request.tabId !== tabId) return
       // MEASURED, and the worst thing this canvas could do: a save fired while a design was still
       // arriving serialized the half-drawn canvas and main wrote it straight over the remembered path
       // with no dialog. A file holding 119 parts and 241 wires came back holding 10 parts and the old
@@ -3204,7 +3222,7 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
         allUserFootprints(),
         simulationTestsRef.current,
       )
-      void bridge.saveCircuitData(JSON.stringify(file, null, 2)).then(
+      void bridge.saveCircuitData(JSON.stringify(file, null, 2), request).then(
         (r) => {
           const effect = circuitSaveEffect(r)
           if (effect.kind === 'remember') {
@@ -3226,13 +3244,14 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
         },
       )
     })
-  }, [nodes, edges, project.name])
+  }, [active, tabId, nodes, edges, project.name])
 
   // "Save as Template" (File menu): stash the CURRENT canvas as a reusable starter in the personal
   // templates library (~/.chipblocks/user-templates.json), so it shows up in the browser's "My templates"
   // to spin fresh projects from — user-made blocks and all (serializeCircuit embeds the parts it uses).
   // Read-modify-write, deduped by id; a brief toast confirms it landed.
   useEffect(() => {
+    if (!active) return
     const bridge = window.chipblocks
     if (
       bridge?.onSaveTemplateRequest === undefined ||
@@ -3243,7 +3262,7 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
     }
     const read = bridge.readUserTemplates
     const write = bridge.writeUserTemplates
-    bridge.onSaveTemplateRequest(() => {
+    return bridge.onSaveTemplateRequest(() => {
       // Same rule as Save: a design still arriving is not a design worth keeping a copy of.
       if (drawSessionRef.current.isDrawing) {
         setNetlistReport({
@@ -3316,14 +3335,15 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
         window.dispatchEvent(new CustomEvent('chipblocks:user-templates'))
       })
     })
-  }, [nodes, edges, project.name])
+  }, [active, nodes, edges, project.name])
 
   // Export (rung 2): serialize the canvas to a CircuitFile, then to a SPICE netlist; hand the text to
   // the main process to write, and show the report — what exported, what has no SPICE equivalent.
   useEffect(() => {
+    if (!active) return
     const bridge = window.chipblocks
     if (bridge?.onExportNetlistRequest === undefined) return
-    bridge.onExportNetlistRequest(() => {
+    return bridge.onExportNetlistRequest(() => {
       const file = serializeCircuit(
         nodes.map((n) => ({ id: n.id, position: n.position, data: n.data as DeviceNodeData })),
         edges,
@@ -3340,14 +3360,15 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
         setNetlistReport,
       )
     })
-  }, [nodes, edges])
+  }, [active, nodes, edges])
 
   // Export Verilog: serialize the canvas to a CircuitFile, then to a structural Verilog module (Net Labels
   // become the module ports). Same flow as the SPICE export — hand the text to main, show the report.
   useEffect(() => {
+    if (!active) return
     const bridge = window.chipblocks
     if (bridge?.onExportVerilogRequest === undefined) return
-    bridge.onExportVerilogRequest(() => {
+    return bridge.onExportVerilogRequest(() => {
       const file = serializeCircuit(
         nodes.map((n) => ({ id: n.id, position: n.position, data: n.data as DeviceNodeData })),
         edges,
@@ -3369,7 +3390,7 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
         setNetlistReport,
       )
     })
-  }, [nodes, edges])
+  }, [active, nodes, edges])
 
   // Hand-placed spots on the PCB (drag / R on the board) — the auto row only seeds where a part
   // starts. Declared up here because the file Open/Import handlers below must clear it: node ids
@@ -4036,9 +4057,10 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
   }, [chipFloorplan, chipLayout, nodes, edges])
 
   useEffect(() => {
+    if (!active) return
     const bridge = window.chipblocks
     if (bridge?.onExportGdsRequest === undefined) return
-    bridge.onExportGdsRequest(() => {
+    return bridge.onExportGdsRequest(() => {
       const plan = buildChipPlan()
       const warnings =
         plan.cells.length === 0
@@ -4065,13 +4087,14 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
         setNetlistReport,
       )
     })
-  }, [buildChipPlan])
+  }, [active, buildChipPlan])
 
   // Export LEF: the standard-cell library abstract (lef.ts) for the cells this design uses — for OpenROAD.
   useEffect(() => {
+    if (!active) return
     const bridge = window.chipblocks
     if (bridge?.onExportLefRequest === undefined) return
-    bridge.onExportLefRequest(() => {
+    return bridge.onExportLefRequest(() => {
       const plan = buildChipPlan()
       const { text, macros, fallbacks } = floorplanToLef(plan)
       void settleExportReport(
@@ -4089,14 +4112,15 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
         setNetlistReport,
       )
     })
-  }, [buildChipPlan])
+  }, [active, buildChipPlan])
 
   // Export Liberty: the .lib timing library (liberty.ts) for the cells this design uses — the last piece of
   // the OpenROAD signoff round-trip (LEF geometry + DEF placement/connectivity + Liberty timing).
   useEffect(() => {
+    if (!active) return
     const bridge = window.chipblocks
     if (bridge?.onExportLibRequest === undefined) return
-    bridge.onExportLibRequest(() => {
+    return bridge.onExportLibRequest(() => {
       const plan = buildChipPlan()
       const { text, cells, fallbacks } = floorplanToLib(plan)
       void settleExportReport(
@@ -4114,13 +4138,14 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
         setNetlistReport,
       )
     })
-  }, [buildChipPlan])
+  }, [active, buildChipPlan])
 
   // Export DEF: the placed design (def.ts) — the floorplan's rows + component placements, for OpenROAD.
   useEffect(() => {
+    if (!active) return
     const bridge = window.chipblocks
     if (bridge?.onExportDefRequest === undefined) return
-    bridge.onExportDefRequest(() => {
+    return bridge.onExportDefRequest(() => {
       const plan = buildChipPlan()
       // Use the netlist captured WITH the snapshot so it matches the placed cells' ids; only the
       // never-entered path (no snapshot) falls back to a fresh extract, where buildChipPlan also placed fresh.
@@ -4151,13 +4176,14 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
         setNetlistReport,
       )
     })
-  }, [buildChipPlan, chipFloorplan, nodes, edges])
+  }, [active, buildChipPlan, chipFloorplan, nodes, edges])
 
   // Export OASIS: the compact-binary layout (oasis.ts) — the same geometry as the .gds, smaller file.
   useEffect(() => {
+    if (!active) return
     const bridge = window.chipblocks
     if (bridge?.onExportOasisRequest === undefined) return
-    bridge.onExportOasisRequest(() => {
+    return bridge.onExportOasisRequest(() => {
       const plan = buildChipPlan()
       const warnings =
         plan.cells.length === 0
@@ -4184,7 +4210,7 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
         setNetlistReport,
       )
     })
-  }, [buildChipPlan])
+  }, [active, buildChipPlan])
   // Drag a cell to a new spot → record a placement override (checkpointed for undo, like a board move).
   const onChipCellMove = useCallback(
     (cellId: string, x: number, y: number) => {
@@ -5745,17 +5771,21 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
   // the way in. Merging is additive and never overwrites a part already there, so what is left behind is
   // parts the user did not have before, not work they had and lost.
   useEffect(() => {
-    if (!active) return // only the tab ON SCREEN may be handed a file — see the note on `setCircuitCanvasOpen`
+    if (!active) return // only the tab ON SCREEN may be handed a file — see the note on `selectCircuitTab`
     const bridge = window.chipblocks
     if (bridge?.onCircuitOpened === undefined) return
     return bridge.onCircuitOpened((text) => {
       const result = deserializeCircuit(text)
-      if (!result.ok) return // main validates first; this is belt-and-braces
+      if (!result.ok) {
+        void bridge.forgetCircuitPath?.(tabId)
+        return
+      }
       // Build the canvas BEFORE anything on this one is disturbed. Everything below replaces the tab's
       // state — ambient, sheet, placements, copper, the parts themselves — and a refusal that happened
       // half way through would have thrown away the work that was here in exchange for nothing.
       const flow = circuitFileToFlow(result.file)
       if (!flow.ok) {
+        void bridge.forgetCircuitPath?.(tabId)
         setNetlistReport({
           kind: 'refused',
           title: 'Could not open that circuit',
@@ -5828,16 +5858,18 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
           setUserVias(previous.vias)
           setChipFloorplan(null)
           dropCount.current = previous.dropCount
-          void bridge.forgetCircuitPath?.()
+          void bridge.forgetCircuitPath?.(tabId)
         },
       })
     })
-  }, [active, stageDraw])
+  }, [active, tabId, stageDraw])
   // A saved project's own parts, staged in the moment the tab mounts. `initial` deliberately handed the
   // canvas nothing, so this effect IS the load — and it is the door (the launcher, a tab remounting)
   // whose one-call draw held the window for half a minute with nothing on screen.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs once for the design this tab mounted on; re-running would redraw a canvas the user has since edited
   useEffect(() => {
+    const forgetPath = () => void window.chipblocks?.forgetCircuitPath?.(tabId)
+    if (initial.refusedReason !== undefined) forgetPath()
     const staged = initial.stagedFlow
     if (staged === undefined) return
     stageDraw({
@@ -5845,6 +5877,7 @@ function Canvas({ project, active = true }: { project: ProjectChoice; active?: b
       nodes: staged.nodes,
       edges: staged.edges,
       frameWhenDone: true,
+      onStop: forgetPath,
     })
   }, [initial])
   const placeCalculator = useCallback(() => {

@@ -38,8 +38,9 @@ export type ProjectChoice = {
   depth: 'block' | 'design'
   /** When set, the tab opens from a SAVED project (this loaded circuit) instead of a template. */
   loaded?: CircuitFile
-  /** The .chipblocks file this project was opened from (for Save reusing the path + the MRU). */
+  /** The .chipblocks file this project was opened from. Only main owns the save destination. */
   path?: string
+  tabId?: string
   /** Which workspace level the editor opens ON (Circuit ▸ Board ▸ Chip). Absent ⇒ Circuit (schematic). */
   initialWorkspace?: WorkspaceMode
 }
@@ -656,10 +657,11 @@ export function ProjectBrowser({
       setUserTemplates(next.templates)
     })
   }
-  const openFromFile = (text: string, path: string) => {
+  const openFromFile = (text: string, path: string, tabId?: string) => {
     const nm = projectNameFromPath(path)
     const result = deserializeCircuit(text)
     if (!result.ok) {
+      if (tabId) window.chipblocks?.closeCircuitTab?.(tabId)
       setOpenRefusal({ title: `Could not open “${nm}”`, reason: result.reason })
       return
     }
@@ -669,6 +671,7 @@ export function ProjectBrowser({
     // how a 4,746-part project reached a tab that then stopped answering for over half an hour.
     const tooBig = tooBigFileToDrawReason(result.file)
     if (tooBig !== undefined) {
+      if (tabId) window.chipblocks?.closeCircuitTab?.(tabId)
       setOpenRefusal({ title: `Could not open “${nm}”`, reason: tooBig })
       return
     }
@@ -681,40 +684,44 @@ export function ProjectBrowser({
       depth: 'design',
       loaded: result.file,
       path,
+      ...(tabId ? { tabId } : {}),
     })
   }
   const openDialog = async () => {
-    const r = await window.chipblocks?.openCircuitDialog?.()
-    if (r?.ok && typeof r.text === 'string' && typeof r.path === 'string') {
-      openFromFile(r.text, r.path)
+    try {
+      const r = await window.chipblocks?.openCircuitDialog?.()
+      if (r?.ok && typeof r.text === 'string' && typeof r.path === 'string') {
+        openFromFile(r.text, r.path, r.tabId)
+      }
+    } catch (error) {
+      setOpenRefusal({ title: 'Could not open project', reason: String(error) })
     }
-  }
-  const reopenRecent = async (rp: RecentProject) => {
-    const r = await window.chipblocks?.readCircuitFile?.(rp.path)
-    if (r?.ok && typeof r.text === 'string') {
-      openFromFile(r.text, rp.path)
-      return
-    }
-    // A project REFUSED for its size is still there and still the user's — say why and leave the entry
-    // alone. Only a file that has moved or gone is pruned, which is the case this branch was written for;
-    // pruning a refused one would quietly delete the user's own project from their list.
-    if (r?.kind === 'too-big') {
-      setOpenRefusal({
-        title: `Could not open “${rp.name}”`,
-        reason: r.reason ?? 'This design is too big to put on the canvas.',
-      })
-      return
-    }
-    removeRecentProject(rp.path)
-    setRecents(listRecentProjects())
   }
   const dropRecent = (path: string) => {
     removeRecentProject(path)
-    setRecents(listRecentProjects())
+    setRecents((items) => items.filter((item) => item.path !== path))
+  }
+  const reopenRecent = async (rp: RecentProject) => {
+    const title = `Could not open “${rp.name}”`
+    try {
+      const r = await window.chipblocks?.readCircuitFile?.(rp.path)
+      if (r?.ok && typeof r.text === 'string') {
+        openFromFile(r.text, rp.path, r.tabId)
+        return
+      }
+      if (r?.missing) dropRecent(rp.path)
+      setOpenRefusal({
+        title,
+        reason: r?.missing
+          ? 'The file has moved or been deleted. Use “Open a saved project…” to find it again.'
+          : (r?.reason ?? 'Open this project in the desktop app to read the file.'),
+      })
+    } catch (error) {
+      setOpenRefusal({ title, reason: String(error) })
+    }
   }
 
-  // Delete confirmation — a guard against an accidental × click. The × buttons ASK; the real delete
-  // (a saved project, a user template, or hiding a built-in starter) runs only on confirm.
+  // Removing a recent project never deletes its file.
   const [confirmDelete, setConfirmDelete] = useState<{
     name: string
     detail: string

@@ -1441,14 +1441,16 @@ describe('the call sites no test can otherwise reach', () => {
     // already destroyed a project file that way.
     const open = appSection('return bridge.onCircuitOpened((text) => {', '// A saved project')
     const onStop = open.slice(open.indexOf('onStop: () => {'))
-    expect(onStop).toContain('bridge.forgetCircuitPath?.()')
+    expect(onStop).toContain('bridge.forgetCircuitPath?.(tabId)')
     // …and the main process has to actually forget it. Setting the path to null is what makes the next
     // Save ask for a location instead of writing over the file the user opened and did not keep.
     const main = source('electron/main.ts')
     expect(main).toContain(`ipcMain.handle('circuit:forget-path'`)
     const handler = main.slice(main.indexOf(`ipcMain.handle('circuit:forget-path'`))
-    expect(handler.slice(0, 200)).toContain('setCircuitPath(window, null)')
-    expect(source('electron/preload.ts')).toContain(`ipcRenderer.invoke('circuit:forget-path')`)
+    expect(handler.slice(0, 200)).toContain('circuitTabs.replace(tabId, null)')
+    expect(source('electron/preload.ts')).toContain(
+      `ipcRenderer.invoke('circuit:forget-path', tabId)`,
+    )
   })
 
   test('Stop runs the door’s own undo, not only the stager’s', () => {
@@ -1527,7 +1529,7 @@ describe('the call sites no test can otherwise reach', () => {
     // parts and 241 wires came back holding 10 parts and the OLD file's 241 wires — a circuit that
     // never existed, in place of the user's (…/repair/before-save-mid-draw.json, reproduced twice).
     // Both serializing doors are held, because either one writes a partial design somewhere.
-    const save = appSection('bridge.onSaveRequest(() => {', 'const file = serializeCircuit')
+    const save = appSection('bridge.onSaveRequest((request) => {', 'const file = serializeCircuit')
     expect(save).toContain('if (drawSessionRef.current.isDrawing) {')
     expect(save).toContain('return')
     const template = appSection(

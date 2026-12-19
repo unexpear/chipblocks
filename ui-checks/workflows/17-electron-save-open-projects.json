@@ -196,6 +196,29 @@
           "sel": "start.projectCount",
           "matches": "· 2 projects\\b",
           "id": "two-projects"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks$",
+          "id": "launcher-title"
+        },
+        {
+          "type": "menuItem",
+          "path": "File ▸ Save Circuit",
+          "enabled": false,
+          "id": "save-disabled"
+        },
+        {
+          "type": "menuItem",
+          "path": "File ▸ Save as Template",
+          "enabled": false,
+          "id": "template-disabled"
+        },
+        {
+          "type": "menuItem",
+          "path": "File ▸ Export Netlist",
+          "enabled": false,
+          "id": "export-disabled"
         }
       ]
     },
@@ -243,6 +266,11 @@
           "region": "workspace.status",
           "matches": "— 5 components",
           "id": "status-5c"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Elsewhere\\.chipblocks$",
+          "id": "active-filename"
         }
       ]
     },
@@ -296,6 +324,11 @@
           "region": "workspace.status",
           "matches": "— 5 components",
           "id": "status-5c"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — UicLed\\.chipblocks$",
+          "id": "active-filename"
         }
       ]
     },
@@ -377,6 +410,286 @@
             "pathRe": "Documents[/\\\\]UicLed\\.chipblocks$"
           },
           "id": "documents-entry"
+        }
+      ]
+    },
+    {
+      "id": "edit-reopened-project",
+      "title": "Reopen the saved project and add a part without saving it yet",
+      "screen": "workspace",
+      "do": [
+        {
+          "click": "start.recentEntry",
+          "with": {
+            "pathRe": "Documents[/\\\\]UicLed\\.chipblocks$"
+          }
+        },
+        {
+          "waitReady": "workspace"
+        },
+        {
+          "macro": "placePart",
+          "with": {
+            "query": "resistor"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — UicLed\\.chipblocks$",
+          "id": "active-filename"
+        },
+        {
+          "type": "text",
+          "region": "workspace.status",
+          "matches": "— 6 components",
+          "id": "part-count"
+        },
+        {
+          "type": "file",
+          "path": "{home}/Documents/UicLed.chipblocks",
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 5
+            }
+          ],
+          "id": "original-on-disk"
+        }
+      ]
+    },
+    {
+      "id": "reopen-keeps-edits",
+      "title": "Opening the same file focuses its edited tab, keeping unsaved changes",
+      "screen": "workspace",
+      "do": [
+        { "open": "start" },
+        { "click": "start.myProjects" },
+        {
+          "click": "start.recentEntry",
+          "with": { "pathRe": "Documents[/\\\\]UicLed\\.chipblocks$" }
+        },
+        { "waitReady": "workspace" }
+      ],
+      "expect": [
+        {
+          "type": "text",
+          "region": "workspace.status",
+          "matches": "— 6 components",
+          "id": "unsaved-edit-preserved"
+        },
+        {
+          "type": "file",
+          "path": "{home}/Documents/UicLed.chipblocks",
+          "json": [{ "at": "nodes.length", "eq": 5 }],
+          "id": "original-unchanged"
+        }
+      ]
+    },
+    {
+      "id": "second-tab-asks",
+      "title": "Save a new blank project in another tab without overwriting the first",
+      "screen": "workspace",
+      "do": [
+        {
+          "macro": "newNamedProject",
+          "with": {
+            "category": "start.circuit",
+            "template": "start.tplBlankCircuit",
+            "name": "Other"
+          }
+        },
+        {
+          "dialog": {
+            "save": "{files}/Other.chipblocks"
+          }
+        },
+        {
+          "menu": "File ▸ Save Circuit"
+        }
+      ],
+      "expect": [
+        {
+          "type": "dialogs",
+          "kind": "save",
+          "count": 1,
+          "id": "save-dialogs"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Other\\.chipblocks$",
+          "id": "active-filename"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Other.chipblocks",
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 0
+            }
+          ],
+          "id": "blank-saved"
+        },
+        {
+          "type": "file",
+          "path": "{home}/Documents/UicLed.chipblocks",
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 5
+            }
+          ],
+          "id": "first-untouched"
+        }
+      ]
+    },
+    {
+      "id": "save-first-tab",
+      "title": "Switch back and save the first design to its own file and template",
+      "screen": "workspace",
+      "do": [
+        {
+          "click": "workspace.tab",
+          "with": {
+            "project": "UicLed"
+          }
+        },
+        {
+          "waitReady": "workspace"
+        },
+        {
+          "menu": "File ▸ Save Circuit"
+        },
+        {
+          "menu": "File ▸ Save as Template"
+        }
+      ],
+      "expect": [
+        {
+          "type": "dialogs",
+          "kind": "save",
+          "count": 0,
+          "id": "save-dialogs"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — UicLed\\.chipblocks$",
+          "id": "active-filename"
+        },
+        {
+          "type": "file",
+          "path": "{home}/Documents/UicLed.chipblocks",
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 6
+            }
+          ],
+          "id": "original-updated"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Other.chipblocks",
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 0
+            }
+          ],
+          "id": "second-untouched"
+        },
+        {
+          "type": "file",
+          "path": "{home}/Desktop/UicLed-copy.chipblocks",
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 5
+            }
+          ],
+          "id": "copy-untouched"
+        },
+        {
+          "type": "file",
+          "path": "{home}/.chipblocks/user-templates.json",
+          "json": [
+            {
+              "at": "templates[0].name",
+              "eq": "UicLed"
+            },
+            {
+              "at": "templates[0].circuit.nodes.length",
+              "eq": 6
+            }
+          ],
+          "id": "active-template"
+        }
+      ]
+    },
+    {
+      "id": "close-first-tab",
+      "title": "Closing the first tab restores the other file as the save destination",
+      "screen": "workspace",
+      "do": [
+        {
+          "click": "workspace.closeTab"
+        },
+        {
+          "waitReady": "workspace"
+        },
+        {
+          "macro": "placePart",
+          "with": {
+            "query": "resistor"
+          }
+        },
+        {
+          "waitFor": {
+            "type": "text",
+            "region": "workspace.status",
+            "matches": "— 1 component",
+            "id": "part-count"
+          }
+        },
+        {
+          "menu": "File ▸ Save Circuit"
+        }
+      ],
+      "expect": [
+        {
+          "type": "dialogs",
+          "kind": "save",
+          "count": 0,
+          "id": "save-dialogs"
+        },
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Other\\.chipblocks$",
+          "id": "active-filename"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Other.chipblocks",
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 1
+            }
+          ],
+          "id": "other-updated"
+        },
+        {
+          "type": "file",
+          "path": "{home}/Documents/UicLed.chipblocks",
+          "json": [
+            {
+              "at": "nodes.length",
+              "eq": 6
+            }
+          ],
+          "id": "original-untouched"
         }
       ]
     }

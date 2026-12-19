@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   app,
@@ -23,6 +23,7 @@ import { writeFileAtomic } from './atomic-write.ts'
 import { type CanvasLoadingItemId, canvasLoadingItems } from './canvas-menu.ts'
 import { planChipDescriptionRequest } from './chip-description.ts'
 import { type CircuitOpenDecision, decideCircuitOpen } from './circuit-open.ts'
+import { type CircuitSaveRequest, CircuitTabs, circuitPathBusy } from './circuit-tabs.ts'
 import { type ContentStore, createContentStore } from './content-store.ts'
 import { createChangeNotifier, watchContentHome } from './content-watch.ts'
 import { ContentLock } from './home-lock.ts'
@@ -101,13 +102,11 @@ const CHIP_DESCRIPTION_FILTERS = [
   { name: 'All files', extensions: ['*'] },
 ]
 
-/** The file the window is working on (drives plain Save + the window title). */
-let currentCircuitPath: string | null = null
-/** Whether the in-flight save request must re-ask for a location (Save As). */
-let pendingSaveAs = false
+let circuitTabs = new CircuitTabs()
 
-function setCircuitPath(window: BrowserWindow, path: string | null): void {
-  currentCircuitPath = path
+function updateCircuitTitle(window: BrowserWindow): void {
+  if (window.isDestroyed()) return
+  const path = circuitTabs.active?.path
   window.setTitle(path ? `ChipBlocks — ${basename(path)}` : 'ChipBlocks')
 }
 
@@ -121,19 +120,16 @@ function setCircuitPath(window: BrowserWindow, path: string | null): void {
  * looking at, over the top of the work already in it. The renderer now only listens in the tab on screen, and
  * these items go grey when there is no such tab, so the door is shut at both ends.
  */
-let circuitCanvasOpen = false
-
-function setCircuitCanvasOpen(open: boolean): void {
-  circuitCanvasOpen = open
-  const menu = Menu.getApplicationMenu()
-  if (menu === null) return
-  for (const { id, enabled } of canvasLoadingItems(open)) {
-    const item = menu.getMenuItemById(id)
-    if (item !== null) item.enabled = enabled
+function updateCanvasMenu(): void {
+  const file = Menu.getApplicationMenu()?.items.find((item) => item.label === 'File')
+  for (const item of file?.submenu?.items ?? []) {
+    if (item.type !== 'separator' && item.role !== 'quit') item.enabled = !!circuitTabs.active
   }
 }
 
 async function openCircuit(window: BrowserWindow): Promise<void> {
+  const tab = circuitTabs.active
+  if (!tab) return
   const picked = await dialog.showOpenDialog(window, {
     filters: CIRCUIT_FILTERS,
     properties: ['openFile'],
@@ -147,22 +143,24 @@ async function openCircuit(window: BrowserWindow): Promise<void> {
     dialog.showErrorBox('Could not open circuit', `Reading the file failed: ${String(error)}`)
     return
   }
-  // Both failures — not a circuit file, and too big to draw — are refused HERE, before the canvas hears
-  // about it and before the window is retitled for this file. The retitling is why the size check
-  // belongs in the main process and not only in the renderer: `setCircuitPath` makes this the file Save
-  // writes to, so a file refused AFTER the path was set would be quietly overwritten by whatever small
-  // circuit was already on the canvas the next time the user pressed Ctrl+S. A refusal must not cost the
-  // user the file it refused.
+  // Refuse invalid or oversized designs before changing the tab's save destination.
+  if (tab !== circuitTabs.active) return
   const decision = decideCircuitOpen(text)
   if (!decision.ok) {
     dialog.showErrorBox('Could not open circuit', decision.reason)
     return
   }
+  if (!circuitTabs.replace(tab.id, path)) {
+    dialog.showErrorBox('Could not open circuit', circuitPathBusy)
+    return
+  }
   window.webContents.send('file:opened', text)
-  setCircuitPath(window, path)
+  updateCircuitTitle(window)
 }
 
 async function importNetlist(window: BrowserWindow): Promise<void> {
+  const tab = circuitTabs.active
+  if (!tab) return
   // Several files at once, because a real Verilog design IS several files — a CPU core in one, the system
   // that instantiates it in another. Picking only the system file made the core look like a module nobody
   // defined, and the whole design was refused for a definition sitting in the folder beside it.
@@ -181,11 +179,15 @@ async function importNetlist(window: BrowserWindow): Promise<void> {
   }
   // The renderer parses the netlist and shows the conversion report. An import is a NEW unsaved
   // circuit (not the opened .chipblocks file), so clear the current path → Save asks for a location.
+  if (tab !== circuitTabs.active) return
   window.webContents.send('file:netlist-opened', files)
-  setCircuitPath(window, null)
+  circuitTabs.replace(tab.id, null)
+  updateCircuitTitle(window)
 }
 
 async function openBitstream(window: BrowserWindow): Promise<void> {
+  const tab = circuitTabs.active
+  if (!tab) return
   const picked = await dialog.showOpenDialog(window, {
     filters: BITSTREAM_FILTERS,
     properties: ['openFile'],
@@ -202,12 +204,14 @@ async function openBitstream(window: BrowserWindow): Promise<void> {
   // Bytes, not text: a bitstream is binary and utf8 decoding would corrupt it. The renderer decides what the
   // file IS — main deliberately does not validate here, because the renderer's refusal names the chip and says
   // which description file to go and find, which a native error box cannot.
+  if (tab !== circuitTabs.active) return
   window.webContents.send('file:bitstream-opened', {
     name: basename(path),
     bytes: new Uint8Array(bytes),
   })
   // A decoded chip file is a NEW unsaved circuit, not the currently-open .chipblocks file — same as an import.
-  setCircuitPath(window, null)
+  circuitTabs.replace(tab.id, null)
+  updateCircuitTitle(window)
 }
 
 /** Which of the three canvas-loading File items runs what. Keyed by the id the menu carries, so an item and
@@ -306,26 +310,26 @@ function registerSaveHandler(window: BrowserWindow): void {
   // removeHandler first so re-running createWindow (e.g. a macOS reactivate after all
   // windows have closed) can't throw "Attempted to register a second handler".
   ipcMain.removeHandler('file:save-data')
-  ipcMain.handle('file:save-data', async (_event, text: string): Promise<SaveDialogOutcome> => {
-    let path = pendingSaveAs ? null : currentCircuitPath
-    if (path === null) {
-      const picked = await dialog.showSaveDialog(window, {
-        filters: CIRCUIT_FILTERS,
-        defaultPath: currentCircuitPath ?? 'circuit.chipblocks',
-      })
-      if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true }
-      path = picked.filePath
-    }
-    try {
-      await writeFile(path, text, 'utf8')
-    } catch (error) {
-      const reason = `Writing the file failed: ${String(error)}`
-      dialog.showErrorBox('Could not save circuit', reason)
-      return { ok: false, reason }
-    }
-    setCircuitPath(window, path)
-    return { ok: true, path }
-  })
+  ipcMain.handle(
+    'file:save-data',
+    async (_event, text: string, request: CircuitSaveRequest): Promise<SaveDialogOutcome> => {
+      try {
+        const result = await circuitTabs.save(request, text, async (defaultPath) => {
+          const picked = await dialog.showSaveDialog(window, {
+            filters: CIRCUIT_FILTERS,
+            defaultPath,
+          })
+          return picked.canceled ? undefined : picked.filePath
+        })
+        if (result.ok) updateCircuitTitle(window)
+        return result
+      } catch (error) {
+        const reason = `Writing the file failed: ${String(error)}`
+        dialog.showErrorBox('Could not save circuit', reason)
+        return { ok: false, reason }
+      }
+    },
+  )
 }
 
 /**
@@ -428,14 +432,28 @@ function registerExportHandlers(window: BrowserWindow): void {
  *  which RETURN content to the renderer instead of pushing it onto the one canvas like the menu does).
  *  Same decision as the menu's, from the same function — a project too big to draw is refused before a
  *  tab is opened for it, and its `kind` tells the launcher to keep the entry rather than prune it. */
-async function readCircuitAt(path: string): Promise<CircuitOpenDecision> {
+async function readCircuitAt(
+  path: string,
+): Promise<
+  | { ok: true; path: string; text: string; tabId: string }
+  | Extract<CircuitOpenDecision, { ok: false }>
+> {
   let text: string
   try {
     text = await readFile(path, 'utf8')
   } catch (error) {
-    return { ok: false, kind: 'unreadable', reason: `Reading the file failed: ${String(error)}` }
+    return {
+      ok: false,
+      kind: 'unreadable',
+      missing: isMissingFile(error),
+      reason: `Reading the file failed: ${String(error)}`,
+    }
   }
-  return decideCircuitOpen(text)
+  const read = decideCircuitOpen(text)
+  if (!read.ok) return read
+  const tabId = circuitTabs.open(path)
+  if (!tabId) return { ok: false, kind: 'unreadable', reason: circuitPathBusy }
+  return { ok: true, path, text: read.text, tabId }
 }
 
 /**
@@ -516,30 +534,31 @@ function registerCircuitOpenHandlers(window: BrowserWindow): void {
       dialog.showErrorBox('Could not open project', read.reason)
       return { ok: false }
     }
-    return { ok: true, path, text: read.text }
+    return read
   })
-  // A file this window opened but whose design never landed on the canvas — the user pressed Stop
-  // while it was still being drawn, and the canvas went back to what it was before.
-  //
-  // `openCircuit` sets the path at the moment it hands the text over, because that is what makes the
-  // window's Save write to the file the user opened. If the draw is then stopped, the canvas is the
-  // OLD design and the path is the NEW file, and a plain Ctrl+S would write one over the other with
-  // no dialog. So the renderer says the draw was abandoned and the window forgets the file, exactly
-  // as if it had never been opened. This project has already destroyed a project file by writing a
-  // canvas over it; a Stop must not be able to do the same.
+  // A stopped draw has restored the old design. Its tab must not overwrite the abandoned file.
   ipcMain.removeHandler('circuit:forget-path')
-  ipcMain.handle('circuit:forget-path', () => {
-    setCircuitPath(window, null)
+  ipcMain.handle('circuit:forget-path', (_event, tabId: string) => {
+    circuitTabs.replace(tabId, null)
+    updateCircuitTitle(window)
     return { ok: true }
   })
-  // Reopen a recent project by its known path (from the My Projects list). A missing/moved file
-  // returns ok:false with a reason so the launcher can prune the stale entry.
+  ipcMain.removeAllListeners('circuit:close-tab')
+  ipcMain.on('circuit:close-tab', (_event, tabId: string) => {
+    circuitTabs.close(tabId)
+    updateCircuitTitle(window)
+    updateCanvasMenu()
+  })
   ipcMain.removeHandler('circuit:read')
   ipcMain.handle('circuit:read', async (_event, path: string) => {
-    const read = await readCircuitAt(path)
-    return read.ok
-      ? { ok: true, path, text: read.text }
-      : { ok: false, kind: read.kind, reason: read.reason }
+    if (
+      typeof path !== 'string' ||
+      !isAbsolute(path) ||
+      !path.toLowerCase().endsWith('.chipblocks')
+    ) {
+      return { ok: false, kind: 'unreadable', reason: 'Choose a .chipblocks project file.' }
+    }
+    return readCircuitAt(path)
   })
 }
 
@@ -922,6 +941,10 @@ let menuThemeActive = 'midnight'
 let hoverHelpMode: 'full' | 'brief' | 'off' = 'full'
 
 function installMenu(window: BrowserWindow): void {
+  const requestSave = (saveAs: boolean) => {
+    const request = circuitTabs.requestSave(saveAs)
+    if (request) window.webContents.send('file:save-request', request)
+  }
   const sendGrid = (color: string) => window.webContents.send('settings:grid-color', color)
   const chooseHoverHelp = (mode: 'full' | 'brief' | 'off') => {
     hoverHelpMode = mode
@@ -935,7 +958,7 @@ function installMenu(window: BrowserWindow): void {
     {
       label: 'File',
       submenu: [
-        ...canvasLoadingItems(circuitCanvasOpen).map((item) => ({
+        ...canvasLoadingItems(!!circuitTabs.active).map((item) => ({
           ...item,
           ...(item.id === 'open-circuit' ? { accelerator: keybinds.openCircuit } : {}),
           click: () => void openCanvasLoad[item.id](window),
@@ -944,18 +967,12 @@ function installMenu(window: BrowserWindow): void {
         {
           label: 'Save Circuit',
           accelerator: keybinds.saveCircuit,
-          click: () => {
-            pendingSaveAs = false
-            window.webContents.send('file:save-request')
-          },
+          click: () => requestSave(false),
         },
         {
           label: 'Save Circuit As…',
           accelerator: keybinds.saveCircuitAs,
-          click: () => {
-            pendingSaveAs = true
-            window.webContents.send('file:save-request')
-          },
+          click: () => requestSave(true),
         },
         {
           label: 'Save as Template…',
@@ -1159,6 +1176,7 @@ function installMenu(window: BrowserWindow): void {
     menuThemes = themes
     menuThemeActive = active
     Menu.setApplicationMenu(Menu.buildFromTemplate(buildTemplate(themes, active)))
+    updateCanvasMenu()
   }
   // Build now with whatever the renderer last registered (a placeholder until then). The renderer
   // registers the real theme list and the saved hover-help choice on start-up.
@@ -1176,10 +1194,12 @@ function installMenu(window: BrowserWindow): void {
       apply(menuThemes, menuThemeActive)
     }
   })
-  ipcMain.removeAllListeners('window:circuit-canvas-open')
-  ipcMain.on('window:circuit-canvas-open', (_event, open: unknown) =>
-    setCircuitCanvasOpen(open === true),
-  )
+  ipcMain.removeAllListeners('window:select-circuit-tab')
+  ipcMain.on('window:select-circuit-tab', (_event, tabId: unknown) => {
+    circuitTabs.select(typeof tabId === 'string' && tabId ? tabId : null)
+    updateCircuitTitle(window)
+    updateCanvasMenu()
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,6 +1258,7 @@ function hardenNavigation(window: BrowserWindow, devUrl: string | undefined): vo
 }
 
 function createWindow(): void {
+  circuitTabs = new CircuitTabs()
   const window = new BrowserWindow({
     width: 1280,
     height: 860,
