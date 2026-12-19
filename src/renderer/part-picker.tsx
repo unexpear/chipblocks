@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { partHelpId, pickerSectionHelpId } from './help-text.ts'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { partHelpId, pickerSectionHelpId, resolveHelp } from './help-text.ts'
 import { PARTS } from './palette.tsx'
 import { categoryLabelOf, categoryOf, keywordsFor, orderedCategories } from './part-categories.ts'
 import { type SearchItem, searchParts } from './part-search.ts'
 import { DeviceGlyph } from './symbols.tsx'
-import { THEME } from './theme.ts'
 import { HelpTip } from './tooltip.tsx'
 import { getUserPartsSnapshot, subscribeUserParts } from './user-parts.ts'
 import type { WorkspaceMode } from './workspace.ts'
+import './part-picker.css'
 
 /**
  * Choose-a-Part pop-up (KiCad's "Choose Symbol" dialog, our version). A toolbar tool opens it; type
@@ -38,9 +38,7 @@ function Highlighted({ text, positions }: { text: string; positions: number[] })
       {Array.from(text).map((ch, i) =>
         marked.has(i) ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: character index is the stable identity here
-          <b key={i} style={{ color: THEME.accentBlue, fontWeight: 700 }}>
-            {ch}
-          </b>
+          <b key={i}>{ch}</b>
         ) : (
           // biome-ignore lint/suspicious/noArrayIndexKey: character index is the stable identity here
           <span key={i}>{ch}</span>
@@ -54,16 +52,25 @@ export function PartPicker({
   onPick,
   onClose,
   level,
+  light = false,
 }: {
   onPick: (definition: string) => void
   onClose: () => void
   level: WorkspaceMode
+  light?: boolean
 }) {
   const [query, setQuery] = useState('')
   const [sel, setSel] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const rowsRef = useRef<HTMLDivElement>(null)
-  useEffect(() => inputRef.current?.focus(), [])
+  const listId = useId()
+  useEffect(() => {
+    const previous = document.activeElement
+    inputRef.current?.focus()
+    return () => {
+      if (previous instanceof HTMLElement) previous.focus()
+    }
+  }, [])
 
   // Every placeable part, once: the built-ins plus catalog + user-authored parts from the live registry.
   const userParts = useSyncExternalStore(
@@ -140,20 +147,46 @@ export function PartPicker({
   const activeRowIndex = selectableRowIndices[selPos] ?? -1
   const activeRow = rows[activeRowIndex]
   const selectedDefinition = activeRow?.kind === 'part' ? activeRow.definition : undefined
-  const selectedLabel = activeRow?.kind === 'part' ? activeRow.label : undefined
-
-  // Keep the highlighted row in view as the selection moves.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-scroll whenever the active row moves
+  // A new search can replace every result without changing the selected index.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scrolling follows the active result
   useEffect(() => {
-    rowsRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' })
-  }, [activeRowIndex])
+    const list = rowsRef.current
+    if (!list) return
+    if (selPos === 0) list.scrollTop = 0
+    else list.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [selPos, rows])
 
   const place = (definition?: string) => {
     if (definition === undefined) return
     onPick(definition)
     onClose()
   }
-  const onKeyDown = (event: React.KeyboardEvent) => {
+  const clearSearch = () => {
+    setQuery('')
+    setSel(0)
+    inputRef.current?.focus()
+  }
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    event.stopPropagation()
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Tab') {
+      const controls = Array.from(
+        event.currentTarget.querySelectorAll<HTMLElement>('input, button:enabled'),
+      )
+      const index = controls.indexOf(event.target as HTMLElement)
+      const next = index + (event.shiftKey ? -1 : 1)
+      event.preventDefault()
+      controls[(next + controls.length) % controls.length]?.focus()
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      if (query) clearSearch()
+      else onClose()
+      return
+    }
+    // Let Enter activate Clear, Cancel, Close and Place when a button has focus.
+    if (event.target !== inputRef.current) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       if (count > 0) setSel((selPos + 1) % count) // wrap around, like a launcher
@@ -170,311 +203,160 @@ export function PartPicker({
     } else if (event.key === 'Enter') {
       event.preventDefault()
       place(selectedDefinition)
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      if (query) {
-        setQuery('') // first Esc clears the query, second closes
-        setSel(0) // back to the top, like the × clear button and typing do
-      } else onClose()
     }
   }
 
-  const listId = 'part-picker-list'
-
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: a modal backdrop click-to-close, standard
-    // biome-ignore lint/a11y/useKeyWithClickEvents: backdrop click-to-close; Escape handled by the keydown handler
-    <div
-      onClick={onClose}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.45)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 2000,
-        fontFamily: 'system-ui, sans-serif',
-      }}
-    >
+    // biome-ignore lint/a11y/noStaticElementInteractions: click outside the dialog to dismiss it
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the dialog handles Escape
+    <div className="cb-picker-backdrop" onClick={onClose}>
       <div
+        className="cb-picker"
+        data-light={light}
         role="dialog"
         aria-label="Choose a part"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={onKeyDown}
-        style={{
-          width: 620,
-          maxWidth: '92vw',
-          height: 460,
-          maxHeight: '88vh',
-          display: 'flex',
-          flexDirection: 'column',
-          background: THEME.surfacePanel,
-          border: `1px solid ${THEME.borderStrong}`,
-          borderRadius: 10,
-          boxShadow: '0 16px 48px rgba(0,0,0,0.5)',
-          overflow: 'hidden',
+        aria-modal="true"
+        data-modal="part-picker"
+        onClick={(event) => {
+          event.stopPropagation()
+          if (document.activeElement === document.body) inputRef.current?.focus()
         }}
+        onKeyDown={onKeyDown}
       >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            padding: '11px 14px',
-            borderBottom: `1px solid ${THEME.borderSubtle}`,
-          }}
-        >
-          <span style={{ fontSize: 14, fontWeight: 600, color: THEME.textPrimary }}>
-            Choose a part
-          </span>
-          <span
-            aria-live="polite"
-            style={{ marginLeft: 8, fontSize: 11.5, color: THEME.textMuted }}
-          >
-            {query ? `${count} of ${entries.length}` : `${entries.length} parts`}
+        <header>
+          <h2>Choose a part</h2>
+          <span aria-live="polite">
+            {query.trim() ? `${count} of ${entries.length}` : `${entries.length} parts`}
           </span>
           <HelpTip helpId="picker.cancel">
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              style={{
-                marginLeft: 'auto',
-                border: 'none',
-                background: 'transparent',
-                color: THEME.textMuted,
-                fontSize: 18,
-                cursor: 'pointer',
-                lineHeight: 1,
-              }}
-            >
+            <button type="button" onClick={onClose} aria-label="Close">
               ×
             </button>
           </HelpTip>
-        </div>
+        </header>
 
-        <div style={{ padding: '10px 14px 6px', position: 'relative' }}>
-          <HelpTip helpId="picker.search">
-            <input
-              ref={inputRef}
-              type="text"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value)
-                setSel(0)
-              }}
-              placeholder="Search parts… (try “mosfet”, “adder”, “fpga”)"
-              aria-label="Search parts"
-              role="combobox"
-              aria-expanded
-              aria-controls={listId}
-              aria-activedescendant={
-                selectedDefinition ? `part-picker-row-${selectedDefinition}` : undefined
-              }
-              style={{
-                width: '100%',
-                boxSizing: 'border-box',
-                padding: '8px 30px 8px 11px',
-                borderRadius: 7,
-                border: `1px solid ${THEME.borderStrong}`,
-                background: THEME.surfaceInput,
-                color: THEME.textPrimary,
-                fontSize: 13,
-                outline: 'none',
-              }}
-            />
-          </HelpTip>
-          {query ? (
+        <div className="picker-search">
+          <svg
+            aria-hidden="true"
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          >
+            <circle cx="6.5" cy="6.5" r="5" />
+            <path d="m10 10 4.5 4.5" />
+          </svg>
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value)
+              setSel(0)
+            }}
+            placeholder="Search parts by name or keyword"
+            aria-label="Search parts"
+            role="combobox"
+            aria-expanded
+            aria-autocomplete="list"
+            aria-controls={listId}
+            aria-describedby={`${listId}-keys`}
+            aria-activedescendant={
+              selectedDefinition ? `${listId}-row-${activeRowIndex}` : undefined
+            }
+          />
+          {query && (
             <HelpTip helpId="picker.clear">
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => {
-                  setQuery('')
-                  setSel(0)
-                  inputRef.current?.focus()
-                }}
-                style={{
-                  position: 'absolute',
-                  right: 22,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  border: 'none',
-                  background: 'transparent',
-                  color: THEME.textMuted,
-                  fontSize: 15,
-                  cursor: 'pointer',
-                  lineHeight: 1,
-                  padding: 2,
-                }}
-              >
+              <button type="button" aria-label="Clear search" onClick={clearSearch}>
                 ×
               </button>
             </HelpTip>
-          ) : null}
+          )}
         </div>
 
-        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-          <div
-            ref={rowsRef}
-            id={listId}
-            role="listbox"
-            aria-label="Parts"
-            style={{ flex: 1, minWidth: 0, overflowY: 'auto', padding: '4px 8px' }}
-          >
-            {count === 0 ? (
-              <div
-                style={{ padding: 24, textAlign: 'center', fontSize: 12.5, color: THEME.textMuted }}
-              >
-                No part matches “{query}”.
+        <div className="picker-body">
+          <div ref={rowsRef} id={listId} role="listbox" aria-label="Parts">
+            {count === 0 && (
+              <div className="picker-empty">
+                <strong>No part matches “{query}”.</strong>
+                Try a shorter name or clear the search to browse all parts.
               </div>
-            ) : (
-              rows.map((row, i) => {
-                if (row.kind === 'header') {
-                  return (
-                    <HelpTip
-                      key={`header-${row.id}`}
-                      helpId={pickerSectionHelpId(row.id)}
-                      name={row.label}
-                    >
-                      <div
-                        data-testid="part-picker-section"
-                        style={{
-                          fontSize: 10.5,
-                          fontWeight: 700,
-                          letterSpacing: 0.5,
-                          textTransform: 'uppercase',
-                          color: THEME.textMuted,
-                          padding: '9px 8px 3px',
-                        }}
-                      >
-                        {row.label}
-                      </div>
-                    </HelpTip>
-                  )
-                }
-                const active = i === activeRowIndex
+            )}
+            {rows.map((row, i) => {
+              if (row.kind === 'header') {
                 return (
                   <HelpTip
-                    key={row.definition}
-                    helpId={partHelpId(row.definition)}
+                    key={`header-${row.id}`}
+                    helpId={pickerSectionHelpId(row.id)}
                     name={row.label}
                   >
-                    {/* biome-ignore lint/a11y/useKeyWithClickEvents: a selectable list row, keyboard handled at the dialog */}
-                    <div
-                      id={`part-picker-row-${row.definition}`}
-                      role="option"
-                      aria-selected={active}
-                      aria-label={row.label}
-                      tabIndex={-1}
-                      data-active={active}
-                      onClick={() => {
-                        const pos = selectableRowIndices.indexOf(i)
-                        if (pos >= 0) setSel(pos)
-                      }}
-                      onDoubleClick={() => place(row.definition)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        padding: '4px 8px',
-                        borderRadius: 6,
-                        cursor: 'pointer',
-                        background: active ? THEME.surfaceActive : 'transparent',
-                      }}
-                    >
-                      <span
-                        aria-hidden
-                        style={{
-                          width: 40,
-                          height: 26,
-                          flex: 'none',
-                          overflow: 'hidden',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}
-                      >
-                        <span style={{ transform: 'scale(0.5)' }}>
-                          <DeviceGlyph definition={row.definition} />
-                        </span>
-                      </span>
-                      <span style={{ fontSize: 12.5, color: THEME.textPrimary }}>
-                        <Highlighted text={row.label} positions={row.highlight} />
-                      </span>
-                      <span style={{ marginLeft: 'auto', fontSize: 10.5, color: THEME.textFaint }}>
-                        {row.definition}
-                      </span>
+                    <div className="picker-group" data-testid="part-picker-section">
+                      {row.label}
                     </div>
                   </HelpTip>
                 )
-              })
-            )}
-          </div>
-
-          <div
-            style={{
-              width: 210,
-              flex: 'none',
-              borderLeft: `1px solid ${THEME.borderSubtle}`,
-              background: THEME.surfaceBase,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 10,
-              padding: 16,
-              textAlign: 'center',
-            }}
-          >
-            {selectedDefinition ? (
-              <>
-                <div style={{ transform: 'scale(1.4)' }}>
-                  <DeviceGlyph definition={selectedDefinition} />
-                </div>
-                <div style={{ fontSize: 14, fontWeight: 600, color: THEME.textPrimary }}>
-                  {selectedLabel}
-                </div>
-                <div style={{ fontSize: 11, color: THEME.textMuted }}>{selectedDefinition}</div>
-                {activeRow?.kind === 'part' ? (
-                  <div style={{ fontSize: 10.5, color: THEME.textFaint }}>
-                    {categoryLabelOf(categoryOf(selectedDefinition))}
+              }
+              const active = i === activeRowIndex
+              return (
+                <HelpTip key={row.definition} helpId={partHelpId(row.definition)} name={row.label}>
+                  {/* biome-ignore lint/a11y/useKeyWithClickEvents: combobox controls the active option */}
+                  <div
+                    id={`${listId}-row-${i}`}
+                    role="option"
+                    aria-selected={active}
+                    aria-label={row.label}
+                    tabIndex={-1}
+                    data-active={active}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setSel(selectableRowIndices.indexOf(i))
+                      inputRef.current?.focus()
+                    }}
+                    onDoubleClick={() => place(row.definition)}
+                  >
+                    <span className="picker-symbol" aria-hidden>
+                      <span>
+                        <DeviceGlyph definition={row.definition} />
+                      </span>
+                    </span>
+                    <span className="picker-label">
+                      <Highlighted text={row.label} positions={row.highlight} />
+                    </span>
+                    <span className="picker-id">{row.definition}</span>
                   </div>
-                ) : null}
-              </>
-            ) : (
-              <span style={{ fontSize: 12, color: THEME.textFaint }}>No part selected</span>
-            )}
+                </HelpTip>
+              )
+            })}
           </div>
+          {activeRow?.kind === 'part' && (
+            <div className="picker-preview">
+              <div className="picker-symbol" aria-hidden>
+                <span>
+                  <DeviceGlyph definition={activeRow.definition} />
+                </span>
+              </div>
+              <div>
+                <span className="picker-group">
+                  {categoryLabelOf(categoryOf(activeRow.definition))}
+                </span>
+                <h3>{activeRow.label}</h3>
+                <span className="picker-id">{activeRow.definition}</span>
+              </div>
+              <p>{resolveHelp(partHelpId(activeRow.definition))?.summary}</p>
+            </div>
+          )}
         </div>
 
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '10px 14px',
-            borderTop: `1px solid ${THEME.borderSubtle}`,
-          }}
-        >
-          <span style={{ fontSize: 11, color: THEME.textFaint }}>
-            ↑↓ move · Home/End jump · Enter or double-click to place · Esc to clear or close
+        <footer>
+          <span id={`${listId}-keys`}>
+            <kbd>↑</kbd> <kbd>↓</kbd> Move
+            <kbd>Enter</kbd> Place
+            <kbd>Esc</kbd> {query ? 'Clear' : 'Close'}
           </span>
           <HelpTip helpId="picker.cancel">
-            <button
-              type="button"
-              onClick={onClose}
-              style={{
-                marginLeft: 'auto',
-                padding: '7px 16px',
-                borderRadius: 7,
-                border: `1px solid ${THEME.borderStrong}`,
-                background: 'transparent',
-                color: THEME.textPrimary,
-                fontSize: 12.5,
-                cursor: 'pointer',
-              }}
-            >
+            <button type="button" onClick={onClose}>
               Cancel
             </button>
           </HelpTip>
@@ -484,23 +366,14 @@ export function PartPicker({
           >
             <button
               type="button"
+              className="picker-place"
               onClick={() => place(selectedDefinition)}
               disabled={selectedDefinition === undefined}
-              style={{
-                padding: '7px 18px',
-                borderRadius: 7,
-                border: `1px solid ${THEME.accentBlue}`,
-                background: selectedDefinition ? THEME.accentBlueDeep : THEME.surfaceRaised,
-                color: selectedDefinition ? THEME.white : THEME.textMuted,
-                fontSize: 12.5,
-                fontWeight: 600,
-                cursor: selectedDefinition ? 'pointer' : 'default',
-              }}
             >
               Place
             </button>
           </HelpTip>
-        </div>
+        </footer>
       </div>
     </div>
   )

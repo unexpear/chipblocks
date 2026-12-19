@@ -10751,6 +10751,7 @@ function Canvas({
         ) : null}
         {pickerOpen ? (
           <PartPicker
+            light={light}
             onPick={placePart}
             onClose={() => setPickerOpen(false)}
             level={workspaceMode}

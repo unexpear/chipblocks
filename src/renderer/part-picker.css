@@ -1,0 +1,320 @@
+.cb-picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 55%);
+}
+.cb-picker {
+  --base: var(--surfaceBase);
+  --panel: var(--surfaceRaised);
+  --line: var(--borderSubtle);
+  --ink: var(--textBright);
+  --soft: var(--textSoft);
+  --accent: var(--accentBlue);
+  --tint: color-mix(in srgb, var(--accent) 14%, var(--panel));
+  display: flex;
+  flex-direction: column;
+  width: min(740px, 95vw);
+  height: min(550px, 93vh);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 16px 60px rgb(0 0 0 / 45%);
+  color: var(--ink);
+  background: var(--panel);
+  font:
+    13px / 1.45 system-ui,
+    sans-serif;
+}
+.cb-picker[data-light="true"] {
+  --base: #f4f6fa;
+  --panel: var(--white);
+  --line: #d2dae5;
+  --ink: #182536;
+  --soft: #4f6074;
+  --accent: #1f57a7;
+}
+.cb-picker :is(header, footer),
+.picker-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--soft);
+  font-size: 12px;
+}
+.cb-picker header {
+  padding: 12px 16px 10px;
+}
+.cb-picker :is(h2, h3) {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 630;
+  color: var(--ink);
+}
+.cb-picker button {
+  color: inherit;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 20px;
+  border-radius: 6px;
+  width: 26px;
+  height: 26px;
+}
+.cb-picker header button {
+  margin-left: auto;
+}
+.cb-picker button:enabled {
+  cursor: pointer;
+}
+.cb-picker button:enabled:is(:hover, :active) {
+  transform: none;
+  filter: none;
+  box-shadow: none;
+  background: var(--tint);
+  color: var(--ink);
+}
+.cb-picker button:focus-visible,
+.picker-search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.picker-search {
+  margin: 0 16px 14px;
+  padding: 4px 6px 4px 10px;
+  background: var(--base);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.picker-search input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ink);
+  font:
+    14px system-ui,
+    sans-serif;
+  outline: none;
+}
+.picker-search input::placeholder {
+  color: var(--soft);
+}
+.picker-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  border-block: 1px solid var(--line);
+}
+.cb-picker [role="listbox"] {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+}
+.picker-group {
+  color: var(--soft);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.cb-picker [role="listbox"] .picker-group {
+  padding: 8px 10px 4px;
+}
+.cb-picker [role="option"] {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px;
+  gap: 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+.cb-picker [role="option"]:hover {
+  background: var(--base);
+}
+.cb-picker [role="option"][aria-selected="true"] {
+  background: var(--tint);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.picker-label {
+  overflow-wrap: anywhere;
+}
+.picker-label b {
+  color: var(--accent);
+}
+.picker-id {
+  color: var(--soft);
+  font:
+    11px / 1.4 ui-monospace,
+    monospace;
+}
+.cb-picker [role="option"] .picker-id {
+  margin-left: auto;
+  max-width: 53%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.picker-symbol {
+  --textPrimary: var(--ink);
+  --surfaceRaised: var(--panel);
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  width: 40px;
+  height: 24px;
+}
+.picker-symbol > span {
+  display: flex;
+  flex: none;
+  transform: scale(0.5);
+}
+/* Authored symbols and ICs have their own viewBox, often much bigger than the standard 80×44. */
+.picker-symbol svg[viewBox] {
+  max-width: 80px;
+  max-height: 44px;
+}
+.picker-preview,
+.picker-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  text-align: center;
+  overflow-wrap: anywhere;
+  padding: 16px;
+  gap: 12px;
+  color: var(--soft);
+}
+.picker-empty strong {
+  color: var(--ink);
+}
+.picker-preview {
+  box-sizing: border-box;
+  width: 36%;
+  overflow: auto;
+  background: var(--base);
+  border-left: 1px solid var(--line);
+}
+.picker-preview .picker-symbol {
+  width: 100%;
+  height: 92px;
+  border-radius: 6px;
+  background:
+    radial-gradient(color-mix(in srgb, var(--soft) 20%, transparent) 1px, transparent 1px) center /
+    12px 12px;
+}
+.picker-preview .picker-symbol > span {
+  transform: scale(1.5);
+}
+.picker-preview h3 {
+  margin: 4px 0;
+}
+.picker-preview p {
+  margin: 0;
+  text-wrap: pretty;
+}
+.cb-picker footer {
+  justify-content: flex-end;
+  padding: 12px 16px;
+}
+.cb-picker footer > span:first-child {
+  margin-right: auto;
+}
+.cb-picker kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--base);
+  color: var(--ink);
+  font: inherit;
+}
+.cb-picker kbd:nth-child(n + 3) {
+  margin-left: 10px;
+}
+.cb-picker footer button {
+  width: auto;
+  height: 34px;
+  padding: 0 18px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font:
+    550 13px system-ui,
+    sans-serif;
+}
+.cb-picker .picker-place {
+  color: var(--base);
+  border-color: transparent;
+  background: var(--accent);
+}
+.cb-picker .picker-place:enabled:is(:hover, :active) {
+  color: var(--base);
+  background: color-mix(in srgb, var(--accent) 85%, var(--ink));
+}
+.cb-picker .picker-place:disabled {
+  color: var(--soft);
+  background: var(--base);
+}
+@media (max-width: 700px) {
+  .cb-picker [role="option"] .picker-id {
+    display: none;
+  }
+}
+@media (max-width: 550px), (max-height: 430px) {
+  .cb-picker header,
+  .cb-picker footer {
+    padding: 6px 12px;
+  }
+  .picker-search {
+    margin: 0 12px 10px;
+  }
+  .picker-preview p,
+  .cb-picker footer > span:first-child {
+    display: none;
+  }
+}
+@media (max-width: 550px) {
+  .picker-body {
+    flex-direction: column;
+  }
+  .picker-preview {
+    flex-direction: row;
+    justify-content: flex-start;
+    width: 100%;
+    border: none;
+    border-top: 1px solid var(--line);
+    padding: 6px 12px;
+    text-align: left;
+    gap: 8px;
+    max-height: 40%;
+  }
+  .picker-preview .picker-symbol {
+    width: 80px;
+    height: 44px;
+  }
+  .picker-preview .picker-symbol > span {
+    transform: none;
+  }
+  .picker-preview h3 {
+    font-size: 14px;
+    margin: 0;
+  }
+  .picker-preview .picker-group {
+    display: none;
+  }
+}
+@media (max-height: 350px) {
+  .picker-preview {
+    display: none;
+  }
+}

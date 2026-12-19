@@ -130,30 +130,42 @@ export type SearchResult = {
   score: number
 }
 
+function containsTerm(text: string, term: string): boolean {
+  // A single qualifier like the N in "N channel" must begin a word.
+  if (term.length === 1) return text.split(/[\s_-]/).some((word) => word.startsWith(term))
+  return text.includes(term)
+}
+
 /**
- * Rank items against a query. A hit on the visible LABEL is preferred (and highlighted); a hit only in
- * the hidden haystack (so "mosfet" finds "NMOS", "chip" finds the FPGA) still counts, at a discount and
- * with no highlight. Returns matches only, best first; ties keep the input order (a stable sort), so the
- * caller's category ordering survives.
+ * Each word may match the label or metadata in any order, so "NPN transistor" works even though
+ * the definition is transistor_bjt_npn. Keep fuzzy matching for single terms.
+ * In phrases require each word to occur intact so "NPN transistor" doesn't also return PNP.
  */
 export function searchParts(query: string, items: readonly SearchItem[]): SearchResult[] {
-  const q = query.trim()
+  const q = query.trim().toLowerCase()
+  const terms = q.split(/[\s-]+/).filter(Boolean)
+  if (q && !terms.length) terms.push(q)
+  const phrase = terms.length > 1
   const scored: (SearchResult & { order: number })[] = []
   items.forEach((item, order) => {
-    const onLabel = fuzzyScore(q, item.label)
-    if (onLabel) {
-      scored.push({
-        definition: item.definition,
-        highlight: onLabel.positions,
-        score: onLabel.score + 20,
-        order,
-      })
-      return
+    const label = item.label.toLowerCase()
+    const metadata = item.haystack.toLowerCase()
+    const positions = new Set<number>()
+    let score = phrase && label === q ? 40 : 0
+    for (const term of terms) {
+      const onLabel = !phrase || containsTerm(label, term) ? fuzzyScore(term, item.label) : null
+      if (onLabel) {
+        score += onLabel.score + 20
+        for (const pos of onLabel.positions) positions.add(pos)
+      } else {
+        if (phrase && !containsTerm(metadata, term)) return
+        const hidden = fuzzyScore(term, metadata)
+        if (!hidden) return
+        score += hidden.score
+      }
     }
-    const onHay = fuzzyScore(q, item.haystack)
-    if (onHay) {
-      scored.push({ definition: item.definition, highlight: [], score: onHay.score, order })
-    }
+    const highlight = [...positions].sort((a, b) => a - b)
+    scored.push({ definition: item.definition, highlight, score, order })
   })
   scored.sort((a, b) => b.score - a.score || a.order - b.order)
   return scored.map(({ order: _order, ...rest }) => rest)

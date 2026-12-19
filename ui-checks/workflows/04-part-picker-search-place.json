@@ -79,13 +79,51 @@
       ]
     },
     {
+      "id": "natural-search",
+      "title": "NPN transistor selects NPN even though the ID stores the words in reverse order",
+      "screen": "partPicker",
+      "do": { "fill": "partPicker.search", "value": "npn transistor" },
+      "expect": [
+        {
+          "type": "attr",
+          "sel": { "role": "option", "name": "NPN", "exact": true },
+          "name": "aria-selected",
+          "matches": "^true$",
+          "id": "npn-selected"
+        }
+      ]
+    },
+    {
+      "id": "enter-clears",
+      "title": "Tab to Clear and press Enter to resume browsing without placing",
+      "screen": "partPicker",
+      "do": [{ "press": "Tab" }, { "press": "Enter" }],
+      "expect": [
+        { "type": "focused", "sel": "partPicker.search", "id": "search-refocused" },
+        { "type": "value", "sel": "partPicker.search", "equals": "", "id": "empty-search" },
+        { "type": "count", "sel": "partPicker.sections", "min": 5, "id": "sections-back" }
+      ]
+    },
+    {
+      "id": "enter-cancels",
+      "title": "Tab to Cancel and press Enter without placing a part",
+      "screen": "workspace",
+      "do": [{ "press": "Tab" }, { "press": "Enter" }],
+      "expect": [
+        { "type": "absent", "sel": "partPicker.dialog", "id": "picker-closed" },
+        {
+          "type": "text",
+          "region": "workspace.status",
+          "matches": "— 0 components, 0 wires",
+          "id": "unchanged"
+        }
+      ]
+    },
+    {
       "id": "search-resist",
       "title": "Search 'resist' narrows the list (k of N, k < N) and resistor is listed",
       "screen": "partPicker",
-      "do": {
-        "fill": "partPicker.search",
-        "value": "resist"
-      },
+      "do": [{ "open": "partPicker" }, { "fill": "partPicker.search", "value": "resist" }],
       "expect": [
         {
           "type": "numbers",

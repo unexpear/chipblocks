@@ -6,6 +6,8 @@
  */
 
 import { describe, expect, test } from 'vitest'
+import { PARTS } from '../src/renderer/palette.tsx'
+import { categoryLabelOf, categoryOf, keywordsFor } from '../src/renderer/part-categories.ts'
 import { fuzzyScore, type SearchItem, searchParts } from '../src/renderer/part-search.ts'
 
 describe('fuzzyScore — subsequence matching', () => {
@@ -80,5 +82,40 @@ describe('searchParts — ranking a list', () => {
     // both NPN and NAND start with "N"; equal-ish label prefix — the one listed first stays first
     const r = searchParts('n', items).map((x) => x.definition)
     expect(r.indexOf('transistor_bjt_npn')).toBeLessThan(r.indexOf('logic_nand'))
+  })
+})
+
+describe('natural searches in the built-in palette', () => {
+  const items = PARTS.map(({ definition, label }) => ({
+    definition,
+    label,
+    haystack: `${definition} ${keywordsFor(definition)} ${categoryLabelOf(categoryOf(definition))}`,
+  }))
+
+  test.each([
+    ['NPN   transistor', 'transistor_bjt_npn'],
+    ['transistor npn', 'transistor_bjt_npn'],
+    ['n channel MOSFET', 'transistor_mosfet_nmos'],
+    ['P-channel mosfet', 'transistor_mosfet_pmos'],
+    ['DC voltage source', 'power_source'],
+    ['light emitting diode', 'led'],
+    ['operational amplifier', 'op_amp'],
+    ['adder full', 'logic_full_adder'],
+    ['seven-segment display', 'display_seven_segment'],
+    ['or gate', 'logic_or'],
+    ['hadd', 'logic_half_adder'],
+  ])('ranks %s first', (query, definition) => {
+    expect(searchParts(query, items)[0]?.definition).toBe(definition)
+  })
+
+  test('requires every qualifier and only highlights the visible words', () => {
+    const npn = searchParts('npn transistor', items)
+    expect(npn[0]?.highlight).toEqual([0, 1, 2])
+    expect(npn.map((hit) => hit.definition)).not.toContain('transistor_bjt_pnp')
+    expect(searchParts('n channel mosfet', items).map((hit) => hit.definition)).toEqual([
+      'transistor_mosfet_nmos',
+    ])
+    expect(searchParts('amp op', items)[0]?.highlight).toEqual([0, 1, 3, 4, 5])
+    expect(searchParts('npn battery', items)).toEqual([])
   })
 })
