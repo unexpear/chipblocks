@@ -75,7 +75,7 @@ import {
 } from './solver-budget.ts'
 import { NR_MAX_ITERATIONS } from './solver-constants.ts'
 import { SparseSession } from './sparse-linear.ts'
-import { STANDARD_AMBIENT_C } from './thermal-model.ts'
+import { acrossVolts, STANDARD_AMBIENT_C } from './thermal-model.ts'
 import {
   type TunnelDiodeParams,
   tunnelDiodeCompanion,
@@ -259,8 +259,8 @@ export type Solution = {
    * gate/source/drain). A two-terminal part is absent here: its `branches` current is the true
    * through-current on both terminals. Consumers (the board over-current DRC) read a pad's own
    * terminal current from here so a transistor's base/gate net is never charged its collector
-   * current, and its emitter/source net gets iE = iC + iB, not iC. Optional: the linear fast-path
-   * and the no-result early returns omit it (no transistors to itemize).
+   * current, and its emitter/source net gets iE = iC + iB, not iC. A loaded potentiometer
+   * also records both end currents and the wiper current at the solved track resistance.
    */
   terminalCurrents?: Map<string, Map<string, number>>
   /** The net id chosen as ground reference; undefined when status === 'no-ground'. */
@@ -1129,6 +1129,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
 
   // Branch currents (§18.6 sign convention).
   const branches = new Map<string, number>()
+  const terminalCurrents = new Map<string, Map<string, number>>()
   for (const inst of world.instances.values()) {
     if (
       inst.definition === 'resistor' ||
@@ -1146,10 +1147,23 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
       const a = inst.connects?.find((c) => c.terminal === 'terminal_a')?.net
       const w = inst.connects?.find((c) => c.terminal === 'wiper')?.net
       const b = inst.connects?.find((c) => c.terminal === 'terminal_b')?.net
-      if (seg !== null && w !== undefined && a !== undefined) {
-        branches.set(inst.id, ((nodes.get(a) ?? 0) - (nodes.get(w) ?? 0)) / seg.top)
-      } else if (seg !== null && w !== undefined && b !== undefined) {
-        branches.set(inst.id, ((nodes.get(b) ?? 0) - (nodes.get(w) ?? 0)) / seg.bottom)
+      const tap = w === undefined ? undefined : nodes.get(w)
+      if (seg === null || tap === undefined) continue
+      const voltsA = a === undefined ? undefined : nodes.get(a)
+      const voltsB = b === undefined ? undefined : nodes.get(b)
+      const ampsA = voltsA === undefined ? undefined : (voltsA - tap) / seg.top
+      const ampsB = voltsB === undefined ? undefined : (voltsB - tap) / seg.bottom
+      const branch = ampsA ?? ampsB
+      if (branch !== undefined) branches.set(inst.id, branch)
+      if (ampsA !== undefined && ampsB !== undefined) {
+        terminalCurrents.set(
+          inst.id,
+          new Map([
+            ['terminal_a', Math.abs(ampsA)],
+            ['terminal_b', Math.abs(ampsB)],
+            ['wiper', Math.abs(ampsA + ampsB)],
+          ]),
+        )
       }
     } else if (LIGHT_CURRENT_DEFINITIONS.has(inst.definition)) {
       // The device current IS the light-driven photocurrent it injects (the tiny
@@ -1282,9 +1296,6 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
     )
     branches.set(z.inst.id, conductance * z.vGuess + currentSource)
   }
-  // Per-terminal current magnitudes for the 3-terminal devices — the board over-current DRC needs
-  // to know what EACH pad carries, which the single collector/drain `branches` entry can't say.
-  const terminalCurrents = new Map<string, Map<string, number>>()
   // BJT: the collector current is the branch current we report (physical sign —
   // a PNP's conventional collector current flows out of the collector). iB / iE come from the same
   // solved operating point (iE = -(iC + iB) by KCL), stored per terminal for the board DRC.
@@ -2511,6 +2522,34 @@ export function potentiometerSegments(inst: Instance): { top: number; bottom: nu
     top: Math.max(total * p, POT_END_OHMS),
     bottom: Math.max(total * (1 - p), POT_END_OHMS),
   }
+}
+
+/** A loaded wiper splits the current, so the branch at end A only describes
+ * one segment. A rheostat has a single wired segment and uses its own V and I. */
+export function dcPowerWatts(
+  inst: Instance,
+  solution: Solution,
+  volts = acrossVolts(inst, solution),
+): number | undefined {
+  const branch = solution.branches.get(inst.id)
+  if (branch === undefined || volts === undefined) return
+  if (inst.definition !== 'potentiometer' || inst.connects?.length === 2)
+    return Math.abs(branch) * volts
+
+  // The caller can hold the nominal part after the thermal loop has changed its resistance.
+  const currents = solution.terminalCurrents?.get(inst.id)
+  const ampsA = currents?.get('terminal_a')
+  const ampsB = currents?.get('terminal_b')
+  if (ampsA === undefined || ampsB === undefined) return
+  const voltage = (terminal: string) => {
+    const net = inst.connects?.find((c) => c.terminal === terminal)?.net
+    return net === undefined ? undefined : solution.nodes.get(net)
+  }
+  const a = voltage('terminal_a')
+  const b = voltage('terminal_b')
+  const wiper = voltage('wiper')
+  if (a === undefined || b === undefined || wiper === undefined) return
+  return Math.abs(a - wiper) * ampsA + Math.abs(b - wiper) * ampsB
 }
 
 /**

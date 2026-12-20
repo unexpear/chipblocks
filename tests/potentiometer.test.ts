@@ -10,7 +10,13 @@
 import { describe, expect, test } from 'vitest'
 import type { Instance } from '../src/cross-fk-validator.ts'
 import { POT_END_OHMS, potentiometerSegments, type Solution, solveDC } from '../src/dc-solver.ts'
+import { solveElectroThermal } from '../src/electro-thermal.ts'
+import { checkOvertemperature } from '../src/failure-detector.ts'
+import { solveWithRelays } from '../src/relay.ts'
 import { type CanvasNode, canvasToWorld } from '../src/renderer/canvas-to-world.ts'
+import { monteCarloAnalysis } from '../src/renderer/monte-carlo.ts'
+import { partReadings } from '../src/renderer/part-readings.ts'
+import { worstCaseAnalysis } from '../src/renderer/worst-case.ts'
 import { solveTransient } from '../src/transient-solver.ts'
 
 const scalar = (amount: number, unit: string) => ({ value: { kind: 'scalar', amount, unit } })
@@ -120,7 +126,12 @@ describe('the unloaded divider (10 MΩ load ≈ ideal ratio)', () => {
       const world = dividerRig(p, 10e6)
       const solution = solveDC(world)
       expect(solution.status).toBe('solved')
-      expect(terminalVolts(world, solution, 'pot', 'wiper')).toBeCloseTo(expected, 2)
+      const tapVolts = terminalVolts(world, solution, 'pot', 'wiper') ?? Number.NaN
+      expect(tapVolts).toBeCloseTo(expected, 2)
+      // Include the end-stop resistance and the small amount drawn by the 10 MΩ probe.
+      const supplied = 12 * Math.abs(solution.branches.get('src') ?? Number.NaN)
+      const probeWatts = tapVolts ** 2 / 10e6
+      expect(partReadings(world, solution).get('pot')?.power).toBeCloseTo(supplied - probeWatts, 9)
     })
   }
 })
@@ -134,13 +145,52 @@ describe('the loaded divider sags like two real resistors', () => {
     expect(solution.status).toBe('solved')
     expect(terminalVolts(world, solution, 'pot', 'wiper')).toBeCloseTo(4.8, 6)
   })
+
+  test('self-heating and the temperature check use the power of both segments', () => {
+    const world = dividerRig(0.5, 10000)
+    const track = world.instances.get('pot')
+    if (!track?.parameters) throw new Error('Missing potentiometer')
+    track.parameters.thermal_resistance_junction_ambient = scalar(100, 'kelvin_per_watt')
+    track.parameters.max_operating_temperature = scalar(26.6, 'celsius')
+    const watts = (7.2 ** 2 + 4.8 ** 2) / 5000
+    const { solution, temperaturesC } = solveElectroThermal(world)
+    expect(temperaturesC.get('pot')).toBeCloseTo(25 + 100 * watts, 6)
+    expect(partReadings(world, solution).get('pot')?.temperatureC).toBeCloseTo(25 + 100 * watts, 6)
+    expect(checkOvertemperature(track, solution)).toBeNull()
+  })
+
+  test('a warm divider conserves power and uses the solved track resistance for margins', () => {
+    const world = dividerRig(0.5, 5000)
+    const track = world.instances.get('pot')
+    const load = world.instances.get('load')
+    if (!track?.parameters || !load?.parameters) throw new Error('Missing divider')
+    track.parameters.temperature_coefficient = scalar(0.002, 'per_kelvin')
+    track.parameters.power_rating = scalar(0.015, 'watt')
+    load.parameters.tolerance_percent = scalar(5, 'percent')
+    const solve = (w: typeof world) => solveWithRelays(w, { projectAmbientC: 75 })
+    const { solution } = solve(world)
+    const readings = partReadings(world, solution)
+    const watts =
+      (readings.get('src')?.power ?? Number.NaN) - (readings.get('load')?.power ?? Number.NaN)
+    expect(readings.get('pot')?.power).toBeCloseTo(watts, 10)
+    // The 10 kΩ track is now 11 kΩ. The lower segment carries less than the source current.
+    const tap = terminalVolts(world, solution, 'pot', 'wiper') ?? Number.NaN
+    const currents = solution.terminalCurrents?.get('pot')
+    expect(currents?.get('terminal_a')).toBeCloseTo((12 - tap) / 5500, 10)
+    expect(currents?.get('terminal_b')).toBeCloseTo(tap / 5500, 10)
+    expect(currents?.get('wiper')).toBeCloseTo(tap / 5000, 10)
+    const result = worstCaseAnalysis(world, solve, 75)
+    const power = result.entries.find((e) => e.partId === 'pot' && e.quantity === 'power')
+    expect(power?.nominal).toBeCloseTo(watts, 10)
+    expect(power?.exceedsRating).toBe(false)
+    expect(
+      monteCarloAnalysis(world, solve, { samples: 4, random: () => 0.5 }, 75).failedBoards,
+    ).toBe(0)
+  })
 })
 
-/**
- * 12 V → pot terminal_a; wiper → load → ground; terminal_b LEFT FLOATING. The
- * pot is now a two-terminal rheostat: only the a→wiper segment is in the loop.
- */
-function rheostatRig(wiper: number, loadOhms: number) {
+/** 12 V → one end of the track, wiper → load → ground. The other end floats. */
+function rheostatRig(wiper: number, loadOhms: number, end = 'terminal_a') {
   const nodes: CanvasNode[] = [
     {
       id: 'src',
@@ -159,7 +209,7 @@ function rheostatRig(wiper: number, loadOhms: number) {
     { id: 'gnd', definition: 'ground' },
   ]
   const edges = [
-    { source: 'src', sourceHandle: 'terminal_positive', target: 'pot', targetHandle: 'terminal_a' },
+    { source: 'src', sourceHandle: 'terminal_positive', target: 'pot', targetHandle: end },
     { source: 'pot', sourceHandle: 'wiper', target: 'load', targetHandle: 'terminal_a' },
     {
       source: 'load',
@@ -178,6 +228,15 @@ function rheostatRig(wiper: number, loadOhms: number) {
 }
 
 describe('the rheostat (wiper + one end, the other floating)', () => {
+  test.each([
+    ['terminal_a', 2500],
+    ['terminal_b', 7500],
+  ] as const)('only the connected segment at %s dissipates power', (end, ohms) => {
+    const world = rheostatRig(0.25, 5000, end)
+    const watts = (12 / (ohms + 5000)) ** 2 * ohms
+    expect(partReadings(world, solveDC(world)).get('pot')?.power).toBeCloseTo(watts, 8)
+  })
+
   test('the a→wiper segment is in series with the load: I = 12 / (R_top + R_load)', () => {
     // p 0.5 → R_top 5 kΩ; with a 5 kΩ load, I = 12 / 10 kΩ = 1.2 mA.
     const world = rheostatRig(0.5, 5000)

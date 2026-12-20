@@ -1,6 +1,7 @@
 import type { Instance, World } from '../cross-fk-validator.ts'
 import { crtParamsFromInstance, deflectionFraction, gridBrightness } from '../crt-model.ts'
 import {
+  dcPowerWatts,
   potentiometerSegments,
   resolveMosfet,
   resolveShockleyLed,
@@ -45,7 +46,6 @@ import {
   motorParamsFromInstance,
   motorSteadyState,
 } from '../motor-model.ts'
-import { acrossVolts } from '../thermal-model.ts'
 import { awgAreaM2 } from '../wire-gauge.ts'
 import { formatEng } from './units.ts'
 
@@ -278,14 +278,10 @@ export function buildMathView(
   let maxPower = 0
   let maxPowerId = ''
   for (const inst of world.instances.values()) {
-    const branch = solution.branches.get(inst.id)
-    const volts = acrossVolts(inst, solution)
-    if (branch !== undefined && volts !== undefined) {
-      const p = Math.abs(branch * volts)
-      if (p > maxPower) {
-        maxPower = p
-        maxPowerId = inst.id
-      }
+    const watts = dcPowerWatts(inst, solution)
+    if (watts !== undefined && watts > maxPower) {
+      maxPower = watts
+      maxPowerId = inst.id
     }
   }
   if (maxAbsAmps > 0) {

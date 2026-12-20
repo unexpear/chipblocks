@@ -24,7 +24,7 @@
  */
 
 import type { Instance, World } from './cross-fk-validator.ts'
-import type { Solution } from './dc-solver.ts'
+import { dcPowerWatts, type Solution } from './dc-solver.ts'
 import { readEnumParam, readScalarParam } from './instance-params.ts'
 import {
   acrossVolts,
@@ -566,12 +566,8 @@ export function checkOvertemperature(
 
   let temperature = solvedTemperaturesC?.get(inst.id)
   if (temperature === undefined) {
-    const branch = solution.branches.get(inst.id)
-    if (branch === undefined) return null
-    const volts = acrossVolts(inst, solution)
-    if (volts === undefined) return null
-
-    const watts = Math.abs(branch) * volts
+    const watts = dcPowerWatts(inst, solution)
+    if (watts === undefined) return null
     // A part can declare its own local ambient (a thermistor placed in a hot spot);
     // otherwise it sits in the board-wide ambient; with neither, the 25 °C baseline.
     const ambient =

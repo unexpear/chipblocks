@@ -20,11 +20,17 @@
 
 import type { Instance, World } from './cross-fk-validator.ts'
 import { solveDCRobust } from './dc-robust.ts'
-import { dcRan, dcRefused, type Solution, type SolveOptions, solveDC } from './dc-solver.ts'
+import {
+  dcPowerWatts,
+  dcRan,
+  dcRefused,
+  type Solution,
+  type SolveOptions,
+  solveDC,
+} from './dc-solver.ts'
 import { readScalarParam } from './instance-params.ts'
 import { solveDeadline } from './solver-budget.ts'
 import {
-  acrossVolts,
   bulbFilamentTemperatureC,
   junctionTemperature,
   STANDARD_AMBIENT_C,
@@ -215,14 +221,9 @@ function computeTemperatures(
     // not the linear T = ambient + P·θ_JA. (Self-limiting — T grows as P^¼ — which is
     // also what keeps this fixed-point loop convergent for so steep an R(T).)
     if (inst.definition === 'incandescent_bulb') {
-      const branch = solution.branches.get(inst.id)
-      const volts = acrossVolts(inst, solution)
-      if (branch !== undefined && volts !== undefined) {
-        const t = bulbFilamentTemperatureC(
-          inst,
-          Math.abs(branch) * volts,
-          ambientOf(inst, projectAmbientC),
-        )
+      const watts = dcPowerWatts(inst, solution)
+      if (watts !== undefined) {
+        const t = bulbFilamentTemperatureC(inst, watts, ambientOf(inst, projectAmbientC))
         if (t !== undefined) temperatures.set(inst.id, t)
       }
       continue
@@ -236,16 +237,9 @@ function computeTemperatures(
       if (placed !== undefined) temperatures.set(inst.id, placed)
       continue
     }
-    const branch = solution.branches.get(inst.id)
-    if (branch === undefined) continue
-
-    const volts = acrossVolts(inst, solution)
-    if (volts === undefined) continue
-
-    temperatures.set(
-      inst.id,
-      junctionTemperature(Math.abs(branch) * volts, thetaJa, ambientOf(inst, projectAmbientC)),
-    )
+    const watts = dcPowerWatts(inst, solution)
+    if (watts === undefined) continue
+    temperatures.set(inst.id, junctionTemperature(watts, thetaJa, ambientOf(inst, projectAmbientC)))
   }
   return temperatures
 }

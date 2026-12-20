@@ -1,6 +1,6 @@
 import type { World } from '../cross-fk-validator.ts'
 import { crtParamsFromInstance, deflectionFraction, gridBrightness } from '../crt-model.ts'
-import type { Solution } from '../dc-solver.ts'
+import { dcPowerWatts, type Solution } from '../dc-solver.ts'
 import {
   magneticPullForceNewtons,
   magnetomotiveForceAmpereTurns,
@@ -39,8 +39,8 @@ import { junctionCapacitance } from '../varactor-model.ts'
  *  - current = |branch current| (the solver's per-part branch).
  *  - voltage = |V across the part's terminal pair| (two-terminal parts; a
  *    transistor reads its conducting pair — V_CE for a BJT, V_DS for a MOSFET).
- *  - power   = current × voltage (dissipated for a resistor/LED; delivered for a
- *    source — the sign/direction is implied by the part).
+ *  - power   = current × voltage for one branch, summed over both track
+ *    segments for a potentiometer.
  *  - temperatureC = the part's real temperature from the electro-thermal solve
  *    (its ambient — own or the board's — plus P·θ_JA self-heating), for parts
  *    that declare a thermal resistance, with the declared max alongside so the
@@ -95,8 +95,9 @@ export function partReadings(
     const volts = acrossVolts(inst, solution)
     if (volts !== undefined) reading.voltage = volts
 
-    if (reading.current !== undefined && reading.voltage !== undefined) {
-      reading.power = reading.current * reading.voltage
+    const watts = dcPowerWatts(inst, solution, volts)
+    if (watts !== undefined) {
+      reading.power = watts
       // The part's real temperature from the electro-thermal solve. When no solve
       // temperature is supplied (an analysis pass, or a bare solveDC) it falls back to
       // the same law the solve would use, at the SAME ambient precedence: own
