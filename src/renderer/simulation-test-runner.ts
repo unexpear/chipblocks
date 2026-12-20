@@ -18,7 +18,7 @@ import {
 import { solveDeadline } from '../solver-budget.ts'
 import { blockSemanticProblems } from './block-semantics.ts'
 import type { BlockData } from './blocks.ts'
-import { MAX_TRACE_CYCLES, runTrace } from './run-trace.ts'
+import { invalidTraceInput, MAX_TRACE_CYCLES, runTrace } from './run-trace.ts'
 import {
   acTestSignals,
   dcTestSignals,
@@ -256,14 +256,12 @@ export function runDigitalTestCopy(
     const trace = runTrace(block, cycles, held)
     if (!trace || trace.cycles.length !== cycles)
       return failure('incomplete-trace', 'The digital trace did not cover the requested run.')
-    for (const [name, value] of inputs) {
-      const signal = trace.inputs.find((input) => input.name === name)
-      if (!signal || value >= 2 ** signal.bits.length)
-        return failure(
-          'invalid-digital-signal',
-          `Input ${name} is absent or the value does not fit its unsigned bit width.`,
-        )
-    }
+    const invalidInput = invalidTraceInput(trace.inputs, inputs)
+    if (invalidInput !== undefined)
+      return failure(
+        'invalid-digital-signal',
+        `Input ${invalidInput} is absent or the value does not fit its unsigned bit width.`,
+      )
     const signals = digitalTestSignals(trace, blockId, provenance)
     return {
       ...evaluateAssertions(assertions, signals),

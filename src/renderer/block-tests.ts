@@ -1,5 +1,11 @@
 import type { BlockData, BlockTestCase } from './blocks.ts'
-import { MAX_TRACE_CYCLES, runTrace, type TraceInputs, type TraceResult } from './run-trace.ts'
+import {
+  invalidTraceInput,
+  MAX_TRACE_CYCLES,
+  runTrace,
+  type TraceInputs,
+  type TraceResult,
+} from './run-trace.ts'
 
 export type BlockTestFailure = {
   cycle: number
@@ -28,11 +34,11 @@ export function createBlockTestCase(
   cycles: number,
   inputs: TraceInputs,
 ): BlockTestCase | null {
-  if (!validCycles(cycles) || [...inputs.values()].some((value) => !Number.isSafeInteger(value)))
-    return null
+  if (!validCycles(cycles)) return null
   const trace = runTrace(block, cycles, inputs)
   if (
     trace === null ||
+    invalidTraceInput(trace.inputs, inputs) !== undefined ||
     trace.cycles.length !== cycles ||
     trace.outputs.length === 0 ||
     trace.cycles.some((cycle) => !cycle.settled)
@@ -65,14 +71,8 @@ export function runBlockTest(block: BlockData, test: BlockTestCase): BlockTestRe
       'cycles',
       `Choose a whole cycle count from 1 to ${MAX_TRACE_CYCLES}; no truncation is allowed.`,
     )
-  for (const [signal, value] of Object.entries(test.inputs)) {
-    if (!Number.isSafeInteger(value))
-      return invalid(
-        signal,
-        'Set this digital input to a finite safe integer before running the test.',
-      )
-  }
-  const trace = runTrace(block, test.cycles, traceInputs(test.inputs))
+  const inputs = traceInputs(test.inputs)
+  const trace = runTrace(block, test.cycles, inputs)
   if (trace === null) {
     return {
       test,
@@ -82,6 +82,12 @@ export function runBlockTest(block: BlockData, test: BlockTestCase): BlockTestRe
     }
   }
 
+  const invalidInput = invalidTraceInput(trace.inputs, inputs)
+  if (invalidInput !== undefined)
+    return invalid(
+      invalidInput,
+      `Input ${invalidInput} is missing or outside its unsigned bit width.`,
+    )
   const failures: BlockTestFailure[] = []
   if (trace.cycles.length !== test.cycles || trace.outputs.length === 0)
     return invalid(

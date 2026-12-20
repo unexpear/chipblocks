@@ -6,12 +6,20 @@
  * clocking the real gates — nothing here fakes a value.
  */
 
-import { type JSX, useEffect, useMemo, useState } from 'react'
+import { type JSX, useMemo, useState } from 'react'
+import { BLOCK_TEST_MAX_COUNT, readSavedBlockTests } from './block-persistence.ts'
+import { blockSemanticProblems } from './block-semantics.ts'
 import { type BlockTestResult, createBlockTestCase, runBlockTests } from './block-tests.ts'
 import type { BlockData, BlockTestCase } from './blocks.ts'
 import { buildTraceCausalReplay } from './causal-replay.ts'
 import { CausalReplayPanel } from './causal-replay-panel.tsx'
-import { type Anomaly, runTrace, type TraceResult } from './run-trace.ts'
+import {
+  type Anomaly,
+  invalidTraceInput,
+  MAX_TRACE_CYCLES,
+  runTrace,
+  type TraceResult,
+} from './run-trace.ts'
 import { buildLogicHarness } from './verilog-debug.ts'
 import { WhyPanel } from './why-panel.tsx'
 
@@ -50,35 +58,56 @@ export function TraceInspector({
   onTestsChange?: (blockId: string, tests: BlockTestCase[]) => void
 }): JSX.Element {
   const [sel, setSel] = useState(0)
+  const chosen = blocks[Math.min(sel, blocks.length - 1)]
+  const chosenBlock = chosen?.block
+  const chosenId = chosen?.id
+  const savedTests = chosenBlock?.tests ?? []
   const [cycles, setCycles] = useState(32)
   const [inputVals, setInputVals] = useState<Map<string, number>>(new Map())
   const [result, setResult] = useState<TraceResult | null>(null)
-  const [testName, setTestName] = useState('Test 1')
+  const [testName, setTestName] = useState(`Test ${savedTests.length + 1}`)
+  const [saveError, setSaveError] = useState('')
   const [testResults, setTestResults] = useState<BlockTestResult[]>([])
 
-  const chosen = blocks[Math.min(sel, blocks.length - 1)]
-  // Key on the block's stable node id, NOT the `chosen` wrapper: App rebuilds the blocks list (new wrapper
-  // objects) on every canvas change, so keying on the object would recompile the harness AND wipe the user's
-  // held inputs on any unrelated edit while the panel is open. The id only changes when they pick a new block.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the stable block id by design
-  const harness = useMemo(() => (chosen ? buildLogicHarness(chosen.block) : null), [chosen?.id])
-
-  // Reset the held inputs + clear the last run only when the chosen design actually changes (its id).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the stable block id by design
-  useEffect(() => {
+  // Saving a test or moving a node preserves these immutable circuit arrays. Editing
+  // a port or a nested part can change them even when the instance id stays the same.
+  const [previous, setPrevious] = useState(chosen)
+  if (
+    previous?.id !== chosenId ||
+    previous?.block.ports !== chosenBlock?.ports ||
+    previous?.block.nodes !== chosenBlock?.nodes ||
+    previous?.block.edges !== chosenBlock?.edges
+  ) {
+    setPrevious(chosen)
     setInputVals(new Map())
     setResult(null)
     setTestResults([])
-    setTestName(`Test ${(chosen?.block.tests?.length ?? 0) + 1}`)
-  }, [chosen?.id])
-
-  const run = () => {
-    if (chosen) setResult(runTrace(chosen.block, cycles, inputVals))
+    setSaveError('')
+    setTestName(`Test ${savedTests.length + 1}`)
   }
 
-  const savedTests = chosen?.block.tests ?? []
+  const { harness, problem } = useMemo(() => {
+    if (!chosenBlock || !chosenId) return { harness: null, problem: '' }
+    const error = blockSemanticProblems(chosenBlock, chosenId)[0]
+    if (error) return { harness: null, problem: error }
+    const harness = buildLogicHarness(chosenBlock)
+    return { harness, problem: harness ? '' : 'Trace needs both an input and an output.' }
+  }, [chosenBlock, chosenId])
+  const invalidSignal = invalidTraceInput(harness?.inputSignals ?? [], inputVals)
+  const inputError =
+    !Number.isInteger(cycles) || cycles < 1 || cycles > MAX_TRACE_CYCLES
+      ? `Enter a whole cycle count from 1 to ${MAX_TRACE_CYCLES}.`
+      : invalidSignal !== undefined
+        ? `Enter a whole number in the allowed range for ${invalidSignal}.`
+        : ''
+  const full = savedTests.length >= BLOCK_TEST_MAX_COUNT
+
+  const run = () => {
+    if (chosen && harness && !inputError) setResult(runTrace(chosen.block, cycles, inputVals))
+  }
+
   const saveTest = () => {
-    if (!chosen || !onTestsChange) return
+    if (!chosen || !onTestsChange || !harness || inputError || full) return
     const test = createBlockTestCase(
       chosen.block,
       `${chosen.id}-test-${Date.now()}`,
@@ -86,8 +115,16 @@ export function TraceInspector({
       cycles,
       inputVals,
     )
-    if (!test) return
+    if (!test) {
+      setSaveError('Cannot save a test without a complete run and settled outputs.')
+      return
+    }
     const next = [...savedTests, test]
+    if (!readSavedBlockTests(next)) {
+      setSaveError('This vector does not fit the saved block format.')
+      return
+    }
+    setSaveError('')
     onTestsChange(chosen.id, next)
     setTestResults(runBlockTests(chosen.block, next))
     setTestName(`Test ${next.length + 1}`)
@@ -117,7 +154,7 @@ export function TraceInspector({
   }
 
   const resultByTest = useMemo(
-    () => new Map(testResults.map((testResult) => [testResult.test.id, testResult])),
+    () => new Map(testResults.map((testResult) => [testResult.test, testResult])),
     [testResults],
   )
 
@@ -126,8 +163,6 @@ export function TraceInspector({
     for (const a of result?.anomalies ?? []) if (!m.has(a.cycle)) m.set(a.cycle, a)
     return m
   }, [result])
-  const chosenBlock = chosen?.block
-  const chosenId = chosen?.id
   const chosenLabel = chosen?.label
   const replay = useMemo(() => {
     if (!result || !chosenBlock || !chosenId || !chosenLabel) return null
@@ -148,6 +183,7 @@ export function TraceInspector({
     boxSizing: 'border-box',
     display: 'flex',
     flexDirection: 'column',
+    color: 'var(--textPrimary)',
     background: 'var(--surfacePanel)',
     border: '1px solid var(--borderStrong)',
     borderRadius: 8,
@@ -184,6 +220,7 @@ export function TraceInspector({
         </span>
         <button
           type="button"
+          aria-label="Close trace"
           onClick={onClose}
           style={{
             background: 'transparent',
@@ -198,7 +235,15 @@ export function TraceInspector({
       </header>
 
       {blocks.length === 0 || !chosen ? (
-        <div style={{ padding: 16, color: 'var(--textSoft)', fontSize: 13, lineHeight: 1.6 }}>
+        <div
+          style={{
+            padding: 16,
+            color: 'var(--textSoft)',
+            fontSize: 13,
+            lineHeight: 1.6,
+            overflow: 'auto',
+          }}
+        >
           No clocked digital design on the canvas to trace. Drop a synthesized Verilog module (or a
           gate design with a clock), then reopen this.
         </div>
@@ -240,9 +285,13 @@ export function TraceInspector({
               <input
                 type="number"
                 min={1}
-                max={256}
-                value={cycles}
-                onChange={(e) => setCycles(Math.max(1, Math.min(256, Number(e.target.value) || 1)))}
+                max={MAX_TRACE_CYCLES}
+                value={Number.isNaN(cycles) ? '' : cycles}
+                onChange={(e) => {
+                  setCycles(e.target.valueAsNumber)
+                  setResult(null)
+                  setSaveError('')
+                }}
                 style={{
                   width: 60,
                   background: 'var(--surfaceInput)',
@@ -257,6 +306,7 @@ export function TraceInspector({
             <button
               type="button"
               onClick={run}
+              disabled={!harness || !!inputError}
               style={{
                 padding: '6px 14px',
                 borderRadius: 6,
@@ -268,7 +318,8 @@ export function TraceInspector({
                 fontWeight: 600,
               }}
             >
-              ▸ Run {harness?.clockPortId ? `${cycles} cycles` : 'settle'}
+              ▸ Run{' '}
+              {harness?.clockPortId ? (Number.isNaN(cycles) ? '' : `${cycles} cycles`) : 'settle'}
             </button>
           </div>
 
@@ -278,7 +329,8 @@ export function TraceInspector({
               {harness.inputSignals.map((sig) => {
                 // 2**n (not 1<<n): a 31+-bit shift overflows JS's 32-bit signed int, which would make wide
                 // input buses undrivable (a negative max).
-                const max = 2 ** sig.bits.length - 1
+                const max = Math.min(Number.MAX_SAFE_INTEGER, 2 ** sig.bits.length - 1)
+                const value = inputVals.get(sig.name) ?? 0
                 return (
                   <label key={sig.name} style={{ fontSize: 12, color: 'var(--textSoft)' }}>
                     {sig.name}{' '}
@@ -286,10 +338,12 @@ export function TraceInspector({
                       type="number"
                       min={0}
                       max={max}
-                      value={inputVals.get(sig.name) ?? 0}
+                      value={Number.isNaN(value) ? '' : value}
                       onChange={(e) => {
-                        const v = Math.max(0, Math.min(max, Number(e.target.value) || 0))
+                        const v = e.target.valueAsNumber
                         setInputVals((prev) => new Map(prev).set(sig.name, v))
+                        setResult(null)
+                        setSaveError('')
                       }}
                       style={{
                         width: 52,
@@ -308,6 +362,11 @@ export function TraceInspector({
             </div>
           )}
 
+          {(problem || inputError || saveError) && (
+            <div role="alert" style={{ color: 'var(--statusDanger)', fontSize: 12 }}>
+              {problem || inputError || saveError}
+            </div>
+          )}
           {(onTestsChange || savedTests.length > 0) && (
             <div
               style={{
@@ -342,20 +401,31 @@ export function TraceInspector({
                   <button
                     type="button"
                     onClick={saveTest}
-                    disabled={!harness}
+                    disabled={!harness || !!inputError || full}
                     style={testButtonStyle}
                   >
                     Save current vector
                   </button>
                 </div>
               ) : null}
+              {onTestsChange && full && (
+                <div role="status" style={{ color: 'var(--textSoft)', fontSize: 12 }}>
+                  This block has reached its limit of {BLOCK_TEST_MAX_COUNT} tests. Delete a test to
+                  save another.
+                </div>
+              )}
               {savedTests.length > 0 ? (
                 <>
-                  <button type="button" onClick={runSavedTests} style={testButtonStyle}>
+                  <button
+                    type="button"
+                    disabled={!harness}
+                    onClick={runSavedTests}
+                    style={testButtonStyle}
+                  >
                     Run saved tests
                   </button>
                   {savedTests.map((test) => {
-                    const testResult = resultByTest.get(test.id)
+                    const testResult = resultByTest.get(test)
                     return (
                       <div
                         key={test.id}
@@ -386,6 +456,7 @@ export function TraceInspector({
                         <button
                           type="button"
                           onClick={() => runSavedTest(test.id)}
+                          disabled={!harness}
                           style={testButtonStyle}
                         >
                           Run
@@ -467,7 +538,15 @@ function Results({
       )}
 
       {/* per-cycle table */}
-      <div style={{ overflow: 'auto', border: '1px solid var(--borderSubtle)', borderRadius: 6 }}>
+      <div
+        style={{
+          flexShrink: 0,
+          maxHeight: 'min(360px, 100%)',
+          overflow: 'auto',
+          border: '1px solid var(--borderSubtle)',
+          borderRadius: 6,
+        }}
+      >
         <table
           style={{
             borderCollapse: 'collapse',

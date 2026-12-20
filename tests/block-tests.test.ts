@@ -86,18 +86,44 @@ describe('block testbench', () => {
     expect(result.failures.some((failure) => failure.signal === 'out')).toBe(true)
   })
 
-  test('rejects non-finite or fractional digital inputs', () => {
-    for (const input of [Number.NaN, Infinity, 0.5]) {
-      const result = runBlockTest(NAND2_BLOCK, {
-        id: 'bad-input',
-        name: 'Bad input',
-        cycles: 1,
-        inputs: { a: input, b: 0 },
-        expected: { out: [1] },
-      })
-      expect(result.passed).toBe(false)
-      expect(result.failures[0]?.signal).toBe('a')
-    }
+  test.each([
+    Number.NaN,
+    Infinity,
+    0.5,
+    -1,
+    2,
+  ])('refuses %s on a one-bit input even when the output matches', (input) => {
+    const inputs = { a: input, b: 0 }
+    expect(
+      createBlockTestCase(NAND2_BLOCK, 'bad', 'Bad input', 1, new Map(Object.entries(inputs))),
+    ).toBeNull()
+    const result = runBlockTest(NAND2_BLOCK, {
+      id: 'bad-input',
+      name: 'Bad input',
+      cycles: 1,
+      inputs,
+      expected: { out: [1] },
+    })
+    expect(result.passed).toBe(false)
+    expect(result.failures[0]?.signal).toBe('a')
+  })
+
+  test('a renamed input invalidates a saved vector even if an omitted input would default to zero', () => {
+    const inputs = new Map([['a', 1]])
+    const saved = createBlockTestCase(NAND2_BLOCK, 'pin', 'A high', 1, inputs)
+    if (!saved) throw new Error('capture failed')
+    expect(saved.expected.out).toEqual([1])
+    const changed = structuredClone(NAND2_BLOCK)
+    const port = changed.ports.find((candidate) => candidate.id === 'a')
+    if (!port) throw new Error('missing input')
+    port.id = 'renamed'
+    expect(createBlockTestCase(changed, 'pin', 'A high', 1, inputs)).toBeNull()
+    const result = runBlockTest(changed, saved)
+    expect(result.passed).toBe(false)
+    expect(result.failures[0]).toMatchObject({
+      signal: 'a',
+      reason: expect.stringContaining('missing'),
+    })
   })
 
   test('captures a repeatable expected waveform from the real logic trace', () => {

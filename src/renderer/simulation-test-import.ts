@@ -1,5 +1,5 @@
 import type { BlockData, BlockTestCase } from './blocks.ts'
-import { MAX_TRACE_CYCLES } from './run-trace.ts'
+import { invalidTraceInput, MAX_TRACE_CYCLES } from './run-trace.ts'
 import { type SavedSimulationTest, validateSimulationTests } from './simulation-test-suite.ts'
 import { buildLogicHarness } from './verilog-debug.ts'
 
@@ -30,11 +30,12 @@ export function importBlockTest(
       ok: false,
       reason: 'Every current output needs exactly one valid unsigned expectation per cycle.',
     }
-  for (const [name, value] of Object.entries(test.inputs)) {
-    const signal = harness.inputSignals.find((input) => input.name === name)
-    if (!signal || !Number.isSafeInteger(value) || value < 0 || value >= 2 ** signal.bits.length)
-      return { ok: false, reason: `Input ${name} is missing or outside its unsigned bit width.` }
-  }
+  const invalidInput = invalidTraceInput(harness.inputSignals, Object.entries(test.inputs))
+  if (invalidInput !== undefined)
+    return {
+      ok: false,
+      reason: `Input ${invalidInput} is missing or outside its unsigned bit width.`,
+    }
   const id = `block-test:${JSON.stringify([blockId, test.id])}`
   const candidate: SavedSimulationTest = {
     version: 1,

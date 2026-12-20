@@ -61,6 +61,20 @@ export type TraceResult = {
 /** Constant input values to hold across the whole run, by signal name (LSB→bit0). Missing inputs = 0. */
 export type TraceInputs = Map<string, number>
 
+/** The trace engine defaults omitted inputs to zero. Explicit inputs must still exist and fit. */
+export function invalidTraceInput(
+  signals: readonly DebugSignal[],
+  inputs: Iterable<[string, number]>,
+): string | undefined {
+  const widths = new Map(signals.map((signal) => [signal.name, signal.bits.length]))
+  for (const [name, value] of inputs) {
+    const width = widths.get(name)
+    if (width === undefined || !Number.isSafeInteger(value) || value < 0 || value >= 2 ** width)
+      return name
+  }
+  return undefined
+}
+
 export { BLOCK_TEST_MAX_CYCLES as MAX_TRACE_CYCLES } from './block-persistence.ts'
 
 const readSignal = (last: LogicResult, sig: DebugSignal): number | undefined =>
