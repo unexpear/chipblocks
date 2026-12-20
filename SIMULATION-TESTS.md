@@ -21,6 +21,45 @@ an object does not. Voltage and AC output probes follow saved terminal identitie
 not regenerated internal net numbers; deleting a probed terminal requires repairing
 the check rather than silently pointing it somewhere else.
 
+## Reuse an analog check in another project
+
+1. In a blank circuit, choose **Add Part → RC LPF**. Open **Tools → Tests and preflight →
+   Electrical checks on a block**. Choose the filter and name the check.
+2. Choose **Frequency response**. Use the `in`, `out` and `gnd` pins, a 0 V bias,
+   a 1 MΩ load and 1,000 Hz. Enter **0.650634** for the expected gain and **0.001**
+   for the absolute tolerance. Use *Loaded RC divider with capacitor loss tangent 0.2*
+   as the reference.
+3. Choose **Save with block**, then **Run block check**. Saving keeps the definition
+   on that instance. Save the project to keep it on disk.
+4. Close the test bench, select the filter and use **Save as custom part**. In another
+   project, place the saved part and run its check again. Changing this copy's resistor
+   from 1,600 Ω to 3,200 Ω should bring the gain down to about 0.420 and fail the
+   original check. The library copy keeps its original value.
+
+The reference includes the built-in capacitor's loss and the test resistor. For resistance
+`R`, load `L`, capacitance `C`, frequency `f` and loss tangent `d`, define
+`x = 2πfRC / (1 + d²)`. The expected magnitude is
+`1 / sqrt((1 + R/L + d·x)² + x²)`. This is an independent calculation for the declared
+model. A physical measurement may differ.
+
+Each check uses an isolated copy, an ideal source, a load from output to ground and the
+ambient temperature at the time of saving. Three distinct electrical pins are required.
+All other external pins stay open. Use the whole-project checks for separate power rails
+or external circuitry. A block can carry up to 256 electrical checks.
+
+| Analysis | Measurement |
+| --- | --- |
+| DC voltage | Output volts at the saved source voltage |
+| Frequency response | Small-signal amplitude gain in V/V at one frequency and DC bias |
+| Time response | Output volts at an exact positive sample time with a constant source. Choose a whole number of time steps. |
+
+### File compatibility
+
+Projects and template collections with these checks use version 2. The corresponding
+personal parts library uses version 5. Deeply nested blocks also use those versions to
+protect their contents from older readers. Existing files remain readable. Use the
+current build on each computer that needs to open these newer files.
+
 ## Existing digital waveforms
 
 Tests captured in the Trace inspector appear under **Existing block waveforms**.

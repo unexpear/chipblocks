@@ -67,6 +67,7 @@ import { BlockViewer } from './block-viewer.tsx'
 import {
   type BlockData,
   type CanvasEdgeLike as BlockEdgeLike,
+  type BlockElectricalTest,
   type CanvasNodeLike as BlockNodeLike,
   type BlockPort,
   type BlockTestCase,
@@ -3792,8 +3793,8 @@ function Canvas({
     }
     return out
   }, [traceOpen, nodes])
-  const onUpdateBlockTests = useCallback(
-    (blockId: string, tests: BlockTestCase[]) => {
+  const updateBlockChecks = useCallback(
+    (blockId: string, changes: Pick<BlockData, 'tests' | 'electricalTests'>) => {
       checkpointAction('block-tests')
       setNodes((current) =>
         current.map((node) => {
@@ -3802,7 +3803,7 @@ function Canvas({
             attachInternalCircuits([node])[0]?.data as { block?: BlockData } | undefined
           )?.block
           if (!block) return node
-          return { ...node, data: { ...node.data, block: { ...block, tests } } }
+          return { ...node, data: { ...node.data, block: { ...block, ...changes } } }
         }),
       )
     },
@@ -10917,6 +10918,9 @@ function Canvas({
             nodes={nodes}
             edges={edges}
             tests={simulationTests}
+            onElectricalTestsChange={(id, electricalTests: BlockElectricalTest[]) =>
+              updateBlockChecks(id, { electricalTests })
+            }
             ambientC={projectAmbientC}
             routedGeoms={autoRouteWires ? wireGeoms : undefined}
             onClose={() => setTestBenchOpen(false)}
@@ -10935,7 +10939,7 @@ function Canvas({
           <TraceInspector
             blocks={traceBlocks}
             onClose={() => setTraceOpen(false)}
-            onTestsChange={onUpdateBlockTests}
+            onTestsChange={(id, tests: BlockTestCase[]) => updateBlockChecks(id, { tests })}
           />
         ) : null}
         {stressOpen ? (

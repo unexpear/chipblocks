@@ -2,7 +2,9 @@ import type { Edge, Node } from '@xyflow/react'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import type { RuntimeTarget } from '../runtime-contracts.ts'
 import type { SimulationAssertion, TestUnit } from '../simulation-assertions.ts'
-import type { BlockData } from './blocks.ts'
+import { BlockElectricalChecks } from './block-electrical-checks.tsx'
+import { runBlockElectricalTest } from './block-electrical-test.ts'
+import type { BlockData, BlockElectricalTest } from './blocks.ts'
 import type { Point } from './net-edge.tsx'
 import { attachInternalCircuits } from './pipeline/canvas-world.ts'
 import { importBlockTest } from './simulation-test-import.ts'
@@ -25,6 +27,7 @@ export function SimulationTestBench({
   ambientC,
   routedGeoms,
   onChange,
+  onElectricalTestsChange,
   onClose,
   onSelect,
 }: {
@@ -34,6 +37,7 @@ export function SimulationTestBench({
   ambientC: number
   routedGeoms?: Map<string, Point[]> | undefined
   onChange: (tests: SavedSimulationTest[]) => void
+  onElectricalTestsChange?: (id: string, tests: BlockElectricalTest[]) => void
   onClose: () => void
   onSelect: (ids: string[]) => void
 }) {
@@ -96,6 +100,7 @@ export function SimulationTestBench({
   const [result, setResult] = useState<{
     name: string
     testId: string
+    fixtureBlockId?: string
     definition: string
     inputKey: string | null
     run: SimulationTestRunResult
@@ -205,6 +210,7 @@ export function SimulationTestBench({
     }
   }
   const execute = (test: SavedSimulationTest) => {
+    setResult(null)
     try {
       const request = test.run
       if (request.kind === 'digital') {
@@ -247,6 +253,10 @@ export function SimulationTestBench({
     }
   }
   const select = (targets: RuntimeTarget[]) => {
+    if (result?.fixtureBlockId) {
+      onSelect([result.fixtureBlockId])
+      return
+    }
     const ids = targets.flatMap((target) =>
       target.blockId
         ? [String(target.blockId)]
@@ -264,7 +274,8 @@ export function SimulationTestBench({
     result &&
     (prepared.inputKey === null ||
       result.inputKey !== prepared.inputKey ||
-      result.definition !== JSON.stringify(tests.find((test) => test.id === result.testId)))
+      (!result.fixtureBlockId &&
+        result.definition !== JSON.stringify(tests.find((test) => test.id === result.testId))))
   return (
     <section
       aria-label="Simulation test bench"
@@ -305,6 +316,34 @@ export function SimulationTestBench({
         current canvas state or certify mixed-signal timing.
       </p>
       {prepared.error ? <p role="alert">{prepared.error}</p> : null}
+      {onElectricalTestsChange ? (
+        <BlockElectricalChecks
+          blocks={blocks.map((node) => ({
+            id: node.id,
+            label: String(node.data.label || (node.data.block as BlockData).name),
+            block: node.data.block as BlockData,
+          }))}
+          ambientC={ambientC}
+          onChange={onElectricalTestsChange}
+          onRun={(id, block, test) => {
+            try {
+              const run = runBlockElectricalTest(block, test)
+              setResult({
+                name: test.name,
+                testId: test.id,
+                fixtureBlockId: id,
+                definition: JSON.stringify(test),
+                inputKey: prepared.inputKey,
+                run,
+              })
+              setError('')
+            } catch (cause) {
+              setResult(null)
+              setError(cause instanceof Error ? cause.message : 'Block check failed to run.')
+            }
+          }}
+        />
+      ) : null}
       <fieldset>
         <legend>Create a check</legend>
         <label>
