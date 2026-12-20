@@ -1,6 +1,6 @@
 # ChipBlocks — Project Status
 
-> Local verification on 2026-12-19 with Linux and Node.js 24.24.0. The four code checks also passed on Node.js 22.13.0.
+> Local verification on 2026-12-20 with Linux. All four code checks passed on Node.js 24.24.0 and 22.13.0.
 
 ## Verification gates
 
@@ -11,22 +11,22 @@ separately to exercise the editor and desktop integrations.
 |---|---|---|
 | TypeScript | `npm run typecheck` | Passed |
 | Biome | `npm run lint` | Passed across the repository |
-| Vitest | `npm test -- --maxWorkers=4` | 6,377 passed in 458 files |
+| Vitest | `npm test -- --maxWorkers=4` | 6,442 passed in 461 files |
 | Production build | `npm run build` | Main process, preload and renderer built |
-| Chromium | `npm run ui-checks:fast` | 177 steps passed, 6 desktop-only steps skipped |
-| Electron | `npm run ui-checks:electron:fast` | 156 steps passed, none skipped |
+| Chromium | `npm run ui-checks` | 183 steps passed, 6 desktop-only steps skipped |
+| Electron | `npm run ui-checks:electron` | 172 steps passed, none skipped |
 | Dependencies | `npm ci`, `npm ls --all`, `npm audit`, `npm audit --omit=dev` | Clean install and dependency tree passed, both audits reported zero vulnerabilities |
 
-The desktop suite covers all six features that need Electron, including file access and ZIP export.
-It ran in a temporary desktop profile with OS-backed secret storage and a local HTTPS registry.
-The seven-step HTTPS registry workflow also passed five consecutive reruns.
-The Linux AppImage and Windows NSIS installer both built. After extraction, both contained
-the tested production files and five notice files, including the new listing for 37 packages.
-The three [packages approved for build use only](THIRD-PARTY-LICENSES.md#desktop-packaging-dependencies)
-were absent from both app archives. Electron includes its own separately credited copy of
-`minimatch`, unchanged in license from the prior runtime. The packaged Linux app opened
-the LED project, kept an edit through a close prompt and cleared the marker on revert. Windows
-execution and macOS packaging remain untested.
+The desktop suite covered the six browser skips. Two checks that require OS storage failed in
+the original desktop session. The complete rerun passed using a temporary GNOME keyring and
+an isolated session bus. The HTTPS registry workflow passed with its local test certificate.
+
+We built the Linux x64 AppImage and unsigned Windows x64 NSIS installer with publishing disabled.
+Both extracted archives matched their unpacked builds. They included the tested application,
+the five expected notice files and the list of 37 bundled packages. The three
+[build-only dependencies](THIRD-PARTY-LICENSES.md#desktop-packaging-dependencies) stayed out
+of both archives. The extracted Linux app opened the LED project. Windows execution and
+macOS packaging remain untested.
 
 ## Editor and project reliability
 
@@ -71,33 +71,20 @@ execution and macOS packaging remain untested.
 
 The dated phase notes below record earlier checkpoints. Use the table above for current test and lint results.
 
-## Phase 5 progress (incomplete)
+## Phase 5 complete — 2026-12-20
 
-Chip-timing 0 Hz footgun closed (2026-09-28): uncharacterized infinite delays no longer report `maxFrequency === 0`; hierarchical MOSFET-leaf descent reports a real finite Fmax when characterization succeeds. Trace overlay sizing uses parent-relative `min(640px, 100% - 32px)` containment; duplicate flex `minWidth` that blocked shrink was removed.
+Reusable blocks retain typed pins, nested parameter overrides and tests across desktop restarts,
+library reuse and project reload. Electrical checks can measure DC voltage, gain at one frequency
+or voltage at a particular time on an isolated block. See the [worked filter example](SIMULATION-TESTS.md#reuse-an-analog-check-in-another-project).
 
-Reusable blocks now preserve typed contracts, expose contract and internal scalar-override editing,
-validate saved structure, and retain versioned portable digital tests. The selected-block report
-shows measured power coverage and the existing timing model's contained/cross-boundary path coverage.
-Missing, stale, conflicting, failed, or unsettled results are not presented as valid power totals.
-Power is explicitly a sum of available magnitudes, not signed net consumption or conservation proof.
-Timing is not complete internal characterization; AC/transient support is not certified by this report.
+The inspector distinguishes partial power coverage and estimated gate delays. Power sums available
+magnitudes. It cannot establish net consumption or conservation. Timing estimates depend on the
+specified supply and load, and coverage varies by device. Unsupported models and missing
+measurements remain visible. Parameter validation covers editable scalar values and declared units.
+It does not establish every physical limit.
 
-September 23 verification included 13 new reporting regressions, the full suite at that time,
-typecheck, scoped lint, production build, and browser interactions for stale reports, conflicting
-contracts, nested overrides, and a passing independently specified digital AND check. The browser
-test initially found panel overlap at the smaller default viewport. The subsequent localized sizing
-fix passed real-browser save/run checks at 1280×720 and containment checks at 800×600. Terminal-aware
-validation now guards electrical test preparation, digital test execution and block reporting; all
-built-in blocks pass its checks. That increment's full test/build gate passed. The subsequent live
-DC/transient guard now returns a distinct invalid-circuit refusal, clears old measured values, and
-checks known parameter units, declared cross-port contracts, external pins and flattened identity
-collisions. Its full verification passed. A new internal-timing inspector expands nested combinational
-gates, retains register boundaries, and requires explicit supply/load assumptions before producing
-first-order RC estimates. Unknown models, inadequate bias, missing capacitance and exhausted traversal
-budgets do not become zero-delay success. Its 56 targeted checks and typecheck pass; its full gate and
-interactive checks remain pending, so the table describes the preceding completed run. Code/gates for timing honesty + Trace containment passed 2026-09-28. Remaining work: interactive Trace containment confirmation at narrow viewports, portable reuse/reload via native Electron persistence, and the final requirement audit. Parameter checks cover
-finite typed values and units declared by device defaults, not exhaustive physical limits or every
-optional model parameter. See PHASE-5-BLOCKS-PLAN.md for the checkpoint and measured scope.
+The [Phase 5 record](PHASE-5-BLOCKS-PLAN.md) maps each requirement to its verification.
+The desktop tests use disposable profiles. Physical hardware validation remains separate.
 
 ## Physics truth pins
 
@@ -269,7 +256,7 @@ lint remains the unrelated 60-error/2-warning baseline. No commit was made.
 
 See [SIMULATION-TESTS.md](SIMULATION-TESTS.md) for usage and precise model/sampling limits,
 and [PHASE-4-TESTING-PLAN.md](PHASE-4-TESTING-PLAN.md) for requirement evidence and gates.
-Phase 5 is next; it has not been started by this goal.
+Phase 5 followed this checkpoint. See the completion record above.
 
 ### Historical Phase 4 checkpoints
 

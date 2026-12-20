@@ -1,6 +1,7 @@
 # Phase 5 — Reliable reusable circuit blocks
 
-Status: active again (2026-09-23). Phase 4 is complete; this phase is not yet verified complete.
+**Completed on 2026-12-20.** The [verification gates](PROJECT-STATUS.md#verification-gates)
+cover the full application. The [test guide](SIMULATION-TESTS.md) includes a reproducible filter example.
 
 ## Scope and order
 
@@ -11,7 +12,28 @@ Status: active again (2026-09-23). Phase 4 is complete; this phase is not yet ve
 5. Make reusable test cases survive block reuse, with versioned serialization and reload validation.
 6. Verify targeted tests, typecheck, scoped lint, the full suite, build, and interactive workflows.
 
-## Findings from the current code
+## Completion review — 2026-12-20
+
+| Requirement | Evidence |
+| --- | --- |
+| Structure and reload | Projects and custom parts share a 64-level limit. Invalid nested block data reports the hierarchy path. An unreadable block prevents a destructive library rewrite. See [persistence tests](tests/block-persistence.test.ts) and [template tests](tests/user-templates.test.ts). |
+| Pin contracts | [Desktop gate check](ui-checks/workflows/44-electron-portable-block.json) saves a typed input and verifies it after restart. [Semantic checks](tests/block-semantics.test.ts) exercise terminal identities, units and cross-port compatibility. |
+| Instance overrides | The gate check changes a transistor inside a nested block. The [filter check](ui-checks/workflows/45-electron-electrical-block.json) changes one copy while preserving the library original. |
+| Inspection and analysis | [Power and coverage tests](tests/block-analysis.test.ts) and [timing tests](tests/block-timing.test.ts) check unavailable results. The [800×600 workflow](ui-checks/workflows/43-block-timing-trace.json) checks refusal, estimates, changed assumptions, visible Trace rows and invalid input. |
+| Portable tests | [Electrical tests](tests/block-electrical-test.test.ts) exercise DC, AC, time samples, nested copies and refused settings. [Trace tests](tests/block-tests.test.ts) cover invalid vectors. Both desktop workflows rerun saved checks and demonstrate a deliberate mismatch. |
+| Full verification | 368 focused tests in 23 files passed. The full suite passed 6,442 tests in 461 files. Chromium passed 183 steps with six desktop-only skips. All 172 desktop steps passed. |
+
+The filter measured 0.650632 V/V at 1 kHz against a calculated 0.650634 V/V.
+Doubling the resistance produced 0.419985 V/V and failed the original expectation.
+The edited project reproduced the failure after another restart with an empty library.
+The Bode panel showed the non-inverting amplifier output as **U1 · out**. Clicking the
+input pin selected **U1 · in +**.
+
+Project and template files that need the newer reader use version 2, and personal libraries
+use version 5 when needed. Earlier versions stay readable. This protects electrical checks
+and parts nested past the former eight-level limit from being silently lost on rewrite.
+
+## Historical findings before implementation
 
 - `blocks.ts` already defines domain, role, direction, and unit on ports; blocks flatten to real parts.
 - `block-inspector.tsx` edits names, drive kind, placement, and simulation fidelity, but not the full typed contract.
@@ -30,7 +52,7 @@ Borrow explicit contracts and reusable subgraphs from the game audits, not game 
 - Vitest assertions: https://main.vitest.dev/api/expect
 - JSON Schema enumerated values: https://json-schema.org/understanding-json-schema/reference/enum
 
-## Verification record
+## Historical verification record
 
 The previous 5,828-test gate belongs to Phase 4, not these changes.
 
