@@ -227,9 +227,10 @@ Electron: menuItem, windowTitle, dialogs (this step's), file (exists / size / re
 zip (entries by name, size, first bytes, content), dir (a folder's exact entries),
 realHomeUnchanged (the real `~/.chipblocks` matches a `realHomeSnapshot`), httpsRequests (how many
 requests the test https server logged for a path, `min` / `max`).
-Actions: open, macro, waitReady, ifVisible, goto, click, dblclick, fill, select, type, press,
+Actions: open, macro, waitReady, ifVisible, goto, click, dblclick, fill, select, type, press (optional `sel` to focus a control),
 dispatch, waitFor, capture, setViewport, mouseClickAt, settle; Electron: menu, dialog
 (`open` / `save` / `cancel` / `messageButton`), relaunch, writeFile, editFile,
+makeResistorGrid (`path` and `count` create a circuit for staged loading),
 makePack (`keyVar` → `{keyVar}`, `keyName` signs several packs with one in-memory key),
 makeRegistry (sets `{registryUrl}`), startHttpsRegistry (`httpsTestCa` workflows only; sets
 `{registryUrl}`, `{registryFileIndexUrl}`, `{registryOrigin}`; stopped after the workflow), tamperInstalledPack (edit an installed pack.json, or put another file in its place with `replaceWith`, and/or its index row in the sandbox home, and rewrite the row's contentHash), writeContentLock (`live` / `dead`: a `content.lock` held by another process, sandbox only), realHomeSnapshot (all writes stay inside the sandbox). `goto` reloads the window in Electron.

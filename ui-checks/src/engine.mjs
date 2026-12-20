@@ -815,7 +815,8 @@ export class Engine {
     } else if (act.type !== undefined) {
       await this.page.keyboard.type(String(act.type))
     } else if (act.press) {
-      await this.page.keyboard.press(act.press)
+      if (act.sel) await this.locator(act.sel, p).press(act.press)
+      else await this.page.keyboard.press(act.press)
     } else if (act.dispatch) {
       await this.page.evaluate((ev) => window.dispatchEvent(new Event(ev)), act.dispatch)
     } else if (act.waitFor) {
@@ -875,6 +876,19 @@ export class Engine {
       await s.launch()
       this.dialogMark = 0
       this.attachPage(s.page)
+    } else if (act.makeResistorGrid) {
+      // Several drawing batches without a heavy simulation or a large checked-in project.
+      const file = this.sandboxed(act.makeResistorGrid.path, 'makeResistorGrid')
+      const nodes = Array.from({ length: act.makeResistorGrid.count }, (_, i) => ({
+        id: `R${i + 1}`,
+        definition: 'resistor',
+        x: (i % 20) * 180,
+        y: Math.floor(i / 20) * 120,
+        parameters: { resistance: { value: { kind: 'scalar', amount: 4700, unit: 'ohm' } } },
+      }))
+      const circuit = { format: 'chipblocks-circuit', version: 1, nodes, wires: [] }
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, JSON.stringify(circuit), 'utf8')
     } else if (act.writeFile) {
       const w = act.writeFile
       const file = this.sandboxed(w.path, 'writeFile')

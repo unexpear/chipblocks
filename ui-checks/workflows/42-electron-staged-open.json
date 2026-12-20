@@ -1,0 +1,145 @@
+{
+  "name": "electron-staged-open",
+  "targets": ["electron"],
+  "title": "Opening a project protects the current drawing, blocks partial exports and generates a complete chip layout",
+  "covers": ["start", "workspace", "partPicker"],
+  "steps": [
+    {
+      "id": "save-gate",
+      "title": "Place a NAND gate and save the design",
+      "screen": "workspace",
+      "do": [
+        {
+          "macro": "newProject",
+          "with": { "category": "start.circuit", "template": "start.tplBlankCircuit" }
+        },
+        { "macro": "placePart", "with": { "query": "NAND" } },
+        { "waitFor": { "type": "visible", "sel": "workspace.edited" } },
+        { "dialog": { "save": "{files}/Gate.chipblocks" } },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{files}/Gate.chipblocks",
+          "json": [{ "at": "nodes.length", "eq": 1 }],
+          "id": "saved-node"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "saved" }
+      ]
+    },
+    {
+      "id": "open-in-chip",
+      "title": "Open a saved design with a part search active and wait for export to become available",
+      "screen": "workspace",
+      "do": [
+        { "click": "workspace.crumbChip" },
+        { "open": "partPicker" },
+        { "fill": "partPicker.search", "value": "Calculator" },
+        { "dialog": { "open": "{files}/Gate.chipblocks" } },
+        { "menu": "File ▸ Open Circuit" }
+      ],
+      "expect": [
+        { "type": "absent", "sel": "partPicker.search", "id": "stale-picker-closed" },
+        { "type": "menuItem", "path": "File ▸ Export DEF", "enabled": true, "id": "export-ready" }
+      ]
+    },
+    {
+      "id": "complete-layout",
+      "title": "Export the loaded gate and verify the placement count in the file",
+      "screen": "workspace",
+      "do": [{ "dialog": { "save": "{files}/Gate.def" } }, { "menu": "File ▸ Export DEF" }],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{files}/Gate.def",
+          "matches": "^COMPONENTS 1 ;",
+          "flags": "m",
+          "id": "gate-placed"
+        }
+      ]
+    },
+    {
+      "id": "stop-open",
+      "title": "Stop an Open with a pending calculator search and confirm the previous project can still save",
+      "screen": "workspace",
+      "do": [
+        { "press": "Escape" },
+        { "click": "workspace.crumbCircuit" },
+        { "makeResistorGrid": { "path": "{files}/Large.chipblocks", "count": 135 } },
+        { "open": "partPicker" },
+        { "fill": "partPicker.search", "value": "Calculator" },
+        { "dialog": { "open": "{files}/Large.chipblocks" } },
+        { "menu": "File ▸ Open Circuit" },
+        {
+          "waitFor": { "type": "menuItem", "path": "File ▸ Export Netlist", "enabled": false },
+          "timeoutMs": 15000
+        },
+        { "waitFor": { "type": "absent", "sel": "partPicker.search" }, "timeoutMs": 15000 },
+        { "waitFor": { "type": "disabled", "sel": "workspace.addPart" }, "timeoutMs": 15000 },
+        { "press": "Enter" },
+        { "press": "Enter", "sel": { "testid": "draw-progress-stop" } },
+        {
+          "waitFor": { "type": "menuItem", "path": "File ▸ Save Circuit", "enabled": true },
+          "timeoutMs": 15000
+        },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        {
+          "type": "windowTitle",
+          "matches": "^ChipBlocks — Gate\\.chipblocks$",
+          "id": "restored-save-path"
+        },
+        { "type": "text", "region": "workspace.status", "matches": "— 1 components?," },
+        { "type": "menuItem", "path": "File ▸ Open Circuit", "enabled": true },
+        { "type": "menuItem", "path": "File ▸ Export Netlist", "enabled": true },
+        {
+          "type": "file",
+          "path": "{files}/Gate.chipblocks",
+          "json": [{ "at": "nodes.length", "eq": 1 }],
+          "id": "Gate-intact"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Large.chipblocks",
+          "json": [{ "at": "nodes.length", "eq": 135 }],
+          "id": "large-intact"
+        }
+      ]
+    },
+    {
+      "id": "finish-open",
+      "title": "Finish loading the same project and export the last resistor as well as the first",
+      "screen": "workspace",
+      "do": [
+        { "press": "Escape" },
+        { "dialog": { "open": "{files}/Large.chipblocks" } },
+        { "menu": "File ▸ Open Circuit" },
+        {
+          "waitFor": {
+            "type": "text",
+            "region": "workspace.status",
+            "matches": "— 135 components,"
+          },
+          "timeoutMs": 15000
+        },
+        {
+          "waitFor": { "type": "menuItem", "path": "File ▸ Export Netlist", "enabled": true },
+          "timeoutMs": 15000
+        },
+        { "dialog": { "save": "{files}/Large.cir" } },
+        { "menu": "File ▸ Export Netlist" }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{files}/Large.cir",
+          "matches": "^R135 ",
+          "flags": "m",
+          "id": "last-resistor"
+        }
+      ]
+    }
+  ]
+}
