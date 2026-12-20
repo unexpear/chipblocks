@@ -155,7 +155,7 @@ function updateCanvasMenu(): void {
     if (item.type === 'separator' || item.role === 'quit') continue
     item.enabled = CANVAS_LOADING_ITEMS.some((load) => load.id === item.id)
       ? circuitTabs.canReplace
-      : !!circuitTabs.active
+      : circuitTabs.canExport
   }
 }
 
@@ -383,6 +383,9 @@ function registerChosenExport(
 ): void {
   ipcMain.removeHandler(channel)
   ipcMain.handle(channel, async (_event, data: string | Uint8Array): Promise<SaveDialogOutcome> => {
+    if (!circuitTabs.canExport) {
+      return { ok: false, reason: 'Wait for the drawing to finish before exporting.' }
+    }
     const picked = await dialog.showSaveDialog(window, { filters, defaultPath })
     if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true }
     try {

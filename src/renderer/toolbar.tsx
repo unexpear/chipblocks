@@ -438,7 +438,7 @@ export function ToolbarItems({
   const renderAction = (action: ToolbarAction) => {
     const disabled =
       (action.id === 'group' && !canGroup) ||
-      (action.id === 'tests' && solveBlocked) ||
+      ((action.id === 'tests' || action.id === 'addPart') && solveBlocked) ||
       (action.id === 'margins' && marginsPending)
     const active =
       action.id === 'tests' ? testsOpen : action.id === 'workspace' && workspace === 'board'

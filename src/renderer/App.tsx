@@ -3016,6 +3016,10 @@ function Canvas({
   // What the canvas is drawing right now, or null when it is not drawing. Real counts, straight from the
   // stager — the card renders this and nothing else, so there is no second, prettier version of the truth.
   const [drawProgress, setDrawProgress] = useState<StagedDrawProgress | null>(null)
+  const drawing = drawProgress !== null
+  // The session changes synchronously. Also check the render that supplied the nodes, so a
+  // callback retained across the final batch cannot export an earlier, partial canvas.
+  const canvasReady = useCallback(() => !drawing && !drawSessionRef.current.isDrawing, [drawing])
   // Wire-to-wire crossings: each wire reports its drawn path here; the overlay finds where two
   // wires cross (an open dot), and a click JOINS them at a junction (a filled dot = one net).
   const [wireGeoms, setWireGeoms] = useState(new Map<string, Point[]>())
@@ -3211,6 +3215,7 @@ function Canvas({
     const bridge = window.chipblocks
     if (bridge?.onExportNetlistRequest === undefined) return
     return bridge.onExportNetlistRequest(() => {
+      if (!canvasReady()) return
       const file = serializeCircuit(
         nodes.map((n) => ({ id: n.id, position: n.position, data: n.data as DeviceNodeData })),
         edges,
@@ -3227,7 +3232,7 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, nodes, edges])
+  }, [active, canvasReady, nodes, edges])
 
   // Export Verilog: serialize the canvas to a CircuitFile, then to a structural Verilog module (Net Labels
   // become the module ports). Same flow as the SPICE export — hand the text to main, show the report.
@@ -3236,6 +3241,7 @@ function Canvas({
     const bridge = window.chipblocks
     if (bridge?.onExportVerilogRequest === undefined) return
     return bridge.onExportVerilogRequest(() => {
+      if (!canvasReady()) return
       const file = serializeCircuit(
         nodes.map((n) => ({ id: n.id, position: n.position, data: n.data as DeviceNodeData })),
         edges,
@@ -3257,7 +3263,7 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, nodes, edges])
+  }, [active, canvasReady, nodes, edges])
 
   // Hand-placed spots on the PCB (drag / R on the board) — the auto row only seeds where a part
   // starts. Declared up here because the file Open/Import handlers below must clear it: node ids
@@ -3658,7 +3664,6 @@ function Canvas({
   // Schedule one solve for the whole edit, including the change back to straight wires.
   // A staged draw may start between scheduling the timer and its callback.
   const liveRoutes = autoRouteWires ? wireGeoms : undefined
-  const drawing = drawProgress !== null
   useEffect(() => {
     window.chipblocks?.setCircuitDrawing?.(tabId, drawing)
   }, [tabId, drawing])
@@ -3876,21 +3881,18 @@ function Canvas({
       ),
     })
   }, [nodes, edges, chipLiveSignature])
-  // Generate on entering the Chip level if there's none yet; never auto-regenerate afterwards — an edit
-  // raises the drift banner instead (the real-EDA "the layout is a separate artifact" model).
-  useEffect(() => {
-    if (workspaceMode === 'chip' && chipFloorplan === null) regenerateChipFloorplan()
-  }, [workspaceMode, chipFloorplan, regenerateChipFloorplan])
   const chipDrift = chipFloorplan !== null && chipFloorplan.signature !== chipLiveSignature
   // Re-place: regenerate from the current schematic, drop manual cell moves, and re-baseline the drift.
   const onChipReplace = useCallback(() => {
+    if (!canvasReady()) return
     regenerateChipFloorplan()
     setChipLayout((current) => ({ ...current, overrides: [], sourceSignature: chipLiveSignature }))
-  }, [regenerateChipFloorplan, chipLiveSignature])
+  }, [regenerateChipFloorplan, chipLiveSignature, canvasReady])
 
   // Compile to iCE40 — report only. The File menu and the Chip-level button share this. The chipdb comes
   // back through the existing fpga:chip-description IPC (family ice40, device 384). No .bin is written.
   const runIce40Compile = useCallback(() => {
+    if (!canvasReady()) return
     const ask = window.chipblocks?.requestChipDescription
     const fail = (reason: string) => {
       setFpgaPanel({
@@ -3943,7 +3945,7 @@ function Canvas({
       setFpgaPanel({ kind: 'compile', report })
       setFpgaPanelDismissed(null)
     })
-  }, [nodes, edges])
+  }, [nodes, edges, canvasReady])
 
   useEffect(() => {
     if (!active) return
@@ -3974,6 +3976,7 @@ function Canvas({
     const bridge = window.chipblocks
     if (bridge?.onExportGdsRequest === undefined) return
     return bridge.onExportGdsRequest(() => {
+      if (!canvasReady()) return
       const plan = buildChipPlan()
       const warnings =
         plan.cells.length === 0
@@ -4000,7 +4003,7 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, buildChipPlan])
+  }, [active, canvasReady, buildChipPlan])
 
   // Export LEF: the standard-cell library abstract (lef.ts) for the cells this design uses — for OpenROAD.
   useEffect(() => {
@@ -4008,6 +4011,7 @@ function Canvas({
     const bridge = window.chipblocks
     if (bridge?.onExportLefRequest === undefined) return
     return bridge.onExportLefRequest(() => {
+      if (!canvasReady()) return
       const plan = buildChipPlan()
       const { text, macros, fallbacks } = floorplanToLef(plan)
       void settleExportReport(
@@ -4025,7 +4029,7 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, buildChipPlan])
+  }, [active, canvasReady, buildChipPlan])
 
   // Export Liberty: the .lib timing library (liberty.ts) for the cells this design uses — the last piece of
   // the OpenROAD signoff round-trip (LEF geometry + DEF placement/connectivity + Liberty timing).
@@ -4034,6 +4038,7 @@ function Canvas({
     const bridge = window.chipblocks
     if (bridge?.onExportLibRequest === undefined) return
     return bridge.onExportLibRequest(() => {
+      if (!canvasReady()) return
       const plan = buildChipPlan()
       const { text, cells, fallbacks } = floorplanToLib(plan)
       void settleExportReport(
@@ -4051,7 +4056,7 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, buildChipPlan])
+  }, [active, canvasReady, buildChipPlan])
 
   // Export DEF: the placed design (def.ts) — the floorplan's rows + component placements, for OpenROAD.
   useEffect(() => {
@@ -4059,6 +4064,7 @@ function Canvas({
     const bridge = window.chipblocks
     if (bridge?.onExportDefRequest === undefined) return
     return bridge.onExportDefRequest(() => {
+      if (!canvasReady()) return
       const plan = buildChipPlan()
       // Use the netlist captured WITH the snapshot so it matches the placed cells' ids; only the
       // never-entered path (no snapshot) falls back to a fresh extract, where buildChipPlan also placed fresh.
@@ -4089,7 +4095,7 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, buildChipPlan, chipFloorplan, nodes, edges])
+  }, [active, canvasReady, buildChipPlan, chipFloorplan, nodes, edges])
 
   // Export OASIS: the compact-binary layout (oasis.ts) — the same geometry as the .gds, smaller file.
   useEffect(() => {
@@ -4097,6 +4103,7 @@ function Canvas({
     const bridge = window.chipblocks
     if (bridge?.onExportOasisRequest === undefined) return
     return bridge.onExportOasisRequest(() => {
+      if (!canvasReady()) return
       const plan = buildChipPlan()
       const warnings =
         plan.cells.length === 0
@@ -4123,7 +4130,7 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, buildChipPlan])
+  }, [active, canvasReady, buildChipPlan])
   // Drag a cell to a new spot → record a placement override (checkpointed for undo, like a board move).
   const onChipCellMove = useCallback(
     (cellId: string, x: number, y: number) => {
@@ -4948,7 +4955,7 @@ function Canvas({
     pcbOverCurrentUnevaluated,
   ])
   const onExportFabZip = useCallback(() => {
-    if (pcbFabProblems.length) return
+    if (!canvasReady() || pcbFabProblems.length) return
     const fab = buildManufacturingZip(assembleFabInputs())
     if (fab.validation.status !== 'pass') {
       setPcbExportNote(`not exported — ${fab.validation.problems.join(' ')}`)
@@ -4963,7 +4970,7 @@ function Canvas({
         setPcbExportNote(`not exported — ${message}`)
       },
     )
-  }, [assembleFabInputs, pcbFabProblems])
+  }, [assembleFabInputs, pcbFabProblems, canvasReady])
   // The Bode (frequency-response) tool — its panel state, the grounded world the AC sweep runs on,
   // and the output-picking click handler live in useBode now; its couplings (the warm solved world,
   // the active tool) are injected. Destructured to the same names the toolbar, panel and canvas
@@ -5468,6 +5475,7 @@ function Canvas({
       placement: 'cursor' | 'center' = 'cursor',
       at?: { x: number; y: number },
     ) => {
+      if (drawSessionRef.current.isDrawing) return
       const chosen = item ?? latestItem(clipboard)
       if (chosen === null || chosen.nodes.length === 0) return
       // A paste does not replace the canvas, but it is the one ordinary action that can DOUBLE it, and a
@@ -5787,6 +5795,9 @@ function Canvas({
       afterwards?: () => void
       frameWhenDone?: boolean
     }) => {
+      // Never replace the in-flight Open's rollback callback or its reserved save path.
+      if (drawSessionRef.current.isDrawing) return
+      setPickerOpen(false)
       // Everything a Stop has to put back, remembered before one part of it changes, and handed to the
       // session BEFORE the door's own resets run — `onStart` is where a door swaps in a loaded file's
       // ambient, sheet and copper, and every one of those is a state change the always-on re-solve and
@@ -5870,11 +5881,10 @@ function Canvas({
   // is happening — but it does catch the case a spinner would sit through for ever: the scheduler not
   // calling back at all, with the thread perfectly free. Quarter-second pulses, so a five-second stall
   // is noticed within a fifth of its length.
-  const drawIsRunning = drawProgress !== null
   useEffect(() => {
-    if (!drawIsRunning) return
+    if (!drawing) return
     return drawSessionRef.current.pulseWhileDrawing()
-  }, [drawIsRunning])
+  }, [drawing])
   // File ▸ Open Circuit. It was the last door still handing React a whole design in one call — no card,
   // no counts, no Stop — and it is the one that most needed the card, because it is the only door that
   // makes the opened file the file a plain Ctrl+S writes to.
@@ -6030,6 +6040,15 @@ function Canvas({
       },
     })
   }, [initial])
+
+  // Register after the mount-time draw above. Even a tab that starts in Chip view must wait
+  // for its last batch. Later schematic edits leave the saved placement and drift banner intact.
+  useEffect(() => {
+    if (workspaceMode === 'chip' && chipFloorplan === null && canvasReady()) {
+      regenerateChipFloorplan()
+    }
+  }, [workspaceMode, chipFloorplan, canvasReady, regenerateChipFloorplan])
+
   const placeCalculator = useCallback(() => {
     const decoder = BUILTIN_BLOCKS.logic_decoder_7seg
     const display = BUILTIN_BLOCKS.display_seven_segment
@@ -6750,6 +6769,7 @@ function Canvas({
   const onDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
       event.preventDefault()
+      if (!canvasReady()) return
       const snap = (p: { x: number; y: number }) =>
         snapToGrid
           ? {
@@ -6829,6 +6849,7 @@ function Canvas({
       checkpointAction,
       snapToGrid,
       appliancePlacers,
+      canvasReady,
       refuseOnePartIfTooBig,
     ],
   )
@@ -6837,6 +6858,7 @@ function Canvas({
   // current view (there is no drag) and selected, so it is ready to move.
   const placePart = useCallback(
     (definition: string) => {
+      if (!canvasReady()) return
       // Appliances (calculator, Verilog CPUs) lay themselves out — same routing drag-drop uses, so
       // picking one from the Add-Part list builds the real, descendable thing, not a dead device node.
       const appliance = appliancePlacers[definition]
@@ -6889,6 +6911,7 @@ function Canvas({
       checkpointAction,
       snapToGrid,
       appliancePlacers,
+      canvasReady,
       refuseOnePartIfTooBig,
     ],
   )
@@ -10993,7 +11016,7 @@ function Canvas({
                       action: () => doPaste(undefined, 'cursor', canvasMenu.flow),
                       disabled: latestItem(clipboard) === null,
                     },
-                    { label: 'Add Part', action: () => setPickerOpen(true) },
+                    { label: 'Add Part', action: () => setPickerOpen(true), disabled: drawing },
                     { label: 'Select All', shortcut: 'Ctrl+A', action: doSelectAll },
                     { label: 'Open Clipboard', action: () => setShowClipboard(true) },
                     {

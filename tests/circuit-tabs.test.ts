@@ -149,6 +149,25 @@ describe('project tabs own their save destinations', () => {
 })
 
 describe('protecting the design and its destination across asynchronous file operations', () => {
+  test('exports require a complete active canvas, including the gap before a new draw starts', () => {
+    const tabs = new CircuitTabs()
+    expect(tabs.canExport).toBe(false)
+    tabs.select('canvas')
+    expect(tabs.canExport).toBe(true)
+    const ticket = tabs.proposeReplacement(file('large.chipblocks'))
+    if (!ticket) throw new Error('Expected an Open')
+    expect(tabs.acceptReplacement(ticket)).toBe(true)
+    expect(tabs.canExport).toBe(false)
+    tabs.setDrawing('canvas', true)
+    tabs.select('other')
+    expect(tabs.canExport).toBe(true)
+    tabs.select('canvas')
+    tabs.finishOpen(ticket, false)
+    expect(tabs.canExport).toBe(false)
+    tabs.setDrawing('canvas', false)
+    expect(tabs.canExport).toBe(true)
+  })
+
   test('a refused import preserves the file binding until a decoded replacement is accepted', () => {
     const tabs = new CircuitTabs()
     const id = open(tabs, 'original.chipblocks', 'old')

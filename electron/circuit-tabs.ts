@@ -149,9 +149,13 @@ export class CircuitTabs {
     return this.selected === null ? undefined : this.tabs.get(this.selected)
   }
 
-  get canReplace(): boolean {
+  get canExport(): boolean {
     const tab = this.active
-    return !!tab && !tab.saving && !tab.previous && !this.drawing.has(tab.id)
+    return !!tab && !tab.previous && !this.drawing.has(tab.id)
+  }
+
+  get canReplace(): boolean {
+    return this.canExport && !this.active?.saving
   }
 
   get saving(): boolean {

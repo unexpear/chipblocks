@@ -1448,7 +1448,7 @@ describe('the call sites no test can otherwise reach', () => {
     // Parts, wires and logic state are the stager's to put back. A loaded file's board ambient, sheet,
     // copper and the file the window would Save to are the DOOR's, because only the door knows it
     // changed them — and a Stop that leaves them changed has cost the user their board.
-    const stop = appSection('const stopStagedDraw', 'const drawIsRunning')
+    const stop = appSection('const stopStagedDraw', '// The watchdog.')
     expect(stop).toContain('before.onStop?.()')
     const start = appSection('const stageDraw = useCallback', 'const runner = new StagedDraw')
     expect(start).toContain('onStop: plan.onStop')
@@ -1469,9 +1469,9 @@ describe('the call sites no test can otherwise reach', () => {
     expect(start).toContain('drawSessionRef.current.begin({')
     expect(start).toContain('drawSessionRef.current.progressed(progress)')
     expect(start).toContain('drawSessionRef.current.attach(runner)')
-    const stop = appSection('const stopStagedDraw', 'const drawIsRunning')
+    const stop = appSection('const stopStagedDraw', '// The watchdog.')
     expect(stop).toContain('const before = drawSessionRef.current.stop()')
-    const pulse = appSection('const drawIsRunning', 'File ▸ Open Circuit')
+    const pulse = appSection('// The watchdog.', 'File ▸ Open Circuit')
     expect(pulse).toContain('return drawSessionRef.current.pulseWhileDrawing()')
   })
 
@@ -1535,7 +1535,7 @@ describe('the call sites no test can otherwise reach', () => {
     // Measured: stopping at "Placing parts — 33 of 119" over a 300-part project left 54 components and
     // the OLD project's 250 wires (…/repair/before-stop.json) — every part of one design beside every
     // wire of another. A Stop must cost the user nothing, so it restores rather than keeps.
-    const stop = appSection('const stopStagedDraw', 'const drawIsRunning')
+    const stop = appSection('const stopStagedDraw', '// The watchdog.')
     expect(stop).toContain('setNodes(before.nodes)')
     expect(stop).toContain('setEdges(before.edges)')
     expect(stop).toContain('logicStateRef.current = before.logicState')
