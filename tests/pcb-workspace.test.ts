@@ -26,6 +26,7 @@ describe('BoardView — the one view-mode branch', () => {
       createElement(BoardView, { board, stackup, routing, mode: 'flat', activeLayer: 'f_cu' }),
     )
     expect(html).toContain('aria-label="PCB layout"')
+    expect(html).toContain('<title>PCB layout — 2 parts placed</title>')
     expect(html).not.toContain('exploded')
   })
 
@@ -34,6 +35,7 @@ describe('BoardView — the one view-mode branch', () => {
       createElement(BoardView, { board, stackup, routing, mode: 'layers', activeLayer: 'b_cu' }),
     )
     expect(html).toContain('aria-label="PCB layout"')
+    expect(html).toContain('<title>PCB layout — 2 parts placed</title>')
   })
 
   test('3D mode renders the real to-scale 3-D board canvas', () => {

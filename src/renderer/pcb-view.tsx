@@ -768,7 +768,7 @@ export function PcbView({
           rotateSelected()
         }}
       >
-        <title>PCB layout — {board.placements.length} parts placed</title>
+        <title>{`PCB layout — ${board.placements.length} parts placed`}</title>
 
         {/* coordinate reference behind the board: the mm grid, the x/y axes through the origin (0,0), and
           the four quadrants (I–IV) — our coordinate system, the same one the schematic canvas draws. */}
