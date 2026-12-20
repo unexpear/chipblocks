@@ -8,7 +8,7 @@ import {
   useStore,
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { BlockData } from './blocks.ts'
+import { type BlockData, partData } from './blocks.ts'
 import { FlowViewportPortal } from './flow-portals.tsx'
 import type { Point } from './net-edge.tsx'
 import { type Box, type Dir, orthogonalRoute, routesOverlap } from './orthogonal-route.ts'
@@ -301,11 +301,8 @@ export function BlockViewer({
         draggable: false,
         selectable: false,
         data: {
-          definition: n.definition,
-          label: n.block ? n.block.name : n.id,
-          ...(n.rotation ? { rotation: n.rotation } : {}),
-          ...(n.parameters ? { parameters: n.parameters } : {}),
-          ...(n.block ? { block: n.block } : {}),
+          ...partData(n),
+          label: n.block?.name ?? n.id,
         },
       })),
     [current],

@@ -15,6 +15,7 @@ function remap(file: CircuitFile, { parts, footprints }: LibraryIds): CircuitFil
     nodes: data.nodes.map((node) => ({
       ...node,
       definition: partId(node.definition),
+      ...(node.footprintId ? { footprintId: footprintId(node.footprintId) } : {}),
       ...(node.block ? { block: block(node.block) } : {}),
     })),
   })
@@ -59,6 +60,7 @@ export function bindProjectLibrary(
   const existingParts = new Map(parts.map((p) => [p.id, p]))
   const existingPackages = new Map(footprints.map((fp) => [fp.id, fp]))
   const localPackages = packages.filter((fp) => conflicts(fp, existingPackages))
+  const localPackageIds = new Set(localPackages.map((fp) => fp.id))
   const localParts = new Set<string>()
   const parents = new Map<string, Set<string>>()
   const collect = (block: BlockData, parent: string) => {
@@ -66,11 +68,15 @@ export function bindProjectLibrary(
       const owners = parents.get(node.definition) ?? new Set<string>()
       owners.add(parent)
       parents.set(node.definition, owners)
+      if (node.footprintId && localPackageIds.has(node.footprintId)) localParts.add(parent)
       if (node.block) collect(node.block, parent)
     }
   }
   for (const part of embedded) {
-    if (conflicts(part, existingParts) || localPackages.some((fp) => fp.id === part.footprintId)) {
+    if (
+      conflicts(part, existingParts) ||
+      (part.footprintId && localPackageIds.has(part.footprintId))
+    ) {
       localParts.add(part.id)
     }
     if (part.internal) collect(part.internal, part.id)

@@ -1,7 +1,15 @@
 import { versionedBlockData } from './block-persistence.ts'
 import { blockStructureError } from './block-validation.ts'
-import type { BlockData } from './blocks.ts'
+import {
+  type BlockData,
+  type CanvasEdgeLike as BlockEdge,
+  type BlockInnerEdge,
+  type BlockInnerNode,
+  type CanvasNodeLike as BlockNode,
+  captureWire,
+} from './blocks.ts'
 import { type ChipLayout, isEmptyChipLayout, sanitizeChipLayout } from './chip-layout.ts'
+import { partProperties } from './circuit-properties.ts'
 import type { Footprint } from './footprint.ts'
 import { networkName } from './network-names.ts'
 import type { Parameters } from './part-defaults.ts'
@@ -32,50 +40,11 @@ import type { UserPart } from './user-parts.ts'
 export const CIRCUIT_FILE_FORMAT = 'chipblocks-circuit'
 export const CIRCUIT_FILE_VERSION = 1
 
-export type SavedNode = {
-  networkGroup?: string
-  id: string
-  definition: string
-  x: number
-  y: number
-  rotation?: number
-  parameters?: Parameters
-  /** The chosen board package (footprint id); absent ⇒ the part's default footprint. */
-  footprintId?: string
-  /** The user's explicit Simulate-as choice for a block / internal-circuit module (the complexity-layer
-   *  tag); absent ⇒ the automatic default (gates-only → the fast logic engine). Saved so an explicit
-   *  Transistor opt-out doesn't silently revert to the logic engine on reload. */
-  fidelity?: 'transistor' | 'logic' | 'behaviour'
-  /** A circuit block carries its real internals (S19-v3-67). */
-  block?: BlockData
-  /**
-   * Why this part must not be believed, in the words the user was shown when it arrived.
-   *
-   * Set by the FPGA chip-file reader for a part it could read but could not stand behind. It is SAVED because a
-   * warning that lives only in a dismissible card is a warning the file loses: the part would come back looking
-   * exactly like a trustworthy one and go on producing a plausible wrong value with nothing anywhere saying so.
-   * Absent for every ordinary part.
-   */
-  caveat?: string
-}
+export type CanvasNodeLike = Pick<BlockNode, 'id' | 'data' | 'position'>
+type CanvasEdgeLike = Omit<BlockEdge, 'style' | 'deletable' | 'type'>
 
-export type SavedWire = {
-  netName?: string
-  id: string
-  source: string
-  sourceHandle: string | null
-  target: string
-  targetHandle: string | null
-  waypoints?: { id: string; x: number; y: number }[]
-  /** Drawn with the curve subtool — corners render (and measure) as fillets. */
-  curved?: boolean
-  /** The wire's own corner sweep size (px); absent = the default Gentle size. */
-  curveRadius?: number
-  /** The wire's AWG gauge; absent = the default 22 AWG. Drives R = ρL/A + heating. */
-  gaugeAwg?: number
-  /** The wire's conductor material id; absent = copper. Drives R = ρ·L/A via resistivity. */
-  material?: string
-}
+export type SavedNode = BlockInnerNode
+export type SavedWire = BlockInnerEdge
 
 /** A part's HAND placement on the board — its position (mm) + rotation, keyed by part id. Absent for a
  *  part still on its auto spot; the board re-seeds those. Saved so a laid-out board survives a reload. */
@@ -125,37 +94,6 @@ export type CircuitFile = {
   vias?: Via[]
   nodes: SavedNode[]
   wires: SavedWire[]
-}
-
-/** The minimal shapes the canvas exchanges with this module (React Flow-ish). */
-export type CanvasNodeLike = {
-  id: string
-  position: { x: number; y: number }
-  data: {
-    definition: string
-    networkGroup?: string
-    rotation?: number
-    parameters?: Parameters
-    footprintId?: string
-    fidelity?: 'transistor' | 'logic' | 'behaviour'
-    block?: BlockData
-    caveat?: string
-  }
-}
-type CanvasEdgeLike = {
-  id: string
-  source: string
-  sourceHandle?: string | null
-  target: string
-  targetHandle?: string | null
-  data?: {
-    waypoints?: unknown
-    netName?: unknown
-    curved?: unknown
-    curveRadius?: unknown
-    gaugeAwg?: unknown
-    material?: unknown
-  }
 }
 
 /**
@@ -237,8 +175,15 @@ export function referencedLibrary(
   // A package can be chosen on the instance or supplied by a referenced custom part.
   const footprintIds = new Set<string>()
   if (userFootprints.length) {
-    for (const n of nodes) if (n.data.footprintId) footprintIds.add(n.data.footprintId)
-    for (const p of parts) if (p.footprintId) footprintIds.add(p.footprintId)
+    const collect = (node: LibraryNode['data']) => {
+      if (node.footprintId) footprintIds.add(node.footprintId)
+      if (node.block) for (const child of node.block.nodes) collect(child)
+    }
+    for (const n of nodes) collect(n.data)
+    for (const p of parts) {
+      if (p.footprintId) footprintIds.add(p.footprintId)
+      if (p.internal) for (const child of p.internal.nodes) collect(child)
+    }
   }
   return { parts, footprints: userFootprints.filter((f) => footprintIds.has(f.id)) }
 }
@@ -248,36 +193,16 @@ export function serializeNode(n: CanvasNodeLike): SavedNode {
   return {
     id: n.id,
     definition: n.data.definition,
-    ...(networkName(n.data.networkGroup) ? { networkGroup: networkName(n.data.networkGroup) } : {}),
+    ...partProperties(n.data),
     x: n.position.x,
     y: n.position.y,
     ...(n.data.rotation ? { rotation: n.data.rotation } : {}),
     ...(parameters ? { parameters } : {}),
-    ...(n.data.footprintId ? { footprintId: n.data.footprintId } : {}),
-    ...(n.data.fidelity ? { fidelity: n.data.fidelity } : {}),
     ...(n.data.block ? { block: versionedBlockData(n.data.block) } : {}),
-    ...(n.data.caveat ? { caveat: n.data.caveat } : {}),
   }
 }
 
-export function serializeWire(e: CanvasEdgeLike): SavedWire {
-  const waypoints = Array.isArray(e.data?.waypoints)
-    ? (e.data.waypoints as { id: string; x: number; y: number }[])
-    : undefined
-  return {
-    id: e.id,
-    ...(networkName(e.data?.netName) ? { netName: networkName(e.data?.netName) } : {}),
-    source: e.source,
-    sourceHandle: e.sourceHandle ?? null,
-    target: e.target,
-    targetHandle: e.targetHandle ?? null,
-    ...(waypoints && waypoints.length > 0 ? { waypoints } : {}),
-    ...(e.data?.curved === true ? { curved: true } : {}),
-    ...(typeof e.data?.curveRadius === 'number' ? { curveRadius: e.data.curveRadius } : {}),
-    ...(typeof e.data?.gaugeAwg === 'number' ? { gaugeAwg: e.data.gaugeAwg } : {}),
-    ...(typeof e.data?.material === 'string' ? { material: e.data.material } : {}),
-  }
-}
+export const serializeWire: (edge: CanvasEdgeLike) => SavedWire = captureWire
 
 /** The canvas state → a versioned, solver-free circuit file. */
 export function serializeCircuit(
@@ -358,6 +283,7 @@ export function deserializeCircuit(text: string): DeserializeResult {
   if (!Array.isArray(file.nodes) || !Array.isArray(file.wires)) {
     return { ok: false, reason: 'Circuit file is missing its nodes or wires list.' }
   }
+  const partIds = new Set<string>()
   for (const n of file.nodes) {
     const node = n as Record<string, unknown>
     if (node && Object.hasOwn(node, 'networkGroup')) {
@@ -373,11 +299,19 @@ export function deserializeCircuit(text: string): DeserializeResult {
     ) {
       return { ok: false, reason: 'A part in the file is missing its id, type, or position.' }
     }
+    if (partIds.has(node.id)) {
+      return {
+        ok: false,
+        reason: `Duplicate part ID “${node.id}” makes the connections ambiguous. The file was left unchanged.`,
+      }
+    }
+    partIds.add(node.id)
     if (node.block !== undefined) {
       const reason = blockStructureError(node.block, node.id)
       if (reason) return { ok: false, reason }
     }
   }
+  const wireIds = new Set<string>()
   for (const w of file.wires) {
     const wire = w as Record<string, unknown>
     if (wire && Object.hasOwn(wire, 'netName')) {
@@ -392,6 +326,13 @@ export function deserializeCircuit(text: string): DeserializeResult {
     ) {
       return { ok: false, reason: 'A wire in the file is missing its id or endpoints.' }
     }
+    if (wireIds.has(wire.id)) {
+      return {
+        ok: false,
+        reason: `Duplicate wire ID “${wire.id}” makes the wiring ambiguous. The file was left unchanged.`,
+      }
+    }
+    wireIds.add(wire.id)
   }
   // projectAmbientC drives the solve temperature; if present it must be a finite number.
   // A malformed one is DROPPED — not a reason to reject the whole circuit — so the returned
@@ -508,10 +449,10 @@ export function deserializeCircuit(text: string): DeserializeResult {
 export function maxIdSuffix(nodes: { id: string }[]): number {
   let max = 0
   for (const n of nodes) {
-    // The trailing _<n> suffix, if any. Test `!== undefined`, not truthiness, so an _0
-    // suffix counts — `"0"` is falsy, which the old truthiness check silently skipped.
-    const digits = /_(\d+)$/.exec(n.id)?.[1]
-    if (digits !== undefined) max = Math.max(max, Number.parseInt(digits, 10))
+    // Placed parts use _N and pasted parts use _pN.
+    const digits = /_p?(\d+)$/.exec(n.id)?.[1]
+    const count = Number(digits)
+    if (Number.isSafeInteger(count)) max = Math.max(max, count)
   }
   return max
 }

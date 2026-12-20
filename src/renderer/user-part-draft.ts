@@ -1,6 +1,7 @@
 import { versionedBlockData } from './block-persistence.ts'
 import { copyBlockPortContract } from './block-validation.ts'
 import { type BlockData, isOutputDrive } from './blocks.ts'
+import { partProperties, wireProperties } from './circuit-properties.ts'
 import type { Parameters } from './part-defaults.ts'
 import {
   isReservedBuiltinId,
@@ -196,6 +197,7 @@ function coreBlockData(block: BlockData): BlockData {
     nodes: block.nodes.map((n) => ({
       id: n.id,
       definition: n.definition,
+      ...partProperties(n),
       x: n.x,
       y: n.y,
       ...(n.rotation ? { rotation: n.rotation } : {}),
@@ -204,6 +206,7 @@ function coreBlockData(block: BlockData): BlockData {
     })),
     edges: block.edges.map((e) => ({
       id: e.id,
+      ...wireProperties(e),
       source: e.source,
       // Normalise a live block's possibly-undefined handle to null: JSON.stringify DROPS an undefined
       // key, and the load-time validator (rightly) rejects a missing handle — the part would vanish.

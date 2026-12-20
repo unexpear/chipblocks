@@ -65,6 +65,45 @@ const validInternal = () => ({
 })
 
 describe('reusable internal port contracts', () => {
+  test('the schema and runtime preserve instance choices, warnings and real conductors', () => {
+    const block = validInternal()
+    const part = {
+      ...valid(),
+      internal: {
+        ...block,
+        nodes: block.nodes.map((n) => ({
+          ...n,
+          footprintId: 'R_1206_3216Metric',
+          networkGroup: 'Input',
+          fidelity: 'transistor',
+          caveat: 'Approximate',
+        })),
+        edges: [
+          {
+            id: 'w',
+            source: 'r1',
+            sourceHandle: 'terminal_a',
+            target: 'r1',
+            targetHandle: 'terminal_b',
+            gaugeAwg: 14,
+            material: 'aluminum',
+            netName: 'Test',
+          },
+        ],
+      },
+    }
+    expect(validateSchema(part)).toBe(true)
+    expect(validateUserPart(part)?.internal).toEqual(part.internal)
+    for (const bad of [
+      { ...part.internal, nodes: part.internal.nodes.map((n) => ({ ...n, fidelity: 'unknown' })) },
+      { ...part.internal, edges: part.internal.edges.map((e) => ({ ...e, gaugeAwg: '14' })) },
+    ]) {
+      const malformed = { ...part, internal: bad }
+      expect(validateSchema(malformed)).toBe(false)
+      expect(validateUserPart(malformed)).toBeNull()
+    }
+  })
+
   test('versioned test definitions agree between schema and runtime', () => {
     const part = {
       ...valid(),

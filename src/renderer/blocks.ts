@@ -6,6 +6,12 @@ import type {
   Unit,
 } from '../runtime-contracts.ts'
 import { tooBigCanvasToDrawReason } from './canvas-capacity.ts'
+import {
+  type PartProperties,
+  partProperties,
+  type WireProperties,
+  wireProperties,
+} from './circuit-properties.ts'
 import type { Parameters } from './part-defaults.ts'
 
 /**
@@ -77,7 +83,7 @@ export type BlockPort = {
   inner: { nodeId: string; handleId: string }
 }
 
-export type BlockInnerNode = {
+export type BlockInnerNode = PartProperties & {
   id: string
   definition: string
   x: number
@@ -88,7 +94,7 @@ export type BlockInnerNode = {
   block?: BlockData
 }
 
-export type BlockInnerEdge = {
+export type BlockInnerEdge = WireProperties & {
   id: string
   source: string
   sourceHandle: string | null
@@ -147,14 +153,11 @@ export type CanvasNodeLike = {
   id: string
   type?: string
   position: { x: number; y: number }
-  data: {
+  data: PartProperties & {
     definition: string
     label?: string
     rotation?: number
     parameters?: Parameters
-    /** The chosen board package (footprint id); absent ⇒ the part's default. Carried so copy/paste and
-     *  other canvas round-trips preserve it, like the .chipblocks save/load and undo paths do. */
-    footprintId?: string
     block?: BlockData
   }
   selected?: boolean
@@ -172,6 +175,7 @@ export type CanvasEdgeLike = {
     waypoints?: unknown
     curved?: unknown
     curveRadius?: unknown
+    netName?: unknown
     gaugeAwg?: unknown
     material?: unknown
     internalBond?: unknown
@@ -293,7 +297,27 @@ export function edgeTouchesPort(
   )
 }
 
-const edgeData = (edge: CanvasEdgeLike): BlockInnerEdge => ({
+export function capturePart(node: CanvasNodeLike): BlockInnerNode {
+  return {
+    id: node.id,
+    x: node.position.x,
+    y: node.position.y,
+    ...partData(node.data),
+  }
+}
+
+export function partData(node: CanvasNodeLike['data']): CanvasNodeLike['data'] {
+  return {
+    definition: node.definition,
+    ...partProperties(node),
+    ...(node.rotation !== undefined ? { rotation: node.rotation } : {}),
+    ...(node.parameters ? { parameters: node.parameters } : {}),
+    ...(node.block ? { block: node.block } : {}),
+  }
+}
+
+export const captureWire = (edge: CanvasEdgeLike): BlockInnerEdge => ({
+  ...wireProperties(edge.data),
   id: edge.id,
   source: edge.source,
   sourceHandle: edge.sourceHandle ?? null,
@@ -305,6 +329,33 @@ const edgeData = (edge: CanvasEdgeLike): BlockInnerEdge => ({
   ...(edge.data?.curved === true ? { curved: true } : {}),
   ...(typeof edge.data?.curveRadius === 'number' ? { curveRadius: edge.data.curveRadius } : {}),
 })
+
+function wireData(edge: BlockInnerEdge, dx = 0, dy = 0): Pick<CanvasEdgeLike, 'data'> {
+  if (
+    !edge.waypoints &&
+    !edge.curved &&
+    edge.curveRadius === undefined &&
+    edge.gaugeAwg === undefined &&
+    !edge.material &&
+    !edge.netName
+  )
+    return {}
+  return {
+    data: {
+      ...wireProperties(edge),
+      ...(edge.waypoints
+        ? {
+            waypoints:
+              dx || dy
+                ? edge.waypoints.map((w) => ({ ...w, x: w.x + dx, y: w.y + dy }))
+                : edge.waypoints,
+          }
+        : {}),
+      ...(edge.curved ? { curved: true } : {}),
+      ...(typeof edge.curveRadius === 'number' ? { curveRadius: edge.curveRadius } : {}),
+    },
+  }
+}
 
 /**
  * Group the selected parts (and every wire fully inside the selection) into a
@@ -389,16 +440,8 @@ export function groupSelection(
   const block: BlockData = {
     name,
     origin: { x: minX, y: minY },
-    nodes: inner.map((n) => ({
-      id: n.id,
-      definition: n.data.definition,
-      x: n.position.x,
-      y: n.position.y,
-      ...(n.data.rotation ? { rotation: n.data.rotation } : {}),
-      ...(n.data.parameters ? { parameters: n.data.parameters } : {}),
-      ...(n.data.block ? { block: n.data.block } : {}),
-    })),
-    edges: innerEdges.map(edgeData),
+    nodes: inner.map(capturePart),
+    edges: innerEdges.map(captureWire),
     ports,
   }
 
@@ -413,6 +456,44 @@ export function groupSelection(
     nodes: [...nodes.filter((n) => !selectedIds.has(n.id)), blockNode],
     edges: [...outsideEdges, ...rewiredBoundary],
   }
+}
+
+export function visitCanvasIds(
+  nodes: readonly { id: string; data: Record<string, unknown> }[],
+  edges: readonly { id: string }[],
+  visitId: (id: string) => void,
+): void {
+  const seen = new Set<BlockData>()
+  const visitBlock = (block: BlockData) => {
+    if (seen.has(block)) return
+    seen.add(block)
+    for (const n of block.nodes) {
+      visitId(n.id)
+      if (n.block) visitBlock(n.block)
+    }
+    for (const edge of block.edges) visitId(edge.id)
+  }
+  for (const n of nodes) {
+    visitId(n.id)
+    if (n.data.block) visitBlock(n.data.block as BlockData)
+  }
+  for (const edge of edges) visitId(edge.id)
+}
+
+// Internal IDs are local to their block. When two instances are ungrouped,
+// keep non-conflicting IDs and point every affected terminal at the new one.
+function restoredIds(existing: { id: string }[], inner: { id: string }[], reserved: Set<string>) {
+  const taken = new Set(existing.map((item) => item.id))
+  const renamed = new Map<string, string>()
+  let next = 1
+  for (const { id } of inner) {
+    if (!taken.has(id)) continue
+    let candidate = `${id}_${next++}`
+    while (reserved.has(candidate)) candidate = `${id}_${next++}`
+    reserved.add(candidate)
+    renamed.set(id, candidate)
+  }
+  return (id: string) => renamed.get(id) ?? id
 }
 
 /**
@@ -432,59 +513,41 @@ export function ungroupBlock(
   const dx = blockNode.position.x - block.origin.x
   const dy = blockNode.position.y - block.origin.y
 
+  const outside = nodes.filter((n) => n.id !== blockNodeId)
+  const reserved = new Set<string>()
+  visitCanvasIds(nodes, edges, (id) => reserved.add(id))
+  const partId = restoredIds(outside, block.nodes, reserved)
+  const wireId = restoredIds(edges, block.edges, reserved)
   const restored: CanvasNodeLike[] = block.nodes.map((n) => ({
-    id: n.id,
+    id: partId(n.id),
     type: n.block ? 'block' : n.definition === 'junction' ? 'junction' : 'device',
     position: { x: n.x + dx, y: n.y + dy },
-    data: {
-      definition: n.definition,
-      label: n.block ? n.block.name : n.id,
-      ...(n.rotation ? { rotation: n.rotation } : {}),
-      ...(n.parameters ? { parameters: n.parameters } : {}),
-      ...(n.block ? { block: n.block } : {}),
-    },
+    data: { ...partData(n), label: n.block?.name ?? partId(n.id) },
   }))
   const restoredEdges: CanvasEdgeLike[] = block.edges.map((e) => ({
-    id: e.id,
-    source: e.source,
+    id: wireId(e.id),
+    source: partId(e.source),
     sourceHandle: e.sourceHandle,
-    target: e.target,
+    target: partId(e.target),
     targetHandle: e.targetHandle,
     type: 'net',
     deletable: true,
-    ...(e.waypoints || e.curved
-      ? {
-          data: {
-            ...(e.waypoints
-              ? {
-                  waypoints: e.waypoints.map((w) => ({ ...w, x: w.x + dx, y: w.y + dy })),
-                }
-              : {}),
-            ...(e.curved ? { curved: true } : {}),
-            ...(typeof e.curveRadius === 'number' ? { curveRadius: e.curveRadius } : {}),
-          },
-        }
-      : {}),
+    ...wireData(e, dx, dy),
   }))
 
   const portInner = new Map(block.ports.map((p) => [p.id, p.inner]))
-  const rewired = edges
-    .filter((e) => e.source !== blockNodeId && e.target !== blockNodeId)
-    .concat(
-      edges
-        .filter((e) => e.source === blockNodeId || e.target === blockNodeId)
-        .map((e) => {
-          if (e.source === blockNodeId) {
-            const inner = portInner.get(e.sourceHandle ?? '')
-            return inner ? { ...e, source: inner.nodeId, sourceHandle: inner.handleId } : e
-          }
-          const inner = portInner.get(e.targetHandle ?? '')
-          return inner ? { ...e, target: inner.nodeId, targetHandle: inner.handleId } : e
-        }),
-    )
-
+  const rewired = edges.map((edge) => {
+    const source = edge.source === blockNodeId && portInner.get(edge.sourceHandle ?? '')
+    const target = edge.target === blockNodeId && portInner.get(edge.targetHandle ?? '')
+    if (!source && !target) return edge
+    return {
+      ...edge,
+      ...(source ? { source: partId(source.nodeId), sourceHandle: source.handleId } : {}),
+      ...(target ? { target: partId(target.nodeId), targetHandle: target.handleId } : {}),
+    }
+  })
   const ungrouped = {
-    nodes: [...nodes.filter((n) => n.id !== blockNodeId), ...restored],
+    nodes: [...outside, ...restored],
     edges: [...rewired, ...restoredEdges],
   }
   // Ungroup is a bulk canvas load wearing a different hat: ONE node becomes every part inside it, and a
@@ -532,12 +595,7 @@ export function flattenBlocks(
     const innerNodes: CanvasNodeLike[] = block.nodes.map((n) => ({
       id: `${prefix}${n.id}`,
       position: { x: n.x, y: n.y },
-      data: {
-        definition: n.definition,
-        ...(n.rotation ? { rotation: n.rotation } : {}),
-        ...(n.parameters ? { parameters: n.parameters } : {}),
-        ...(n.block ? { block: n.block } : {}),
-      },
+      data: partData(n),
     }))
     const innerEdges: CanvasEdgeLike[] = block.edges.map((e) => ({
       id: `${prefix}${e.id}`,
@@ -545,15 +603,7 @@ export function flattenBlocks(
       sourceHandle: e.sourceHandle,
       target: `${prefix}${e.target}`,
       targetHandle: e.targetHandle,
-      ...(e.waypoints || e.curved
-        ? {
-            data: {
-              ...(e.waypoints ? { waypoints: e.waypoints } : {}),
-              ...(e.curved ? { curved: true } : {}),
-              ...(typeof e.curveRadius === 'number' ? { curveRadius: e.curveRadius } : {}),
-            },
-          }
-        : {}),
+      ...wireData(e),
     }))
     // Recurse — a block inside a block flattens the same way (carrying the same stop predicate).
     const expanded = flattenBlocks(innerNodes, innerEdges, stopAt)
@@ -660,9 +710,13 @@ export function blockPortAliases(nodes: CanvasNodeLike[]): { outer: string; inne
 
 /** Fresh ids for a dropped copy of a block — internals remapped consistently. */
 export function cloneBlockData(block: BlockData, suffix: string): BlockData {
+  // Display faces read their LEDs by fixed local names. Each enclosing instance
+  // already contributes its own namespace, so keep those names intact.
+  if (block.display) return structuredClone(block)
   const rename = (id: string) => `${id}_${suffix}`
   return {
-    name: block.name,
+    ...block,
+    ...(block.size ? { size: { ...block.size } } : {}),
     origin: { ...block.origin },
     nodes: block.nodes.map((n) => ({
       ...n,
@@ -679,6 +733,7 @@ export function cloneBlockData(block: BlockData, suffix: string): BlockData {
     })),
     ports: block.ports.map((p) => ({
       ...p,
+      ...(p.enable ? { enable: { ...p.enable } } : {}),
       inner: { nodeId: rename(p.inner.nodeId), handleId: p.inner.handleId },
     })),
     ...(block.tests

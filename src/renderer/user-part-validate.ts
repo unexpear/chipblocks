@@ -1,6 +1,7 @@
 import { BLOCK_FORMAT_VERSION, readSavedBlockTests } from './block-persistence.ts'
 import { readBlockPortContract } from './block-validation.ts'
 import type { BlockData } from './blocks.ts'
+import { partProperties, wireProperties } from './circuit-properties.ts'
 import type { Parameters } from './part-defaults.ts'
 import type { PinElectrical, PinSide, UserPart } from './user-parts.ts'
 import { validateDrawnSymbol } from './user-symbol-validate.ts'
@@ -77,6 +78,17 @@ function cleanBlockCore(raw: unknown, depth: number): BlockData | null {
     nodeIds.add(n.id)
     if (typeof n.definition !== 'string' || n.definition.length < 1) return null
     if (!isFiniteNum(n.x) || !isFiniteNum(n.y)) return null
+    if (n.footprintId !== undefined && (typeof n.footprintId !== 'string' || !n.footprintId))
+      return null
+    if (n.networkGroup !== undefined && typeof n.networkGroup !== 'string') return null
+    if (n.caveat !== undefined && typeof n.caveat !== 'string') return null
+    if (
+      n.fidelity !== undefined &&
+      n.fidelity !== 'transistor' &&
+      n.fidelity !== 'logic' &&
+      n.fidelity !== 'behaviour'
+    )
+      return null
     if (n.rotation !== undefined && !isFiniteNum(n.rotation)) return null
     const parameters = cleanParameters(n.parameters, true)
     if (parameters === null) return null
@@ -89,6 +101,7 @@ function cleanBlockCore(raw: unknown, depth: number): BlockData | null {
     nodes.push({
       id: n.id,
       definition: n.definition,
+      ...partProperties(n),
       x: n.x,
       y: n.y,
       ...(n.rotation !== undefined ? { rotation: n.rotation } : {}),
@@ -114,10 +127,14 @@ function cleanBlockCore(raw: unknown, depth: number): BlockData | null {
         waypoints.push({ id: w.id, x: w.x, y: w.y })
       }
     }
+    if (e.netName !== undefined && typeof e.netName !== 'string') return null
+    if (e.gaugeAwg !== undefined && !isFiniteNum(e.gaugeAwg)) return null
+    if (e.material !== undefined && typeof e.material !== 'string') return null
     if (e.curved !== undefined && e.curved !== true) return null
     if (e.curveRadius !== undefined && !isFiniteNum(e.curveRadius)) return null
     edges.push({
       id: e.id,
+      ...wireProperties(e),
       source: e.source,
       sourceHandle: e.sourceHandle,
       target: e.target,

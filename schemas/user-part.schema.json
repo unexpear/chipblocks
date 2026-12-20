@@ -310,6 +310,10 @@
               "x": { "type": "number" },
               "y": { "type": "number" },
               "rotation": { "type": "number" },
+              "networkGroup": { "type": "string" },
+              "footprintId": { "type": "string", "minLength": 1 },
+              "fidelity": { "enum": ["transistor", "logic", "behaviour"] },
+              "caveat": { "type": "string" },
               "parameters": {
                 "type": "object",
                 "patternProperties": {
@@ -368,7 +372,10 @@
                 }
               },
               "curved": { "const": true },
-              "curveRadius": { "type": "number" }
+              "curveRadius": { "type": "number" },
+              "netName": { "type": "string" },
+              "gaugeAwg": { "type": "number" },
+              "material": { "type": "string" }
             },
             "required": ["id", "source", "sourceHandle", "target", "targetHandle"],
             "additionalProperties": false

@@ -114,6 +114,7 @@ import {
   emptyClipboard,
   latestItem,
   materializeItem,
+  nextPasteNumber,
   snapshotSelection,
   withCopy,
   withCut,
@@ -5117,6 +5118,8 @@ function Canvas({
         return
       }
       checkpointAction('ungroup')
+      // Restored parts can introduce numeric IDs ahead of the last palette drop.
+      dropCount.current = Math.max(dropCount.current, maxIdSuffix(result.nodes))
       setNodes(result.nodes as unknown as Node[])
       setEdges(result.edges as unknown as Edge[])
       setViewBlockId(null)
@@ -5485,7 +5488,7 @@ function Canvas({
         y: window.innerHeight / 2,
       })
       const target = at ?? (placement === 'cursor' ? (lastCursorFlow.current ?? center) : center)
-      dropCount.current += 1
+      dropCount.current = nextPasteNumber(dropCount.current, nodes, edges)
       const pasted = materializeItem(chosen, `p${dropCount.current}`, target)
       setNodes((current) => [
         ...current.map((n) => ({ ...n, selected: false })),

@@ -1,10 +1,16 @@
 import {
-  type BlockData,
+  type BlockInnerEdge,
+  type BlockInnerNode,
   type CanvasEdgeLike,
   type CanvasNodeLike,
+  capturePart,
+  captureWire,
   cloneBlockData,
+  edgeInsideSelection,
+  partData,
+  visitCanvasIds,
 } from './blocks.ts'
-import type { Parameters } from './part-defaults.ts'
+import { wireProperties } from './circuit-properties.ts'
 
 /**
  * Canvas clipboard (S19-v3-69) — desktop-style copy / cut / paste for parts,
@@ -22,34 +28,8 @@ import type { Parameters } from './part-defaults.ts'
 
 export const MAX_COPY_SLOTS = 15
 
-export type ClipNode = {
-  id: string
-  type?: string
-  definition: string
-  label?: string
-  x: number
-  y: number
-  rotation?: number
-  parameters?: Parameters
-  /** The chosen board package (footprint id) — a paste must keep it, else the copy silently reverts to
-   *  the default package (and, for a transistor, a different pinout). */
-  footprintId?: string
-  block?: BlockData
-}
-
-export type ClipEdge = {
-  id: string
-  source: string
-  sourceHandle: string | null
-  target: string
-  targetHandle: string | null
-  waypoints?: { id: string; x: number; y: number }[]
-  curved?: boolean
-  curveRadius?: number
-  /** The wire's AWG gauge + conductor material — both drive R = ρL/A, so a paste must keep them. */
-  gaugeAwg?: number
-  material?: string
-}
+export type ClipNode = BlockInnerNode & { type?: string; label?: string }
+export type ClipEdge = BlockInnerEdge
 
 export type ClipboardItem = {
   /** Plain-words contents, for the panel ("resistor + led", "5 parts — …"). */
@@ -86,44 +66,13 @@ export function snapshotSelection(
   if (picked.length === 0) return null
 
   const clipNodes: ClipNode[] = picked.map((n) => ({
-    id: n.id,
+    ...structuredClone(capturePart(n)),
     ...(n.type !== undefined ? { type: n.type } : {}),
-    definition: n.data.definition,
     ...(n.data.label !== undefined ? { label: n.data.label } : {}),
-    x: n.position.x,
-    y: n.position.y,
-    ...(n.data.rotation !== undefined ? { rotation: n.data.rotation } : {}),
-    ...(n.data.footprintId !== undefined ? { footprintId: n.data.footprintId } : {}),
-    ...(n.data.parameters !== undefined
-      ? { parameters: JSON.parse(JSON.stringify(n.data.parameters)) as Parameters }
-      : {}),
-    ...(n.data.block !== undefined
-      ? { block: JSON.parse(JSON.stringify(n.data.block)) as BlockData }
-      : {}),
   }))
-
-  const clipEdges: ClipEdge[] = edges
-    .filter((e) => selectedIds.has(e.source) && selectedIds.has(e.target))
-    .map((e) => ({
-      id: e.id,
-      source: e.source,
-      sourceHandle: e.sourceHandle ?? null,
-      target: e.target,
-      targetHandle: e.targetHandle ?? null,
-      ...(Array.isArray(e.data?.waypoints) && (e.data.waypoints as unknown[]).length > 0
-        ? {
-            waypoints: JSON.parse(JSON.stringify(e.data.waypoints)) as {
-              id: string
-              x: number
-              y: number
-            }[],
-          }
-        : {}),
-      ...(e.data?.curved === true ? { curved: true } : {}),
-      ...(typeof e.data?.curveRadius === 'number' ? { curveRadius: e.data.curveRadius } : {}),
-      ...(typeof e.data?.gaugeAwg === 'number' ? { gaugeAwg: e.data.gaugeAwg } : {}),
-      ...(typeof e.data?.material === 'string' ? { material: e.data.material } : {}),
-    }))
+  const clipEdges = edges
+    .filter((e) => edgeInsideSelection(e, selectedIds))
+    .map((e) => structuredClone(captureWire(e)))
 
   return { label: describeParts(clipNodes), nodes: clipNodes, edges: clipEdges }
 }
@@ -166,6 +115,26 @@ export function latestItem(state: ClipboardState): ClipboardItem | null {
   return state.cut.stamp > newestCopy.stamp ? state.cut : newestCopy
 }
 
+// A paste uses _pN for parts and inner wires, _pN_index for canvas wires.
+// Reserve the whole suffix even if only one wire or a grouped part survives.
+export function nextPasteNumber(
+  counter: number,
+  nodes: readonly { id: string; data: Record<string, unknown> }[],
+  edges: readonly { id: string }[],
+): number {
+  const reserved = new Set<number>()
+  const visitId = (id: string) => {
+    const number = /_p(\d+)(?:_\d+)?$/.exec(id)?.[1]
+    if (number) reserved.add(Number(number))
+  }
+  visitCanvasIds(nodes, edges, visitId)
+  let next = counter + 1
+  while (!Number.isSafeInteger(next) || reserved.has(next)) {
+    next = Number.isSafeInteger(next) ? next + 1 : 1
+  }
+  return next
+}
+
 /**
  * Materialize a clipboard item as NEW canvas content: every id made fresh with
  * `suffix` (block internals re-cloned the same way), wires re-pointed at the
@@ -192,13 +161,9 @@ export function materializeItem(
     position: { x: n.x + dx, y: n.y + dy },
     selected: true,
     data: {
-      definition: n.definition,
+      ...partData(n),
       ...(n.label !== undefined ? { label: n.label } : {}),
-      ...(n.rotation !== undefined ? { rotation: n.rotation } : {}),
-      ...(n.footprintId !== undefined ? { footprintId: n.footprintId } : {}),
-      ...(n.parameters !== undefined
-        ? { parameters: JSON.parse(JSON.stringify(n.parameters)) as Parameters }
-        : {}),
+      ...(n.parameters ? { parameters: structuredClone(n.parameters) } : {}),
       ...(n.block !== undefined ? { block: cloneBlockData(n.block, suffix) } : {}),
     },
   }))
@@ -223,8 +188,7 @@ export function materializeItem(
         : {}),
       ...(e.curved === true ? { curved: true } : {}),
       ...(typeof e.curveRadius === 'number' ? { curveRadius: e.curveRadius } : {}),
-      ...(typeof e.gaugeAwg === 'number' ? { gaugeAwg: e.gaugeAwg } : {}),
-      ...(typeof e.material === 'string' ? { material: e.material } : {}),
+      ...wireProperties(e),
     },
   }))
 
