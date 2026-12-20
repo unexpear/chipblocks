@@ -319,6 +319,8 @@ describe('all three AC panels render the notice', () => {
   test('the Bode panel', () => {
     const html = renderToStaticMarkup(
       createElement(BodePanel, {
+        nodes: [],
+        probeNets: new Map<string, string>(),
         world: lcWorld(null),
         temperaturesC: new Map<string, number>(),
         light: false,

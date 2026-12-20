@@ -1,7 +1,10 @@
+import type { Node } from '@xyflow/react'
 import { useMemo, useState } from 'react'
 import { acSweep, phaseMargin } from '../ac-analysis.ts'
 import type { World } from '../cross-fk-validator.ts'
 import { AcLossNotice } from './ac-loss-notice.tsx'
+import type { BlockData } from './blocks.ts'
+import { attachInternalCircuits } from './pipeline/canvas-world.ts'
 import { axisRange } from './plot-axis.ts'
 import { THEME } from './theme.ts'
 import { HelpTip } from './tooltip.tsx'
@@ -36,8 +39,36 @@ const RANGES: { label: string; lo: number; hi: number }[] = [
   { label: '1 MHz – 10 GHz', lo: 1e6, hi: 1e10 },
 ]
 
+export function bodeOutputs(world: World, nodes: Node[], probeNets: ReadonlyMap<string, string>) {
+  const pins = new Map<string, string[]>()
+  const outputs = new Set<string>()
+  for (const node of attachInternalCircuits(nodes)) {
+    const block = node.data.block as BlockData | undefined
+    for (const port of block?.ports ?? []) {
+      const net = probeNets.get(`${node.id}/${port.id}`)
+      if (net === undefined) continue
+      const label = `${node.id} · ${port.name || port.label}`
+      const list = pins.get(net) ?? []
+      list.push(label)
+      pins.set(net, list)
+      if (port.direction === 'output' || (port.direction === undefined && port.id === 'out'))
+        outputs.add(net)
+    }
+  }
+  return [...world.nets.values()]
+    .filter((net) => net.type !== 'ground')
+    .map((net) => ({
+      id: net.id,
+      label:
+        pins.get(net.id)?.join(' / ') || net.members.map((m) => m.instance).join(' · ') || net.id,
+    }))
+    .sort((a, b) => Number(outputs.has(b.id)) - Number(outputs.has(a.id)))
+}
+
 export function BodePanel({
   world,
+  nodes,
+  probeNets,
   temperaturesC,
   light,
   onClose,
@@ -47,6 +78,8 @@ export function BodePanel({
   onPickToggle,
 }: {
   world: World
+  nodes: Node[]
+  probeNets: ReadonlyMap<string, string>
   temperaturesC: Map<string, number>
   light: boolean
   onClose: () => void
@@ -75,13 +108,7 @@ export function BodePanel({
       [...world.instances.values()].filter((i) => i.definition === 'power_source').map((i) => i.id),
     [world],
   )
-  const nets = useMemo(() => {
-    let groundId: string | undefined
-    for (const n of world.nets.values()) if (n.type === 'ground') groundId = n.id
-    return [...world.nets.values()]
-      .filter((n) => n.id !== groundId)
-      .map((n) => ({ id: n.id, label: n.members.map((m) => m.instance).join(' · ') || n.id }))
-  }, [world])
+  const nets = useMemo(() => bodeOutputs(world, nodes, probeNets), [world, nodes, probeNets])
 
   const [inputSource, setInputSource] = useState(() => sources[0] ?? '')
   const [rangeIdx, setRangeIdx] = useState(1)

@@ -4971,6 +4971,26 @@ function Canvas({
       },
     )
   }, [assembleFabInputs, pcbFabProblems, canvasReady])
+  // Each wired terminal's net — what the Ω probes hand to the powered-off
+  // solve. Block PORTS, multi-lead source LEADS, and user-part PINS (a module's
+  // pin, a behaves-as pin) all alias to the real terminal they stand for
+  // (lead aliases first — a port can point at a lead).
+  const probeNets = useMemo(() => {
+    const nets = terminalNets(solvedWorld)
+    const flat = flattenBlocks(
+      nodes as unknown as BlockNodeLike[],
+      edgesRef.current as unknown as BlockEdgeLike[],
+    )
+    for (const alias of multiLeadAliases(flat.nodes)) {
+      const inner = nets.get(alias.inner)
+      if (inner !== undefined) nets.set(alias.outer, inner)
+    }
+    for (const alias of userPartAliases(nodes)) {
+      const inner = nets.get(alias.inner)
+      if (inner !== undefined) nets.set(alias.outer, inner)
+    }
+    return nets
+  }, [solvedWorld, nodes])
   // The Bode (frequency-response) tool — its panel state, the grounded world the AC sweep runs on,
   // and the output-picking click handler live in useBode now; its couplings (the warm solved world,
   // the active tool) are injected. Destructured to the same names the toolbar, panel and canvas
@@ -4984,7 +5004,7 @@ function Canvas({
     setBodePicking,
     bodeWorld,
     onBodeProbeClick,
-  } = useBode({ solvedWorld, tool })
+  } = useBode({ solvedWorld, tool, probeNets })
   // The 1-port Reflection tool (RF) — the frequency-domain sibling of Bode, same shape.
   const {
     reflectionOpen,
@@ -5221,26 +5241,6 @@ function Canvas({
     }
   }, [edges, readings, lens, flow, frameEdges])
 
-  // Each wired terminal's net — what the Ω probes hand to the powered-off
-  // solve. Block PORTS, multi-lead source LEADS, and user-part PINS (a module's
-  // pin, a behaves-as pin) all alias to the real terminal they stand for
-  // (lead aliases first — a port can point at a lead).
-  const probeNets = useMemo(() => {
-    const nets = terminalNets(solvedWorld)
-    const flat = flattenBlocks(
-      nodes as unknown as BlockNodeLike[],
-      edgesRef.current as unknown as BlockEdgeLike[],
-    )
-    for (const alias of multiLeadAliases(flat.nodes)) {
-      const inner = nets.get(alias.inner)
-      if (inner !== undefined) nets.set(alias.outer, inner)
-    }
-    for (const alias of userPartAliases(nodes)) {
-      const inner = nets.get(alias.inner)
-      if (inner !== undefined) nets.set(alias.outer, inner)
-    }
-    return nets
-  }, [solvedWorld, nodes])
   // The oscilloscope + curve tracer lives in useOscilloscope now (probes/timebase/refusal/family
   // state, the electro-thermal runScope/runFamily, the live re-run while open, the probe-click
   // handler, and the channel resolution); its couplings — the active tool, the nodes/wires, the warm
@@ -11964,6 +11964,8 @@ function Canvas({
             content: (
               <BodePanel
                 world={bodeWorld}
+                nodes={nodes}
+                probeNets={probeNets}
                 temperaturesC={solvedTemperatures}
                 light={light}
                 onClose={() => {

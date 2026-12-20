@@ -10,8 +10,12 @@ import type { Tool } from './toolbar.tsx'
  * probe clicks — then leaves pick mode). Everything moved here VERBATIM; the couplings to the canvas —
  * the warm solved world and the active tool — are injected, so behaviour is unchanged.
  */
-export function useBode(deps: { solvedWorld: World; tool: Tool }) {
-  const { solvedWorld, tool } = deps
+export function useBode(deps: {
+  solvedWorld: World
+  tool: Tool
+  probeNets: ReadonlyMap<string, string>
+}) {
+  const { solvedWorld, tool, probeNets } = deps
   const [bodeOpen, setBodeOpen] = useState(false)
   const [bodeOutputNet, setBodeOutputNet] = useState('')
   const [bodePicking, setBodePicking] = useState(false)
@@ -30,16 +34,15 @@ export function useBode(deps: { solvedWorld: World; tool: Tool }) {
       const nodeId = handleEl?.dataset.nodeid
       const handleId = handleEl?.dataset.handleid
       if (nodeId === undefined || handleId === undefined) return false
-      const net = bodeWorld.instances
-        .get(nodeId)
-        ?.connects?.find((c) => c.terminal === handleId)?.net
-      if (net === undefined) return false
-      setBodeOutputNet(net)
+      const net = probeNets.get(`${nodeId}/${handleId}`)
+      const target = net === undefined ? undefined : bodeWorld.nets.get(net)
+      if (!target || target.type === 'ground') return false
+      setBodeOutputNet(target.id)
       setBodePicking(false)
       event.stopPropagation()
       return true
     },
-    [bodeOpen, bodePicking, tool, bodeWorld],
+    [bodeOpen, bodePicking, tool, bodeWorld, probeNets],
   )
 
   return {
