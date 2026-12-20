@@ -57,5 +57,9 @@
       "tar": "^8.1.10"
     }
   },
-  "desktopName": "com.chipblocks.app"
+  "desktopName": "com.chipblocks.app",
+  "allowScripts": {
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true
+  }
 }
