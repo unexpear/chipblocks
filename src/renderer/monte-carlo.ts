@@ -97,8 +97,7 @@ function summarize(
     stat.rating = rating
     let over = 0
     for (const [i, value] of values.entries()) {
-      // Capacitor voltage and Celsius temperatures are signed. Reverse polarity
-      // is checked separately by the device failure detector.
+      // Celsius temperatures, capacitor voltage and tunnel diode current are signed.
       if (value > rating) {
         failed.add(i)
         over++

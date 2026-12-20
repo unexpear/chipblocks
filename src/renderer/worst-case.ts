@@ -53,7 +53,7 @@ export function toleranceParts(world: World): TolerancePart[] {
  * Other voltage limits need their own terminals and device-specific checks. */
 const directLimits: Record<Quantity, string[]> = {
   temperature: ['max_operating_temperature'],
-  power: ['power_rating'],
+  power: ['power_rating', 'power_dissipation_max'],
   voltage: ['voltage_rating'],
   current: [
     'max_forward_current',
@@ -82,10 +82,11 @@ function marginReadings(
   projectAmbientC?: number,
 ) {
   const readings = partReadings(world, solution, temperaturesC, projectAmbientC)
-  // The inspector uses voltage magnitude. Keep polarity here so reverse bias
-  // cannot be counted as a breach of the positive voltage rating.
+  // The inspector shows magnitudes. Preserve polarity for directional limits
+  // after computing heat, which still depends on the full power in reverse.
   for (const [id, reading] of readings) {
     const inst = world.instances.get(id)
+    if (reading.signedCurrent !== undefined) reading.current = reading.signedCurrent
     if (inst?.definition !== 'capacitor') continue
     const voltage = (terminal: string) => {
       const net = inst.connects?.find((c) => c.terminal === terminal)?.net
@@ -115,7 +116,7 @@ function unassessedRatings(world: World, readings: Map<string, PartReading>): st
   const skipped: string[] = []
   for (const inst of world.instances.values()) {
     const declared = Object.keys(inst.parameters ?? {}).filter((key) =>
-      /^(max_|rated_|peak_inverse_voltage)|(_rating|_breakdown_voltage)$/.test(key),
+      /^(max_|rated_|peak_inverse_voltage)|(_rating|_breakdown_voltage|_max)$/.test(key),
     )
     if (!declared.length) continue
     const reading = readings.get(inst.id)
@@ -446,8 +447,7 @@ function ratingFraction(
   rating: number,
   projectAmbientC?: number,
 ): number {
-  if (quantity === 'voltage') return Math.max(0, value) / rating
-  if (quantity !== 'temperature') return Math.abs(value) / rating
+  if (quantity !== 'temperature') return Math.max(0, value) / rating
   const ambient = readScalarParam(inst, 'ambient_temperature') ?? projectAmbientC
   // If the ambient itself meets the limit, there is no thermal headroom left.
   return Math.max(value >= rating ? 1 : 0, thermalSeverity(value, rating, ambient))
@@ -466,7 +466,7 @@ export interface DeratingEntry {
   quantity: Quantity
   value: number
   rating: number
-  /** Fraction of the rating used: |value| / rating, or for temperature the rise as a
+  /** Fraction of the rating used: value / rating, or for temperature the rise as a
    *  fraction of ambient -> rated max (the same severity the temp lens bands on). */
   fraction: number
   band: DeratingBand
@@ -517,7 +517,7 @@ function deratingFromReadings(
     for (const q of QUANTITIES) {
       const value = readingOf(reading, q)
       if (value === undefined) continue
-      if (q === 'voltage' && value < 0) continue
+      if ((q === 'voltage' || q === 'current') && value < 0) continue
       const rating = ratingFor(inst, q)
       if (rating === undefined || rating <= 0) continue
       const fraction = ratingFraction(inst, q, value, rating, projectAmbientC)

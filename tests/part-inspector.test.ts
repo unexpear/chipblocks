@@ -15,6 +15,7 @@ import {
   paramMin,
   type SelectedPart,
 } from '../src/renderer/part-inspector.tsx'
+import type { PartReading } from '../src/renderer/part-readings.ts'
 
 describe('paramMin — the edit-time sign guard', () => {
   test('physical magnitudes are floored at 0 — a negative value cannot commit', () => {
@@ -52,6 +53,44 @@ describe('enum parameters — every shipped enum has an editor', () => {
   })
 })
 
+const noop = () => {}
+const render = (definition: string, parameters: Parameters, reading?: PartReading) =>
+  renderToStaticMarkup(
+    createElement(PartInspector, {
+      selected: { id: 'dut', definition, parameters } satisfies SelectedPart,
+      reading,
+      materials: [],
+      validMaterials: {},
+      onParam: noop,
+      onEnum: noop,
+      onFootprint: noop,
+      onMaterial: noop,
+      onDeriveResistance: noop,
+      projectAmbientC: 25,
+    }),
+  )
+
+describe('live rating headroom', () => {
+  test('a Zener uses its declared power limit', () => {
+    const html = render('diode_zener_silicon', defaultParameters('diode_zener_silicon'), {
+      current: 0.099,
+      power: 1.02,
+    })
+    expect(html).toContain('102% of 1.00 W')
+  })
+
+  test('a tunnel diode displays reverse current without applying its forward limit', () => {
+    const parameters = defaultParameters('diode_tunnel')
+    const current = 0.00808
+    const reverse = render('diode_tunnel', parameters, { current, signedCurrent: -current })
+    expect(reverse).toContain('Reverse current')
+    expect(reverse).toContain('8.08 mA')
+    expect(reverse).not.toContain('% of 5.00 mA')
+    const forward = render('diode_tunnel', parameters, { current, signedCurrent: current })
+    expect(forward).toContain('162% of 5.00 mA')
+  })
+})
+
 /**
  * DECLARING A LOSS THE PART DOES NOT CARRY. The panel builds its rows from the parameters an instance already
  * has, so a value absent from a part's defaults could not be added from anywhere in the app. That made the AC
@@ -62,23 +101,6 @@ describe('enum parameters — every shipped enum has an editor', () => {
  * ignores, and it seeds the row at 0 — an empty declaration to type into, never a number this panel invented.
  */
 describe('the Declare-AC-loss affordance', () => {
-  const noop = () => {}
-  const render = (definition: string, parameters: Parameters) =>
-    renderToStaticMarkup(
-      createElement(PartInspector, {
-        selected: { id: 'dut', definition, parameters } satisfies SelectedPart,
-        reading: undefined,
-        materials: [],
-        validMaterials: {},
-        onParam: noop,
-        onEnum: noop,
-        onFootprint: noop,
-        onMaterial: noop,
-        onDeriveResistance: noop,
-        projectAmbientC: 25,
-      }),
-    )
-
   test('a capacitor with no ESR row is offered one', () => {
     const html = render('capacitor', {
       capacitance: { value: { kind: 'scalar', amount: 1e-9, unit: 'farad' } },

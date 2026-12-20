@@ -50,6 +50,8 @@ import { junctionCapacitance } from '../varactor-model.ts'
  */
 export type PartReading = {
   current?: number
+  /** Anode to cathode, for forward-only limits on parts that conduct in reverse. */
+  signedCurrent?: number
   voltage?: number
   power?: number
   opticalOutputW?: number
@@ -90,7 +92,10 @@ export function partReadings(
     const reading: PartReading = {}
 
     const branch = solution.branches.get(inst.id)
-    if (branch !== undefined) reading.current = Math.abs(branch)
+    if (branch !== undefined) {
+      reading.current = Math.abs(branch)
+      if (inst.definition === 'diode_tunnel') reading.signedCurrent = branch
+    }
 
     const volts = acrossVolts(inst, solution)
     if (volts !== undefined) reading.voltage = volts

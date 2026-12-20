@@ -16,6 +16,7 @@ import { THEME } from './theme.ts'
 import { HelpTip } from './tooltip.tsx'
 import { formatEng } from './units.ts'
 import { isUserFootprint } from './user-footprints.ts'
+import { ratingFor } from './worst-case.ts'
 
 /**
  * Properties inspector (Sprint 19). For the selected part it shows:
@@ -308,26 +309,6 @@ function currentSourceType(parameters: Parameters | undefined) {
         (t.waveform ?? 'sine') === w,
     ) ?? null
   )
-}
-
-/**
- * The reading quantity that carries a rating, and its limit — for headroom. Driven by which max_*
- * parameter the part actually declares, so every rated device is covered (the diodes incl. the newer
- * zener / tunnel / Shockley / varactor / laser, the JFETs, MOSFETs, resistor, switch) with no
- * per-definition list to keep in sync.
- */
-function ratingFor(
-  parameters: Parameters | undefined,
-): { quantity: 'current' | 'power'; limit: number } | null {
-  const maxForward = amountOf(parameters, 'max_forward_current')
-  if (maxForward) return { quantity: 'current', limit: maxForward }
-  const maxDrain = amountOf(parameters, 'max_drain_current')
-  if (maxDrain) return { quantity: 'current', limit: maxDrain }
-  const powerRating = amountOf(parameters, 'power_rating')
-  if (powerRating) return { quantity: 'power', limit: powerRating }
-  const maxCurrent = amountOf(parameters, 'max_current')
-  if (maxCurrent) return { quantity: 'current', limit: maxCurrent }
-  return null
 }
 
 function isDefaultValue(definition: string, key: string, scalar: ScalarValue): boolean {
@@ -688,7 +669,6 @@ export function PartInspector({
     amountOf(selected.parameters, 'thermal_resistance_junction_ambient') !== undefined ||
     amountOf(selected.parameters, 'beta_coefficient') !== undefined ||
     amountOf(selected.parameters, 'temperature_coefficient') !== undefined
-  const rating = ratingFor(selected.parameters)
   // A Source (power_source) gets a type picker that sets a consistent real DC
   // source; the matched preset (by nominal voltage) drives the dropdown + citation.
   const sourceType =
@@ -700,12 +680,17 @@ export function PartInspector({
     selected.parameters?.length !== undefined &&
     selected.parameters?.cross_section_area !== undefined
 
+  const reverseCurrent = (reading?.signedCurrent ?? 0) < 0
   const headroom = (quantity: 'current' | 'power', value: number) => {
-    if (rating === null || rating.quantity !== quantity) return null
-    const pct = Math.round((value / rating.limit) * 100)
-    const limitText =
-      quantity === 'current' ? formatEng(rating.limit, 'A') : formatEng(rating.limit, 'W')
-    return { text: `${pct}% of ${limitText}`, over: value >= rating.limit }
+    if (quantity === 'current' && reverseCurrent) return null
+    const limit = ratingFor(
+      { ...selected, kind_ref: 'primitive_device', parameters: selected.parameters ?? {} },
+      quantity,
+    )
+    if (limit === undefined) return null
+    const pct = Math.round((value / limit) * 100)
+    const limitText = formatEng(limit, quantity === 'current' ? 'A' : 'W')
+    return { text: `${pct}% of ${limitText}`, over: value > limit }
   }
 
   return (
@@ -824,7 +809,7 @@ export function PartInspector({
           <div style={sectionLabel}>Readings</div>
           {reading.current !== undefined
             ? readingRow(
-                'Current',
+                reverseCurrent ? 'Reverse current' : 'Current',
                 formatEng(reading.current, 'A'),
                 headroom('current', reading.current),
               )

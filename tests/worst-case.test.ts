@@ -16,6 +16,8 @@ import {
   monteCarloAnalysis,
   monteCarloSteps,
 } from '../src/renderer/monte-carlo.ts'
+import { defaultParameters } from '../src/renderer/part-defaults.ts'
+import { partReadings } from '../src/renderer/part-readings.ts'
 import {
   deratingDashboard,
   marginProblem,
@@ -216,6 +218,138 @@ describe('device checks at every DC point', () => {
     expect(entry(result, 'r', 'voltage')?.rating).toBeUndefined()
     expect(html).toContain('Unassessed ratings')
     expect(html).not.toContain('✓')
+  })
+})
+
+describe('power and directional current margins', () => {
+  const source = (volts: number) => ({
+    id: 'src',
+    definition: 'power_source',
+    parameters: { nominal_voltage: scalar(volts, 'volt'), internal_resistance: scalar(0, 'ohm') },
+  })
+  const resistor = (ohms: number, tolerance = 5) => ({
+    id: 'r',
+    definition: 'resistor',
+    parameters: {
+      resistance: scalar(ohms, 'ohm'),
+      tolerance_percent: scalar(tolerance, 'percent'),
+    },
+  })
+  const ground = { id: 'gnd', definition: 'ground' }
+  const wire = (source: string, sourceHandle: string, target: string, targetHandle: string) => ({
+    source,
+    sourceHandle,
+    target,
+    targetHandle,
+  })
+  const reference = wire('src', 'terminal_negative', 'gnd', 'reference_terminal')
+  const sample = (world: ReturnType<typeof canvasToWorld>) =>
+    monteCarloAnalysis(world, solveWithRelays, { samples: 4, random: () => 0.5 })
+
+  test.each([
+    7.5, 6.5,
+  ])('loaded wiper at %s V gives the same track power in either orientation', (volts) => {
+    const pot = {
+      id: 'pot',
+      definition: 'potentiometer',
+      parameters: { ...defaultParameters('potentiometer'), resistance: scalar(100, 'ohm') },
+    }
+    // The lower 50 Ω segment in parallel with a 50 Ω load puts the wiper at V/3.
+    const watts = (((2 * volts) / 3) ** 2 + (volts / 3) ** 2) / 50
+    for (const reversed of [false, true]) {
+      const world = canvasToWorld(
+        [source(volts), pot, resistor(50), ground],
+        [
+          wire('src', 'terminal_positive', 'pot', reversed ? 'terminal_b' : 'terminal_a'),
+          wire('src', 'terminal_negative', 'pot', reversed ? 'terminal_a' : 'terminal_b'),
+          wire('pot', 'wiper', 'r', 'terminal_a'),
+          wire('r', 'terminal_b', 'src', 'terminal_negative'),
+          reference,
+        ],
+      )
+      const result = worstCaseAnalysis(world, solveWithRelays)
+      const power = entry(result, 'pot', 'power')
+      expect(power?.nominal).toBeCloseTo(watts, 8)
+      expect(power?.rating).toBe(0.5)
+      expect(power?.exceedsRating).toBe(watts > 0.5)
+      expect(result.derating?.worstFraction).toBeCloseTo(watts / 0.5, 8)
+      expect(sample(world).failedBoards).toBe(watts > 0.5 ? 4 : 0)
+    }
+  })
+
+  function diodeBoard(
+    diode: CanvasNode,
+    volts: number,
+    reverse: boolean,
+    ohms: number,
+    tolerance = 5,
+  ) {
+    return canvasToWorld(
+      [source(volts), diode, resistor(ohms, tolerance), ground],
+      [
+        wire('src', 'terminal_positive', 'r', 'terminal_a'),
+        wire('r', 'terminal_b', diode.id, reverse ? 'cathode' : 'anode'),
+        wire(diode.id, reverse ? 'anode' : 'cathode', 'src', 'terminal_negative'),
+        reference,
+      ],
+    )
+  }
+
+  test.each([
+    true,
+    false,
+  ])('Zener power limit applies independently of current (reverse = %s)', (reverse) => {
+    const parameters = defaultParameters('diode_zener_silicon')
+    if (reverse) {
+      parameters.zener_voltage = scalar(10, 'volt')
+      parameters.max_zener_current = scalar(0.1, 'ampere')
+    }
+    const zener = { id: 'z', definition: 'diode_zener_silicon', parameters }
+    const w = reverse ? diodeBoard(zener, 12, true, 17.8, 0.1) : diodeBoard(zener, 3, false, 1)
+    const result = worstCaseAnalysis(w, solveWithRelays)
+    expect(result.unassessed).toEqual([])
+    expect(result.failures).toEqual([])
+    expect(entry(result, 'z', 'power')).toMatchObject({ rating: 1, exceedsRating: true })
+    expect(entry(result, 'z', 'power')?.min).toBeGreaterThan(1)
+    expect(result.derating?.worstFraction).toBeGreaterThan(1)
+    const sampled = sample(w)
+    expect(sampled.failedBoards).toBe(4)
+    expect(panel(result, sampled)).not.toContain('✓')
+  })
+
+  test('a declared Zener power limit with no valid rating is unassessed', () => {
+    const parameters = {
+      ...defaultParameters('diode_zener_silicon'),
+      power_dissipation_max: scalar(0, 'watt'),
+    }
+    const w = diodeBoard({ id: 'z', definition: 'diode_zener_silicon', parameters }, 3, false, 100)
+    expect(worstCaseAnalysis(w, solveWithRelays).unassessed).toEqual(['z · power dissipation max'])
+  })
+
+  test.each([true, false])('a tunnel diode has a forward-only limit (reverse = %s)', (reverse) => {
+    const diode = {
+      id: 'd',
+      definition: 'diode_tunnel',
+      parameters: defaultParameters('diode_tunnel'),
+    }
+    const w = diodeBoard(diode, 1, reverse, 100)
+    const { solution } = solveWithRelays(w)
+    const inspector = partReadings(w, solution).get('d')
+    expect(inspector?.current).toBeGreaterThan(0.005)
+    expect(inspector?.signedCurrent).toBe(solution.branches.get('d'))
+    expect(inspector?.power).toBeGreaterThan(0)
+    const result = worstCaseAnalysis(w, solveWithRelays)
+    const current = entry(result, 'd', 'current')
+    expect(current?.nominal).toBe(solution.branches.get('d'))
+    expect(current?.rating).toBe(0.005)
+    expect(current?.exceedsRating).toBe(!reverse)
+    expect((result.derating?.worstFraction ?? 0) > 1).toBe(!reverse)
+    if (reverse) expect(current?.worstFractionOfRating).toBe(0)
+    const sampled = sample(w)
+    expect(sampled.failedBoards).toBe(reverse ? 0 : 4)
+    expect(
+      sampled.stats.find((s) => s.partId === 'd' && s.quantity === 'current')?.exceedFraction,
+    ).toBe(reverse ? 0 : 1)
   })
 })
 
