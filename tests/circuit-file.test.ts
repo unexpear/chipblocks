@@ -6,7 +6,7 @@
 
 import { describe, expect, test } from 'vitest'
 import {
-  CIRCUIT_FILE_VERSION,
+  CIRCUIT_WITH_BLOCK_CHECKS_VERSION,
   deserializeCircuit,
   maxIdSuffix,
   serializeCircuit,
@@ -474,7 +474,7 @@ describe('deserializeCircuit — honest rejections', () => {
     if (!r.ok) expect(r.reason).toContain('format')
   })
   test('a future version is rejected, not guessed at', () => {
-    const file = { ...serializeCircuit([], []), version: CIRCUIT_FILE_VERSION + 1 }
+    const file = { ...serializeCircuit([], []), version: CIRCUIT_WITH_BLOCK_CHECKS_VERSION + 1 }
     const r = deserializeCircuit(JSON.stringify(file))
     expect(r.ok).toBe(false)
     if (!r.ok) expect(r.reason).toContain('version')

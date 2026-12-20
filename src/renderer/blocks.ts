@@ -114,6 +114,26 @@ export type BlockTestCase = {
   expected: Record<string, number[]>
 }
 
+/** A repeatable test fixture wired to stable external ports, independent of canvas node ids. */
+export type BlockElectricalTest = {
+  version: 1
+  id: string
+  name: string
+  input: string
+  output: string
+  ground: string
+  driveV: number
+  loadOhms: number
+  ambientC: number
+  expected: number
+  tolerance: number
+  reference: string
+  run:
+    | { kind: 'dc' }
+    | { kind: 'ac'; frequencyHz: number }
+    | { kind: 'transient'; sampleS: number; stepS: number }
+}
+
 export type BlockData = {
   version?: 1
   name: string
@@ -123,6 +143,7 @@ export type BlockData = {
   edges: BlockInnerEdge[]
   ports: BlockPort[]
   tests?: BlockTestCase[]
+  electricalTests?: BlockElectricalTest[]
   /** A special on-canvas rendering for this block instead of the plain box. `seven_segment` draws a
    *  figure-8 digit whose segments light from the block's seven inner `led_<a..g>` parts;
    *  `seven_segment_multi` draws `digits` such digits with a decimal point + comma between each pair.
@@ -736,6 +757,7 @@ export function cloneBlockData(block: BlockData, suffix: string): BlockData {
       ...(p.enable ? { enable: { ...p.enable } } : {}),
       inner: { nodeId: rename(p.inner.nodeId), handleId: p.inner.handleId },
     })),
+    ...(block.electricalTests ? { electricalTests: structuredClone(block.electricalTests) } : {}),
     ...(block.tests
       ? {
           tests: block.tests.map((test) => ({

@@ -1,4 +1,9 @@
-import { BLOCK_FORMAT_VERSION, readSavedBlockTests } from './block-persistence.ts'
+import {
+  BLOCK_FORMAT_VERSION,
+  BLOCK_MAX_DEPTH,
+  readElectricalTests,
+  readSavedBlockTests,
+} from './block-persistence.ts'
 import type { BlockPort } from './blocks.ts'
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -69,7 +74,8 @@ export function readBlockPortContract(raw: Record<string, unknown>): BlockPortCo
 
 export function blockStructureError(raw: unknown, path: string, depth = 0): string | null {
   const fail = (message: string) => `Block ${path}: ${message}`
-  if (depth >= 64) return fail('hierarchy exceeds the supported validation depth (64).')
+  if (depth >= BLOCK_MAX_DEPTH)
+    return fail(`hierarchy exceeds the supported validation depth (${BLOCK_MAX_DEPTH}).`)
   if (!isRecord(raw)) return fail('expected a circuit block object.')
   if (raw.version !== undefined && raw.version !== BLOCK_FORMAT_VERSION)
     return fail(
@@ -77,6 +83,8 @@ export function blockStructureError(raw: unknown, path: string, depth = 0): stri
     )
   if (readSavedBlockTests(raw.tests) === null)
     return fail('saved tests are malformed or exceed the supported limits.')
+  if (readElectricalTests(raw.electricalTests) === null)
+    return fail('saved electrical tests are malformed or exceed the supported limits.')
   if (typeof raw.name !== 'string') return fail('missing block name.')
   if (!isRecord(raw.origin) || !finite(raw.origin.x) || !finite(raw.origin.y))
     return fail('origin must contain finite coordinates.')

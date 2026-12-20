@@ -1,4 +1,9 @@
-import { type CircuitFile, deserializeCircuit } from './circuit-file.ts'
+import {
+  CIRCUIT_FILE_FORMAT,
+  CIRCUIT_WITH_BLOCK_CHECKS_VERSION,
+  type CircuitFile,
+  deserializeCircuit,
+} from './circuit-file.ts'
 import type { WorkspaceMode } from './workspace.ts'
 
 /**
@@ -10,13 +15,14 @@ import type { WorkspaceMode } from './workspace.ts'
  * template made from your own blocks carries them along — it isn't silently broken elsewhere.
  *
  * The main process does the raw file I/O (it owns ~/.chipblocks); this module owns the FORMAT. A template
- * whose circuit this build can't validate is dropped on load (and pruned on the next save), so any
+ * whose circuit this build can't validate is hidden on load and blocks rewrites. Any
  * breaking change to the circuit shape rides CIRCUIT_FILE_VERSION; a change to the TEMPLATE wrapper shape
  * must bump USER_TEMPLATES_VERSION, or older builds would quietly discard the new-shaped templates.
  */
 
 export const USER_TEMPLATES_FORMAT = 'chipblocks-user-templates'
 export const USER_TEMPLATES_VERSION = 1
+const TEMPLATES_WITH_BLOCK_CHECKS_VERSION = 2
 
 export type UserTemplate = {
   id: string
@@ -31,7 +37,7 @@ export type UserTemplate = {
 
 export type UserTemplatesFile = {
   format: typeof USER_TEMPLATES_FORMAT
-  version: typeof USER_TEMPLATES_VERSION
+  version: typeof USER_TEMPLATES_VERSION | typeof TEMPLATES_WITH_BLOCK_CHECKS_VERSION
   templates: UserTemplate[]
 }
 
@@ -39,7 +45,9 @@ export type UserTemplatesFile = {
 export function serializeUserTemplates(templates: readonly UserTemplate[]): string {
   const file: UserTemplatesFile = {
     format: USER_TEMPLATES_FORMAT,
-    version: USER_TEMPLATES_VERSION,
+    version: templates.some((t) => t.circuit.version === CIRCUIT_WITH_BLOCK_CHECKS_VERSION)
+      ? TEMPLATES_WITH_BLOCK_CHECKS_VERSION
+      : USER_TEMPLATES_VERSION,
     templates: [...templates],
   }
   return JSON.stringify(file, null, 2)
@@ -51,24 +59,33 @@ export type TemplatesResult =
 
 const WORKSPACES: readonly WorkspaceMode[] = ['schematic', 'board', 'chip']
 
-/** One raw entry → a valid UserTemplate, or null (dropped). The circuit is validated with the same
- *  reader the project file uses, so a malformed / future-version circuit is rejected honestly. */
-function validateTemplate(raw: unknown): UserTemplate | null {
+/** Skip unrelated junk. An unreadable ChipBlocks circuit must survive a later save or delete. */
+function validateTemplate(raw: unknown): UserTemplate | { reason: string } | null {
   if (typeof raw !== 'object' || raw === null) return null
   const t = raw as Record<string, unknown>
   if (typeof t.id !== 'string' || typeof t.name !== 'string') return null
+  if (
+    !t.circuit ||
+    typeof t.circuit !== 'object' ||
+    !('format' in t.circuit) ||
+    t.circuit.format !== CIRCUIT_FILE_FORMAT
+  )
+    return null
   const workspace: WorkspaceMode = WORKSPACES.includes(t.workspace as WorkspaceMode)
     ? (t.workspace as WorkspaceMode)
     : 'schematic'
   const parsed = deserializeCircuit(JSON.stringify(t.circuit))
-  if (!parsed.ok) return null
+  if (!parsed.ok) return { reason: `Cannot read template “${t.name}”. ${parsed.reason}` }
   const createdAt = typeof t.createdAt === 'number' ? t.createdAt : 0
   return { id: t.id, name: t.name, workspace, circuit: parsed.file, createdAt }
 }
 
 /** Parse + validate the templates file. Honest rejections (not JSON / wrong format / future version); a
  *  template with an unreadable circuit is dropped, so a mostly-good library still loads its good ones. */
-export function deserializeUserTemplates(text: string): TemplatesResult {
+export function deserializeUserTemplates(
+  text: string,
+  intent: 'read' | 'rewrite' = 'read',
+): TemplatesResult {
   let raw: unknown
   try {
     raw = JSON.parse(text)
@@ -82,17 +99,27 @@ export function deserializeUserTemplates(text: string): TemplatesResult {
   if (file.format !== USER_TEMPLATES_FORMAT) {
     return { ok: false, reason: 'Not a ChipBlocks templates library (wrong or missing format).' }
   }
-  if (file.version !== USER_TEMPLATES_VERSION) {
+  if (
+    file.version !== USER_TEMPLATES_VERSION &&
+    file.version !== TEMPLATES_WITH_BLOCK_CHECKS_VERSION
+  ) {
     return {
       ok: false,
-      reason: `Unsupported templates-library version ${String(file.version)} (this build reads ${USER_TEMPLATES_VERSION}).`,
+      reason: `Unsupported templates-library version ${String(file.version)} (this build reads versions 1 and 2).`,
     }
   }
   const list = Array.isArray(file.templates) ? file.templates : []
-  const templates = list
-    .map(validateTemplate)
-    .filter((t): t is UserTemplate => t !== null)
-    .sort((a, b) => b.createdAt - a.createdAt)
+  const templates: UserTemplate[] = []
+  for (const entry of list) {
+    const template = validateTemplate(entry)
+    if (!template) continue
+    if ('reason' in template) {
+      if (intent === 'rewrite') return { ok: false, reason: template.reason }
+      continue
+    }
+    templates.push(template)
+  }
+  templates.sort((a, b) => b.createdAt - a.createdAt)
   return { ok: true, templates }
 }
 
@@ -123,7 +150,7 @@ export function templatesAfterSave(
     const templates = [template]
     return { ok: true, text: serializeUserTemplates(templates), templates }
   }
-  const parsed = deserializeUserTemplates(existingText)
+  const parsed = deserializeUserTemplates(existingText, 'rewrite')
   if (!parsed.ok) {
     return {
       ok: false,
@@ -146,7 +173,7 @@ export function templatesAfterDelete(existingText: string | null, id: string): T
       reason: 'There is no templates file to update. Nothing was written.',
     }
   }
-  const parsed = deserializeUserTemplates(existingText)
+  const parsed = deserializeUserTemplates(existingText, 'rewrite')
   if (!parsed.ok) {
     return {
       ok: false,

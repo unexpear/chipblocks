@@ -1,3 +1,4 @@
+import { BLOCK_MAX_DEPTH } from './block-persistence.ts'
 import type { BlockData, BlockInnerNode } from './blocks.ts'
 import { defaultParameters } from './part-defaults.ts'
 import { paramMin } from './part-inspector.tsx'
@@ -53,8 +54,11 @@ export function overrideBlockParameter(
   amount: number,
   unit: string,
 ): { ok: true; block: BlockData } | { ok: false; reason: string } {
-  if (path.length === 0 || path.length > 64)
-    return { ok: false, reason: 'Choose an internal part within 64 hierarchy levels.' }
+  if (path.length === 0 || path.length > BLOCK_MAX_DEPTH)
+    return {
+      ok: false,
+      reason: `Choose an internal part within ${BLOCK_MAX_DEPTH} hierarchy levels.`,
+    }
   const target = blockNodeAt(block, path)
   if (!target) return { ok: false, reason: 'The internal part no longer exists. Select it again.' }
   const parameter = blockScalarParameters(target).find((candidate) => candidate.key === key)

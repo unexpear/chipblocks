@@ -3,6 +3,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, test } from 'vitest'
 import {
+  BLOCK_MAX_DEPTH,
+  BLOCK_TEST_MAX_COUNT,
   BLOCK_TEST_MAX_CYCLES,
   readSavedBlockTests,
   versionedBlockData,
@@ -11,13 +13,24 @@ import { createBlockTestCase, runBlockTest } from '../src/renderer/block-tests.t
 import { blockStructureError } from '../src/renderer/block-validation.ts'
 import type { BlockData } from '../src/renderer/blocks.ts'
 import { NAND2_BLOCK } from '../src/renderer/builtin-blocks.ts'
-import { deserializeCircuit, serializeCircuit } from '../src/renderer/circuit-file.ts'
+import {
+  CIRCUIT_FILE_FORMAT,
+  CIRCUIT_FILE_VERSION,
+  deserializeCircuit,
+  serializeCircuit,
+} from '../src/renderer/circuit-file.ts'
 import { attachInternalCircuits } from '../src/renderer/pipeline/canvas-world.ts'
 import { MAX_TRACE_CYCLES } from '../src/renderer/run-trace.ts'
 import { SimulationTestBench } from '../src/renderer/simulation-test-bench.tsx'
 import { importBlockTest } from '../src/renderer/simulation-test-import.ts'
 import { runDigitalTestCopy } from '../src/renderer/simulation-test-runner.ts'
 import { simulationTestInputKey } from '../src/renderer/simulation-test-world.ts'
+import {
+  deserializeUserLibrary,
+  serializeUserLibrary,
+  USER_LIBRARY_FORMAT,
+  USER_LIBRARY_VERSION,
+} from '../src/renderer/user-library.ts'
 import { userPartFromBlock } from '../src/renderer/user-part-draft.ts'
 import { validateUserPart } from '../src/renderer/user-part-validate.ts'
 import { registerUserPart, setUserParts } from '../src/renderer/user-parts.ts'
@@ -31,9 +44,31 @@ const example = {
 }
 afterEach(() => setUserParts([]))
 
+function wrap(child: BlockData): BlockData {
+  return {
+    name: 'Parent',
+    origin: { x: 0, y: 0 },
+    nodes: [{ id: 'stage', definition: 'block', x: 0, y: 0, block: child }],
+    edges: [],
+    ports: child.ports.map((port) => ({
+      ...port,
+      inner: { nodeId: 'stage', handleId: port.id },
+    })),
+  }
+}
+
 describe('versioned reusable block tests', () => {
   test('trace and persistence share the same cycle bound', () => {
     expect(MAX_TRACE_CYCLES).toBe(BLOCK_TEST_MAX_CYCLES)
+  })
+
+  test('the maximum number of saved vectors still fits the block format', () => {
+    const tests = Array.from({ length: BLOCK_TEST_MAX_COUNT }, (_, i) => ({
+      ...example,
+      id: String(i),
+    }))
+    expect(readSavedBlockTests(tests)).toEqual(tests)
+    expect(readSavedBlockTests([...tests, example])).toBeNull()
   })
 
   test('accepts legacy blocks and rejects future versions at every nested level', () => {
@@ -51,6 +86,53 @@ describe('versioned reusable block tests', () => {
     }
     expect(blockStructureError(nested, 'gate')).toContain('gate/child')
     expect(() => versionedBlockData(nested as BlockData)).toThrow('Unsupported block format')
+  })
+
+  test.each([
+    [{ version: 2 }, 'unsupported format version'],
+    [{ tests: [null] }, 'saved tests'],
+    [{ electricalTests: [{ version: 2 }] }, 'saved electrical tests'],
+  ] as const)('refuses to discard embedded blocks with unreadable data %j during file reload', (change, message) => {
+    const draft = userPartFromBlock('Portable chip', 'U', wrap(NAND2_BLOCK))
+    if (!draft.ok) throw new Error(draft.error)
+    const stage = draft.part.internal?.nodes[0]?.block
+    if (!stage) throw new Error('Missing child block')
+    Object.assign(stage, change)
+    const userParts = [draft.part]
+    const library = deserializeUserLibrary(
+      JSON.stringify({ format: USER_LIBRARY_FORMAT, version: USER_LIBRARY_VERSION, userParts }),
+    )
+    const project = deserializeCircuit(
+      JSON.stringify({
+        format: CIRCUIT_FILE_FORMAT,
+        version: CIRCUIT_FILE_VERSION,
+        nodes: [],
+        wires: [],
+        userParts,
+      }),
+    )
+    for (const result of [library, project]) {
+      if (result.ok) throw new Error('A rewrite could silently discard the unreadable block')
+      expect(result.reason).toContain(`${draft.part.id}/stage`)
+      expect(result.reason).toContain(message)
+    }
+  })
+
+  test('a reusable part can save and reload at the same hierarchy limit as a circuit block', () => {
+    let block = NAND2_BLOCK
+    for (let i = 1; i < BLOCK_MAX_DEPTH; i++) block = wrap(block)
+    expect(blockStructureError(block, 'root')).toBeNull()
+    const draft = userPartFromBlock('Deep gate', 'U', block)
+    if (!draft.ok) throw new Error(draft.error)
+    const serialized = serializeUserLibrary([draft.part])
+    expect(JSON.parse(serialized).version).toBe(5)
+    const library = deserializeUserLibrary(serialized)
+    if (!library.ok) throw new Error(library.reason)
+    expect(library.parts[0]?.internal).toEqual(draft.part.internal)
+    const tooDeep = wrap(block)
+    expect(blockStructureError(tooDeep, 'root')).toContain('depth')
+    expect(() => versionedBlockData(tooDeep)).toThrow('depth')
+    expect(validateUserPart({ ...draft.part, internal: tooDeep })).toBeNull()
   })
 
   test('writes versions recursively without mutating the source', () => {

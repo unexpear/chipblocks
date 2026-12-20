@@ -1,4 +1,4 @@
-import { versionedBlockData } from './block-persistence.ts'
+import { requiresNewBlockReader, versionedBlockData } from './block-persistence.ts'
 import { blockStructureError } from './block-validation.ts'
 import {
   type BlockData,
@@ -19,7 +19,7 @@ import { isDefaultStackupOptions, type StackupOptions, sanitizeStackup } from '.
 import { readSheetSettings, type SheetSettings } from './sheet-settings.ts'
 import { type SavedSimulationTest, validateSimulationTests } from './simulation-test-suite.ts'
 import { validateUserFootprint } from './user-footprint-validate.ts'
-import { validateUserPart } from './user-part-validate.ts'
+import { readPersistedUserParts } from './user-part-validate.ts'
 import type { UserPart } from './user-parts.ts'
 
 /**
@@ -39,6 +39,8 @@ import type { UserPart } from './user-parts.ts'
 
 export const CIRCUIT_FILE_FORMAT = 'chipblocks-circuit'
 export const CIRCUIT_FILE_VERSION = 1
+// Only upgrade files that would lose block checks if an older app rewrote their embedded parts.
+export const CIRCUIT_WITH_BLOCK_CHECKS_VERSION = 2
 
 export type CanvasNodeLike = Pick<BlockNode, 'id' | 'data' | 'position'>
 type CanvasEdgeLike = Omit<BlockEdge, 'style' | 'deletable' | 'type'>
@@ -58,7 +60,7 @@ export type SavedPlacement = {
 export type CircuitFile = {
   simulationTests?: SavedSimulationTest[]
   format: typeof CIRCUIT_FILE_FORMAT
-  version: typeof CIRCUIT_FILE_VERSION
+  version: typeof CIRCUIT_FILE_VERSION | typeof CIRCUIT_WITH_BLOCK_CHECKS_VERSION
   /** The board-wide ambient (°C) parts inherit; absent ⇒ the 25 °C default (older files). */
   projectAmbientC?: number
   /** The drawing sheet — page size + ISO 7200 title-block fields; absent ⇒ the default A4 sheet. */
@@ -227,9 +229,13 @@ export function serializeCircuit(
   const referencedUserParts = parts.map((part) =>
     part.internal ? { ...part, internal: versionedBlockData(part.internal) } : part,
   )
+  const savedNodes = nodes.map(serializeNode)
+  const checked =
+    savedNodes.some((node) => requiresNewBlockReader(node.block)) ||
+    referencedUserParts.some((part) => requiresNewBlockReader(part.internal))
   return {
     format: CIRCUIT_FILE_FORMAT,
-    version: CIRCUIT_FILE_VERSION,
+    version: checked ? CIRCUIT_WITH_BLOCK_CHECKS_VERSION : CIRCUIT_FILE_VERSION,
     ...(savedTests.tests.length > 0 ? { simulationTests: savedTests.tests } : {}),
     ...(typeof projectAmbientC === 'number' ? { projectAmbientC } : {}),
     ...(sheet ? { sheet } : {}),
@@ -244,7 +250,7 @@ export function serializeCircuit(
     ...(stackup && !isDefaultStackupOptions(stackup) ? { stackup } : {}),
     ...(userTraces && userTraces.length > 0 ? { traces: [...userTraces] } : {}),
     ...(userVias && userVias.length > 0 ? { vias: [...userVias] } : {}),
-    nodes: nodes.map(serializeNode),
+    nodes: savedNodes,
     wires: edges.map(serializeWire),
   }
 }
@@ -274,10 +280,10 @@ export function deserializeCircuit(text: string): DeserializeResult {
   if (file.format !== CIRCUIT_FILE_FORMAT) {
     return { ok: false, reason: 'Not a ChipBlocks circuit file (wrong or missing format field).' }
   }
-  if (file.version !== CIRCUIT_FILE_VERSION) {
+  if (file.version !== CIRCUIT_FILE_VERSION && file.version !== CIRCUIT_WITH_BLOCK_CHECKS_VERSION) {
     return {
       ok: false,
-      reason: `Unsupported circuit-file version ${String(file.version)} (this build reads version ${CIRCUIT_FILE_VERSION}).`,
+      reason: `Unsupported circuit-file version ${String(file.version)} (this build reads versions 1 and 2).`,
     }
   }
   if (!Array.isArray(file.nodes) || !Array.isArray(file.wires)) {
@@ -402,12 +408,9 @@ export function deserializeCircuit(text: string): DeserializeResult {
     : []
   const cleanBoardProfile: BoardProfile | undefined =
     cleanProfilePoints.length >= 3 ? { points: cleanProfilePoints } : undefined
-  // User parts: validate each against the user-part shape (mirrors user-part.schema.json). A malformed
-  // entry is dropped — not a reason to reject the whole circuit — so a mostly-good file still loads its
-  // good parts (and the parts that reference a dropped one just render as the honest unknown-part box).
-  const cleanUserParts = Array.isArray(userParts)
-    ? userParts.map((p) => validateUserPart(p)).filter((p): p is UserPart => p !== null)
-    : []
+  const loadedParts = readPersistedUserParts(userParts)
+  if (!loadedParts.ok) return loadedParts
+  const cleanUserParts = loadedParts.parts
   // An authored footprint that doesn't validate is DROPPED rather than placed — a malformed package would
   // mis-solder a real part. The board then honestly reports that part as having no footprint.
   const cleanUserFootprints = Array.isArray(userFootprints)

@@ -192,6 +192,9 @@ function coreBlockData(block: BlockData): BlockData {
   return {
     ...(block.version === undefined ? {} : { version: block.version }),
     ...(block.tests === undefined ? {} : { tests: structuredClone(block.tests) }),
+    ...(block.electricalTests === undefined
+      ? {}
+      : { electricalTests: structuredClone(block.electricalTests) }),
     name: block.name,
     origin: { x: block.origin.x, y: block.origin.y },
     nodes: block.nodes.map((n) => ({

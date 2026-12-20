@@ -1,5 +1,10 @@
-import { BLOCK_FORMAT_VERSION, readSavedBlockTests } from './block-persistence.ts'
-import { readBlockPortContract } from './block-validation.ts'
+import {
+  BLOCK_FORMAT_VERSION,
+  BLOCK_MAX_DEPTH,
+  readElectricalTests,
+  readSavedBlockTests,
+} from './block-persistence.ts'
+import { blockStructureError, readBlockPortContract } from './block-validation.ts'
 import type { BlockData } from './blocks.ts'
 import { partProperties, wireProperties } from './circuit-properties.ts'
 import type { Parameters } from './part-defaults.ts'
@@ -43,10 +48,6 @@ const isObj = (x: unknown): x is Record<string, unknown> =>
 
 const isFiniteNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
 
-/** Hand-edited files can nest internals arbitrarily; past this depth the part is rejected (a legit
- *  module-of-modules stays shallow — this is a runaway/cycle backstop, not a design limit). */
-const MAX_INTERNAL_DEPTH = 8
-
 /**
  * Validate one level of a persisted internal circuit — the SOLVE CORE shape userPartFromBlock writes
  * (name/origin/nodes/edges/ports, nothing else). Strict: any malformed piece rejects the whole block
@@ -65,7 +66,8 @@ function cleanBlockCore(raw: unknown, depth: number): BlockData | null {
   if (typeof raw.name !== 'string') return null
   if (raw.version !== undefined && raw.version !== BLOCK_FORMAT_VERSION) return null
   const tests = readSavedBlockTests(raw.tests)
-  if (tests === null) return null
+  const electricalTests = readElectricalTests(raw.electricalTests)
+  if (tests === null || electricalTests === null) return null
   if (!isObj(raw.origin) || !isFiniteNum(raw.origin.x) || !isFiniteNum(raw.origin.y)) return null
   if (!Array.isArray(raw.nodes) || !Array.isArray(raw.edges) || !Array.isArray(raw.ports))
     return null
@@ -174,6 +176,7 @@ function cleanBlockCore(raw: unknown, depth: number): BlockData | null {
   return {
     ...(raw.version === undefined ? {} : { version: BLOCK_FORMAT_VERSION }),
     ...(raw.tests === undefined ? {} : { tests }),
+    ...(raw.electricalTests === undefined ? {} : { electricalTests }),
     name: raw.name,
     origin: { x: raw.origin.x, y: raw.origin.y },
     nodes,
@@ -186,7 +189,7 @@ function cleanBlockCore(raw: unknown, depth: number): BlockData | null {
  *  ids) — that's what routes a wire on a pin to the real internal terminal. undefined = absent. */
 function cleanInternal(raw: unknown, pinIds: ReadonlySet<string>): BlockData | null | undefined {
   if (raw === undefined) return undefined
-  const block = cleanBlockCore(raw, MAX_INTERNAL_DEPTH)
+  const block = cleanBlockCore(raw, BLOCK_MAX_DEPTH)
   if (block === null) return null
   const portIds = new Set(block.ports.map((p) => p.id))
   if (portIds.size !== pinIds.size) return null
@@ -242,6 +245,24 @@ function cleanParameters(raw: unknown, allowNamedValues = false): Parameters | n
     out[key] = { value: { kind: 'scalar', amount: v.amount, unit: v.unit } }
   }
   return out
+}
+
+/** A project or library save rewrites all embedded blocks. Never drop an unreadable block on rewrite. */
+export function readPersistedUserParts(
+  raw: unknown,
+): { ok: true; parts: UserPart[] } | { ok: false; reason: string } {
+  const parts: UserPart[] = []
+  if (!Array.isArray(raw)) return { ok: true, parts }
+  for (const [index, candidate] of raw.entries()) {
+    if (isObj(candidate) && isObj(candidate.internal)) {
+      const id = typeof candidate.id === 'string' ? candidate.id : `part ${index + 1}`
+      const reason = blockStructureError(candidate.internal, id)
+      if (reason) return { ok: false, reason }
+    }
+    const part = validateUserPart(candidate)
+    if (part) parts.push(part)
+  }
+  return { ok: true, parts }
 }
 
 /**

@@ -1,7 +1,7 @@
-import { versionedBlockData } from './block-persistence.ts'
+import { requiresNewBlockReader, versionedBlockData } from './block-persistence.ts'
 import type { Footprint } from './footprint.ts'
 import { validateUserFootprint } from './user-footprint-validate.ts'
-import { validateUserPart } from './user-part-validate.ts'
+import { readPersistedUserParts } from './user-part-validate.ts'
 import type { UserPart } from './user-parts.ts'
 
 /**
@@ -31,20 +31,27 @@ import type { UserPart } from './user-parts.ts'
 
 export const USER_LIBRARY_FORMAT = 'chipblocks-user-library'
 export const USER_LIBRARY_VERSION = 4
+const LIBRARY_WITH_BLOCK_CHECKS_VERSION = 5
 /**
  * Versions this build can READ. v1 held parts only; v2 adds the footprints you author, so that a
  * package you drew follows you between projects the way a part already does; v3 lets a part carry the
- * symbol you drew for it (and its datasheet). An older library still loads and is written back as v4.
+ * symbol you drew for it (and its datasheet). v4 saves portable logic tests. v5 protects electrical checks and deeply nested circuits.
  *
  * v3 is a real bump, not tidiness: a v2 build reads a v3 part by dropping the fields it doesn't know,
  * and every library save rewrites the whole file from that read — so without the bump, authoring any
  * part in an older build would silently erase every symbol you had drawn.
  */
-const READABLE_VERSIONS = new Set([1, 2, 3, 4])
+const READABLE_VERSIONS = new Set([
+  1,
+  2,
+  3,
+  USER_LIBRARY_VERSION,
+  LIBRARY_WITH_BLOCK_CHECKS_VERSION,
+])
 
 export type UserLibraryFile = {
   format: typeof USER_LIBRARY_FORMAT
-  version: typeof USER_LIBRARY_VERSION
+  version: typeof USER_LIBRARY_VERSION | typeof LIBRARY_WITH_BLOCK_CHECKS_VERSION
   userParts: UserPart[]
   userFootprints?: Footprint[]
 }
@@ -54,12 +61,15 @@ export function serializeUserLibrary(
   parts: readonly UserPart[],
   footprints: readonly Footprint[] = [],
 ): string {
+  const userParts = parts.map((part) =>
+    part.internal ? { ...part, internal: versionedBlockData(part.internal) } : { ...part },
+  )
   const file: UserLibraryFile = {
     format: USER_LIBRARY_FORMAT,
-    version: USER_LIBRARY_VERSION,
-    userParts: parts.map((part) =>
-      part.internal ? { ...part, internal: versionedBlockData(part.internal) } : { ...part },
-    ),
+    version: userParts.some((part) => requiresNewBlockReader(part.internal))
+      ? LIBRARY_WITH_BLOCK_CHECKS_VERSION
+      : USER_LIBRARY_VERSION,
+    userParts,
   }
   if (footprints.length > 0) file.userFootprints = [...footprints]
   return JSON.stringify(file, null, 2)
@@ -69,8 +79,7 @@ export type LibraryResult =
   | { ok: true; parts: UserPart[]; footprints: Footprint[] }
   | { ok: false; reason: string }
 
-/** Parse + validate the library file. Honest rejections (not JSON / wrong format / future version); a
- *  malformed individual part is dropped, so a mostly-good library still loads its good parts. */
+/** Refuse unreadable versions or embedded circuits. Other malformed parts are skipped individually. */
 export function deserializeUserLibrary(text: string): LibraryResult {
   let raw: unknown
   try {
@@ -91,8 +100,9 @@ export function deserializeUserLibrary(text: string): LibraryResult {
       reason: `Unsupported parts-library version ${String(file.version)} (this build reads ${[...READABLE_VERSIONS].join(', ')}).`,
     }
   }
-  const list = Array.isArray(file.userParts) ? file.userParts : []
-  const parts = list.map((p) => validateUserPart(p)).filter((p): p is UserPart => p !== null)
+  const loadedParts = readPersistedUserParts(file.userParts)
+  if (!loadedParts.ok) return loadedParts
+  const { parts } = loadedParts
   const footprintList = Array.isArray(file.userFootprints) ? file.userFootprints : []
   const footprints = footprintList
     .map((f) => validateUserFootprint(f))

@@ -10,6 +10,8 @@ import { join } from 'node:path'
 import AjvModule from 'ajv/dist/2020.js'
 import addFormatsModule from 'ajv-formats'
 import { describe, expect, test } from 'vitest'
+import { RC_LOWPASS_BLOCK } from '../src/renderer/builtin-blocks.ts'
+import { userPartFromBlock } from '../src/renderer/user-part-draft.ts'
 import { validateUserPart } from '../src/renderer/user-part-validate.ts'
 import { OPAMP_SYMBOL, opampPart, plainOpampPart } from './drawn-symbol-fixture.ts'
 
@@ -101,6 +103,50 @@ describe('reusable internal port contracts', () => {
       const malformed = { ...part, internal: bad }
       expect(validateSchema(malformed)).toBe(false)
       expect(validateUserPart(malformed)).toBeNull()
+    }
+  })
+
+  test('electrical fixture settings survive schema and runtime validation', () => {
+    const draft = userPartFromBlock('Checked low pass', 'U', RC_LOWPASS_BLOCK)
+    if (!draft.ok) throw new Error(draft.error)
+    const fixture = {
+      version: 1,
+      id: 'response',
+      name: 'Response',
+      input: 'in',
+      output: 'out',
+      ground: 'gnd',
+      driveV: 0,
+      loadOhms: 1e6,
+      ambientC: 25,
+      expected: 0.65,
+      tolerance: 0.01,
+      reference: 'Loaded divider',
+      run: { kind: 'ac', frequencyHz: 1000 },
+    }
+    const withTest = (test: unknown) => ({
+      ...draft.part,
+      internal: { ...draft.part.internal, electricalTests: [test] },
+    })
+    for (const run of [
+      fixture.run,
+      { kind: 'dc' },
+      { kind: 'transient', sampleS: 1, stepS: 0.1 },
+    ]) {
+      const part = withTest({ ...fixture, run })
+      expect(validateSchema(part), JSON.stringify(validateSchema.errors)).toBe(true)
+      expect(validateUserPart(part)).toEqual(part)
+    }
+    for (const invalid of [
+      { version: 2 },
+      { tolerance: -1 },
+      { loadOhms: 0 },
+      { run: { kind: 'ac', frequencyHz: 0 } },
+      { reference: ' ' },
+    ]) {
+      const part = withTest({ ...fixture, ...invalid })
+      expect(validateSchema(part)).toBe(false)
+      expect(validateUserPart(part)).toBeNull()
     }
   })
 

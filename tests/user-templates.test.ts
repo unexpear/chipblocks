@@ -77,6 +77,37 @@ describe('user templates library format', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.templates.map((t) => t.id)).toEqual(['good'])
+    expect(templatesAfterSave(file, tpl('new', 'New', 400)).ok).toBe(true)
+  })
+
+  test('keeps good starters visible but refuses to erase a newer block when rewriting the file', () => {
+    const good = tpl('good', 'Good', 200)
+    const future = tpl('future', 'Future', 100)
+    const file = JSON.stringify({
+      format: 'chipblocks-user-templates',
+      version: 1,
+      templates: [
+        good,
+        {
+          ...future,
+          circuit: {
+            ...future.circuit,
+            nodes: [{ id: 'amp', definition: 'block', x: 0, y: 0, block: { version: 42 } }],
+          },
+        },
+      ],
+    })
+    const read = deserializeUserTemplates(file)
+    expect(read.ok && read.templates.map((item) => item.id)).toEqual(['good'])
+    for (const write of [
+      templatesAfterSave(file, tpl('new', 'New', 400)),
+      templatesAfterDelete(file, 'good'),
+    ]) {
+      if (write.ok) throw new Error('Rewrite would lose the future block')
+      expect(write.reason).toContain('Future')
+      expect(write.reason).toContain('amp')
+      expect(write.reason).toContain('Nothing was written')
+    }
   })
 
   test('deserialize sorts newest-first; withTemplate replaces by id', () => {
