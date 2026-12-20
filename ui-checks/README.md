@@ -42,6 +42,7 @@ Browser target (default):
 | editor-simulation | At 800×600, find resistor connections, pause live readings, change wire routing, verify board export waits for Solve, resume automatic updates, expand the toolbar, and confirm a missing ground prevents a successful sweep. |
 | led-circuit-simulate | LED template (4 parts, 4 wires, 3 nets), Math panel converged (`data-converged`), LED ≈ 2 V / 20 mA, Ohm's law, KCL balanced, Solve with Always on off |
 | test-bench | save a check, run → PASS with the actual value, wrong expectation → NOT PASSED, remove |
+| block-timing-trace | At 800×600, verify missing and changed timing assumptions, a finite gate delay, low-supply refusal, Trace containment with the toolbar expanded, accessible result rows and invalid input handling. |
 | part-picker-search-place | Search for “npn transistor” and check that NPN comes first. Use Tab and Enter to clear or cancel without placing. Check placement, undo, redo, empty results and Escape. |
 | pcb-led-panel | `pcb-summary` (data-placed / data-routed / data-drc), DRC clean, Export ZIP enabled with the right tooltip, Board header agrees |
 | pcb-export-logic | empty board → Export disabled with the reason, one part, good board → enabled, Export click passes validation |
@@ -75,6 +76,8 @@ Electron target (`npm run ui-checks:electron`):
 |---|---|
 | electron-native-menus | sandbox verified at launch; File / Edit / Settings / Tools / Shortcuts menu structure and accelerators; canvas-only File items grey on the launcher; Tools ▸ Plugin & Content Manager and Shortcuts ▸ View / Change open the panels; Edit ▸ Select All / Copy / Paste / Undo / Redo on the LED circuit; File ▸ Export Netlist… (save dialog default name + filter, file written, report card); cancelling Export Netlist, Export Verilog, and Export GDS writes nothing and shows no export card; Settings ▸ Theme ▸ Slate (radio checked, `--surfaceBase` changes) survives a relaunch |
 | electron-save-open-projects | Check Save, Save As, My Projects after relaunch, broken files and separate save locations for each tab. Reopening a file preserves edits. An external change blocks overwriting and Save As recovers the local copy. Test Keep editing during Open, Save and close, and cancelling a save while closing. |
+| electron-portable-block | Change an AND gate’s pin contract and a nested transistor parameter. Save a Trace test, restart, reuse the part and verify a changed input fails at the correct cycle. |
+| electron-electrical-block | Save an RC filter and its 1 kHz gain check in the parts library. Restart, rerun the check in another project and double the resistance. Verify the original library part stays intact and the changed project reproduces its new gain after restarting with an empty sandbox library. |
 | electron-project-replacement | Open another project and verify Undo cannot restore the old circuit. Check that all 500 sampled boards flag a 16 V capacitor across 24 V. Save two projects with conflicting custom parts, check that the second gets a blank title block and verify a failed chip import keeps the save location. |
 | electron-user-templates | File ▸ Save as Template → toast + `~/.chipblocks/user-templates.json`; listed under My templates ("4 parts · schematic"); survives a relaunch; start a project from it; delete asks to confirm, then empties the file |
 | electron-content-packs | three packs built at test time with a throwaway ed25519 key (signed MIT, signature broken after signing, GPL-3.0); signed install from a local file → ENABLED badge, trust note, `libraries/<id>/pack.json` + `index.json` (valid-untrusted / match); bad signature and copyleft refused; disable / enable badges; the pack's part in the picker; survives a relaunch; tampered pack.json → `ENABLED · NOT LOADED` + SHA-256 mismatch note; uninstall |
@@ -222,7 +225,7 @@ Placeholders also take the Electron paths `{sandbox}`, `{home}`, `{userData}`, `
 and the repo's `{fixtures}`.
 Regions: `{locator}`, `{anchor, contains, up}`, `{leafRe}`.
 Asserts: visible, absent, count, enabled, disabled, checked, pressed, focused, value, attr,
-attrNumber, text, numbers, clickable, noAlarms, not, all, any, implies, iff, equalsVar;
+attrNumber, text, numbers, clickable, contained (the full box of `sel` fits inside `within`), noAlarms, not, all, any, implies, iff, equalsVar;
 Electron: menuItem, windowTitle, dialogs (this step's), file (exists / size / regex / JSON paths),
 zip (entries by name, size, first bytes, content), dir (a folder's exact entries),
 realHomeUnchanged (the real `~/.chipblocks` matches a `realHomeSnapshot`), httpsRequests (how many

@@ -1,0 +1,253 @@
+{
+  "name": "electron-electrical-block",
+  "targets": ["electron"],
+  "title": "Save an independent frequency-response check with a filter, restart Electron, then detect a changed resistor in a new project",
+  "covers": ["start", "workspace", "partPicker", "testBench"],
+  "steps": [
+    {
+      "id": "define-filter-check",
+      "title": "Attach a 1 kHz gain check to the built-in 1.6 kΩ and 100 nF low-pass filter",
+      "screen": "testBench",
+      "do": [
+        {
+          "macro": "newProject",
+          "with": { "category": "start.circuit", "template": "start.tplBlankCircuit" }
+        },
+        { "macro": "placePart", "with": { "query": "RC LPF" } },
+        { "open": "testBench" },
+        { "click": { "text": "Electrical checks on a block", "exact": true } },
+        {
+          "fill": { "within": { "testid": "block-electrical-checks" }, "label": "Check name" },
+          "value": "Filter gain"
+        },
+        {
+          "select": {
+            "within": { "testid": "block-electrical-checks" },
+            "label": "Block analysis"
+          },
+          "option": "Frequency response"
+        },
+        {
+          "fill": { "within": { "testid": "block-electrical-checks" }, "label": "Expected value" },
+          "value": "0.650634"
+        },
+        {
+          "fill": {
+            "within": { "testid": "block-electrical-checks" },
+            "label": "Absolute tolerance"
+          },
+          "value": "0.001"
+        },
+        {
+          "fill": {
+            "within": { "testid": "block-electrical-checks" },
+            "label": "Reference or formula"
+          },
+          "value": "Loaded RC divider with capacitor loss tangent 0.2"
+        },
+        { "click": { "role": "button", "name": "Save with block" } }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": { "role": "button", "name": "Run block check Filter gain" },
+          "id": "saved-on-filter"
+        },
+        {
+          "type": "visible",
+          "sel": { "role": "heading", "name": "Saved tests (0)" },
+          "id": "separate-from-project-tests"
+        }
+      ]
+    },
+    {
+      "id": "library-and-project",
+      "title": "Save the filter in the parts library and verify the check in both saved files",
+      "screen": "workspace",
+      "do": [
+        { "click": "testBench.close" },
+        { "fill": { "css": "input[placeholder^='part name']" }, "value": "Portable filter" },
+        { "click": { "css": "input[placeholder^='part name'] + button" } },
+        { "dialog": { "save": "{files}/Filter.chipblocks" } },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{home}/.chipblocks/user-parts.json",
+          "json": [
+            { "at": "version", "eq": 5 },
+            { "at": "userParts[0].id", "eq": "portable_filter" },
+            { "at": "userParts[0].internal.electricalTests[0].version", "eq": 1 },
+            { "at": "userParts[0].internal.electricalTests[0].input", "eq": "in" },
+            { "at": "userParts[0].internal.electricalTests[0].output", "eq": "out" },
+            { "at": "userParts[0].internal.electricalTests[0].ground", "eq": "gnd" },
+            { "at": "userParts[0].internal.electricalTests[0].run.kind", "eq": "ac" },
+            { "at": "userParts[0].internal.electricalTests[0].run.frequencyHz", "eq": 1000 },
+            { "at": "userParts[0].internal.electricalTests[0].loadOhms", "eq": 1000000 },
+            { "at": "userParts[0].internal.electricalTests[0].driveV", "eq": 0 },
+            {
+              "at": "userParts[0].internal.electricalTests[0].reference",
+              "matches": "^Loaded RC divider"
+            }
+          ],
+          "id": "portable-definition"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Filter.chipblocks",
+          "json": [
+            { "at": "version", "eq": 2 },
+            { "at": "nodes[0].block.electricalTests[0].name", "eq": "Filter gain" }
+          ],
+          "id": "versioned-circuit"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "clean-for-restart" }
+      ]
+    },
+    {
+      "id": "rerun-after-restart",
+      "title": "Place the saved filter in a fresh project and measure its gain with the restored check",
+      "screen": "testBench",
+      "do": [
+        { "relaunch": true },
+        {
+          "macro": "newProject",
+          "with": { "category": "start.circuit", "template": "start.tplBlankCircuit" }
+        },
+        { "macro": "placePart", "with": { "query": "Portable filter" } },
+        { "open": "testBench" },
+        { "click": { "text": "Electrical checks on a block", "exact": true } },
+        { "click": { "role": "button", "name": "Run block check Filter gain" } }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": { "role": "heading", "name": "Filter gain: PASS", "exact": true },
+          "id": "restored-pass"
+        },
+        {
+          "type": "numbers",
+          "region": "testBench",
+          "re": "actual ([\\d.]+)",
+          "check": [{ "op": "between", "a": "$1", "min": 0.6496, "max": 0.6517 }],
+          "id": "measured-gain"
+        }
+      ]
+    },
+    {
+      "id": "override-resistance",
+      "title": "Double the resistance in the new instance and check that its gain falls to about 0.420",
+      "screen": "testBench",
+      "do": [
+        { "click": "testBench.close" },
+        { "click": { "text": "Internal parameter overrides", "exact": true } },
+        { "select": { "label": "Internal part" }, "option": "r1 — resistor" },
+        { "fill": { "label": "r1 resistance", "exact": true }, "value": "3200" },
+        { "press": "Enter", "sel": { "label": "r1 resistance", "exact": true } },
+        { "open": "testBench" },
+        { "click": { "text": "Electrical checks on a block", "exact": true } },
+        { "click": { "role": "button", "name": "Run block check Filter gain" } }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": { "role": "heading", "name": "Filter gain: NOT PASSED", "exact": true },
+          "id": "resistance-change-detected"
+        },
+        {
+          "type": "numbers",
+          "region": "testBench",
+          "re": "actual ([\\d.]+)",
+          "check": [{ "op": "between", "a": "$1", "min": 0.419, "max": 0.421 }],
+          "id": "remeasured-gain"
+        }
+      ]
+    },
+    {
+      "id": "save-instance",
+      "title": "Verify the overridden circuit embeds its test and the original library resistor stays at 1.6 kΩ",
+      "screen": "workspace",
+      "do": [
+        { "click": "testBench.close" },
+        { "dialog": { "save": "{files}/ChangedFilter.chipblocks" } },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{files}/ChangedFilter.chipblocks",
+          "json": [
+            { "at": "version", "eq": 2 },
+            { "at": "nodes[0].block.nodes[0].parameters.resistance.value.amount", "eq": 3200 },
+            { "at": "nodes[0].block.electricalTests[0].expected", "eq": 0.650634 },
+            { "at": "nodes[0].block.electricalTests[0].tolerance", "eq": 0.001 }
+          ],
+          "id": "independent-copy"
+        },
+        {
+          "type": "file",
+          "path": "{home}/.chipblocks/user-parts.json",
+          "json": [
+            {
+              "at": "userParts[0].internal.nodes[0].parameters.resistance.value.amount",
+              "eq": 1600
+            }
+          ],
+          "id": "unchanged-library"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "ready-to-reopen" }
+      ]
+    },
+    {
+      "id": "reopen-without-library",
+      "title": "Restart with an empty sandbox library and rerun the changed filter from its project file alone",
+      "screen": "testBench",
+      "do": [
+        {
+          "writeFile": {
+            "path": "{home}/.chipblocks/user-parts.json",
+            "json": { "format": "chipblocks-user-library", "version": 4, "userParts": [] }
+          }
+        },
+        { "relaunch": true },
+        { "open": "start" },
+        { "click": "start.myProjects" },
+        { "dialog": { "open": "{files}/ChangedFilter.chipblocks" } },
+        { "click": "start.openSaved" },
+        { "waitReady": "workspace" },
+        { "open": "testBench" },
+        { "click": { "text": "Electrical checks on a block", "exact": true } },
+        {
+          "waitFor": {
+            "type": "text",
+            "region": "testBench",
+            "matches": "Run block check Filter gain",
+            "notMatches": "Filter gain: (PASS|NOT PASSED)"
+          }
+        },
+        { "click": { "role": "button", "name": "Run block check Filter gain" } }
+      ],
+      "expect": [
+        {
+          "type": "visible",
+          "sel": { "role": "heading", "name": "Filter gain: NOT PASSED", "exact": true },
+          "id": "standalone-rerun"
+        },
+        {
+          "type": "numbers",
+          "region": "testBench",
+          "re": "actual ([\\d.]+)",
+          "check": [{ "op": "between", "a": "$1", "min": 0.419, "max": 0.421 }],
+          "id": "standalone-gain"
+        },
+        {
+          "type": "file",
+          "path": "{home}/.chipblocks/user-parts.json",
+          "json": [{ "at": "userParts.length", "eq": 0 }],
+          "id": "independent-of-library"
+        }
+      ]
+    }
+  ]
+}

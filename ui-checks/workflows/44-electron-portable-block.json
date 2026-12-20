@@ -1,0 +1,176 @@
+{
+  "name": "electron-portable-block",
+  "targets": ["electron"],
+  "title": "Keep a nested gate's pin contract, transistor override and saved test across a desktop restart and reuse in a fresh project",
+  "covers": ["start", "workspace", "partPicker"],
+  "viewport": { "width": 1510, "height": 970 },
+  "steps": [
+    {
+      "id": "edit-gate",
+      "title": "Declare a digital input and change the threshold of a transistor inside the AND gate's NAND stage",
+      "screen": "workspace",
+      "do": [
+        {
+          "macro": "newProject",
+          "with": { "category": "start.circuit", "template": "start.tplBlankCircuit" }
+        },
+        { "macro": "placePart", "with": { "query": "AND" } },
+        { "click": { "text": "Port contract", "exact": true } },
+        { "select": { "label": "A domain", "exact": true }, "option": "digital" },
+        { "select": { "label": "A direction", "exact": true }, "option": "input" },
+        { "select": { "label": "A unit", "exact": true }, "option": "boolean" },
+        { "click": { "text": "Internal parameter overrides", "exact": true } },
+        { "select": { "label": "Internal part" }, "option": "nand — NAND" },
+        { "click": { "role": "button", "name": "Enter NAND" } },
+        { "select": { "label": "Internal part" }, "option": "p_a — transistor_mosfet_pmos" },
+        { "fill": { "label": "nand / p_a threshold_voltage" }, "value": "-2.4" },
+        { "press": "Enter", "sel": { "label": "nand / p_a threshold_voltage" } },
+        { "click": { "role": "button", "nameRe": "Trace$" } },
+        { "fill": { "label": "cycles", "exact": true }, "value": "1" },
+        { "fill": { "label": "a", "exact": true }, "value": "1" },
+        { "fill": { "label": "b", "exact": true }, "value": "1" },
+        { "fill": { "label": "Test name", "exact": true }, "value": "Both high" },
+        { "click": { "role": "button", "name": "Save current vector" } }
+      ],
+      "expect": [
+        {
+          "type": "text",
+          "sel": { "css": ".cb-trace-panel" },
+          "matches": "Both high .*PASS",
+          "id": "original-pass"
+        }
+      ]
+    },
+    {
+      "id": "save-gate",
+      "title": "Save as a custom part and inspect the library and project on disk",
+      "screen": "workspace",
+      "do": [
+        { "click": { "css": ".cb-trace-panel header button" } },
+        { "fill": { "css": "input[placeholder^='part name']" }, "value": "Portable AND" },
+        { "click": { "css": "input[placeholder^='part name'] + button" } },
+        { "dialog": { "save": "{files}/Original.chipblocks" } },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{home}/.chipblocks/user-parts.json",
+          "json": [
+            { "at": "version", "eq": 4 },
+            { "at": "userParts[0].id", "eq": "portable_and" },
+            { "at": "userParts[0].internal.version", "eq": 1 },
+            { "at": "userParts[0].internal.nodes[0].block.version", "eq": 1 },
+            { "at": "userParts[0].internal.ports[0].domain", "eq": "digital" },
+            { "at": "userParts[0].internal.tests[0].expected.out[0]", "eq": 1 }
+          ],
+          "id": "versioned-library"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Original.chipblocks",
+          "json": [{ "at": "nodes[0].block.tests[0].name", "eq": "Both high" }],
+          "id": "source-test"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "ready-to-restart" }
+      ]
+    },
+    {
+      "id": "recover-gate",
+      "title": "Restart Electron, place the library gate in a fresh project and check that a result must be rerun",
+      "screen": "workspace",
+      "do": [
+        { "relaunch": true },
+        {
+          "macro": "newProject",
+          "with": { "category": "start.circuit", "template": "start.tplBlankCircuit" }
+        },
+        { "macro": "placePart", "with": { "query": "Portable AND" } },
+        { "click": { "role": "button", "nameRe": "Trace$" } }
+      ],
+      "expect": [
+        {
+          "type": "text",
+          "sel": { "css": ".cb-trace-panel" },
+          "matches": "Both high",
+          "notMatches": "PASS|FAIL",
+          "id": "no-cached-result"
+        }
+      ]
+    },
+    {
+      "id": "reuse-test",
+      "title": "Rerun the saved vector and verify the new project includes the edited gate",
+      "screen": "workspace",
+      "do": [
+        { "click": { "role": "button", "name": "Run saved tests" } },
+        { "dialog": { "save": "{files}/Reuse.chipblocks" } },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        {
+          "type": "text",
+          "sel": { "css": ".cb-trace-panel" },
+          "matches": "Both high .*PASS",
+          "id": "reused-pass"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Reuse.chipblocks",
+          "json": [
+            { "at": "nodes[0].definition", "eq": "portable_and" },
+            { "at": "userParts[0].internal.ports[0].id", "eq": "a" },
+            { "at": "userParts[0].internal.ports[0].domain", "eq": "digital" },
+            { "at": "userParts[0].internal.ports[0].direction", "eq": "input" },
+            { "at": "userParts[0].internal.ports[0].unit", "eq": "boolean" },
+            {
+              "at": "userParts[0].internal.nodes[0].block.nodes[0].parameters.threshold_voltage.value.amount",
+              "eq": -2.4
+            },
+            { "at": "userParts[0].internal.tests[0].inputs.a", "eq": 1 },
+            { "at": "userParts[0].internal.tests[0].inputs.b", "eq": 1 },
+            { "at": "userParts[0].internal.tests[0].expected.out[0]", "eq": 1 }
+          ],
+          "id": "self-contained-reuse"
+        },
+        { "type": "absent", "sel": "workspace.edited", "id": "ready-to-open" }
+      ]
+    },
+    {
+      "id": "changed-input",
+      "title": "Open a project copy with one saved input changed and verify the mismatch without changing the library",
+      "screen": "workspace",
+      "do": [
+        { "click": { "css": ".cb-trace-panel header button" } },
+        {
+          "writeFile": {
+            "path": "{files}/Changed.chipblocks",
+            "copyFrom": "{files}/Reuse.chipblocks"
+          }
+        },
+        {
+          "editFile": { "path": "{files}/Changed.chipblocks", "replace": ["\"a\": 1", "\"a\": 0"] }
+        },
+        { "dialog": { "open": "{files}/Changed.chipblocks" } },
+        { "menu": "File ▸ Open Circuit" },
+        { "waitFor": { "type": "windowTitle", "matches": "Changed\\.chipblocks$" } },
+        { "click": { "role": "button", "nameRe": "Trace$" } },
+        { "click": { "role": "button", "name": "Run saved tests" } }
+      ],
+      "expect": [
+        {
+          "type": "text",
+          "sel": { "css": ".cb-trace-panel" },
+          "matches": "FAIL.*out cycle 1: expected 1, got 0",
+          "id": "pinpoint-mismatch"
+        },
+        {
+          "type": "file",
+          "path": "{home}/.chipblocks/user-parts.json",
+          "json": [{ "at": "userParts[0].internal.tests[0].inputs.a", "eq": 1 }],
+          "id": "library-unchanged"
+        }
+      ]
+    }
+  ]
+}
