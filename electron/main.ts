@@ -32,6 +32,8 @@ import {
   type CircuitSaveRequest,
   CircuitTabs,
   circuitPathBusy,
+  type OpenedCircuit,
+  readProject,
 } from './circuit-tabs.ts'
 import { type ContentStore, createContentStore } from './content-store.ts'
 import { createChangeNotifier, watchContentHome } from './content-watch.ts'
@@ -166,23 +168,23 @@ async function openCircuit(window: BrowserWindow): Promise<void> {
   })
   const path = picked.filePaths[0]
   if (picked.canceled || path === undefined) return
-  let bytes: Buffer
+  let file: OpenedCircuit
   try {
-    bytes = await readFile(path)
+    file = await readProject(path)
   } catch (error) {
     dialog.showErrorBox('Could not open circuit', `Reading the file failed: ${String(error)}`)
     return
   }
   // Refuse invalid or oversized designs before changing the tab's save destination.
   if (tab !== circuitTabs.active) return
-  const text = bytes.toString('utf8')
+  const text = file.bytes.toString('utf8')
   const decision = decideCircuitOpen(text)
   if (!decision.ok) {
     dialog.showErrorBox('Could not open circuit', decision.reason)
     return
   }
   if (!allowReplacement(window)) return
-  const replacement = circuitTabs.proposeReplacement({ path, bytes })
+  const replacement = circuitTabs.proposeReplacement(file)
   if (!replacement) {
     dialog.showErrorBox('Could not open circuit', circuitPathBusy)
     return
@@ -472,9 +474,9 @@ async function readCircuitAt(
   | { ok: true; path: string; text: string; tabId: string }
   | Extract<CircuitOpenDecision, { ok: false }>
 > {
-  let bytes: Buffer
+  let file: OpenedCircuit
   try {
-    bytes = await readFile(path)
+    file = await readProject(path)
   } catch (error) {
     return {
       ok: false,
@@ -483,9 +485,9 @@ async function readCircuitAt(
       reason: `Reading the file failed: ${String(error)}`,
     }
   }
-  const read = decideCircuitOpen(bytes.toString('utf8'))
+  const read = decideCircuitOpen(file.bytes.toString('utf8'))
   if (!read.ok) return read
-  const tabId = circuitTabs.open({ path, bytes })
+  const tabId = circuitTabs.open(file)
   if (!tabId) return { ok: false, kind: 'unreadable', reason: circuitPathBusy }
   return { ok: true, path, text: read.text, tabId }
 }

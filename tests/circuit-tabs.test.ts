@@ -1,9 +1,19 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { describe, expect, test, vi } from 'vitest'
-import { writeFileAtomic } from '../electron/atomic-write.ts'
-import { CircuitTabs } from '../electron/circuit-tabs.ts'
+import { errorCode, writeFileAtomic } from '../electron/atomic-write.ts'
+import { CircuitTabs, readProject } from '../electron/circuit-tabs.ts'
 import { acquireFileLock } from '../electron/home-lock.ts'
 
 function save(tabs: CircuitTabs, saveAs = false) {
@@ -327,6 +337,130 @@ describe('changes made outside ChipBlocks', () => {
       await rm(dir, { recursive: true, force: true })
     }
   }
+
+  test('folder links cannot bypass ownership, rollback reservations or outside edits', async () => {
+    await withProject(async (tabs, path) => {
+      const linked = join(dirname(path), 'shortcut')
+      await symlink(dirname(path), linked, process.platform === 'win32' ? 'junction' : 'dir')
+      const alias = join(linked, basename(path))
+      const first = tabs.active?.id
+      if (!first) throw new Error('Expected the original tab')
+      const project = await readProject(alias)
+      expect(tabs.open(project)).toBe(first)
+      tabs.select('other')
+      expect(tabs.proposeReplacement(project)).toBeUndefined()
+      expect(tabs.replace('other', project)).toBe(false)
+      const overwrite = () => tabs.save(save(tabs, true), 'overwrite', async () => alias)
+      expect((await overwrite()).reason).toMatch(/another tab/)
+      tabs.select(first)
+      const ticket = tabs.proposeReplacement(file('new.chipblocks'))
+      if (!ticket) throw new Error('Expected an Open')
+      expect(tabs.acceptReplacement(ticket)).toBe(true)
+      expect(tabs.open(project)).toBeNull()
+      tabs.finishOpen(ticket, true)
+      await writeFile(path, 'external')
+      expect((await overwrite()).reason).toMatch(/changed on disk/)
+      expect(await readFile(path, 'utf8')).toBe('external')
+    })
+  })
+
+  test('a new name in a linked directory is reserved by its real parent before it exists', async () => {
+    await withProject(async (tabs, path) => {
+      const linked = join(dirname(path), 'shortcut')
+      await symlink(dirname(path), linked, process.platform === 'win32' ? 'junction' : 'dir')
+      const copy = join(dirname(path), 'copy.chipblocks')
+      const alias = join(linked, basename(copy))
+      const saveCopy = async () => alias
+      const duringWrite: typeof writeFileAtomic = async (destination, text, io) => {
+        tabs.select('other')
+        expect((await tabs.save(save(tabs), 'other', async () => copy)).reason).toMatch(
+          /another tab/,
+        )
+        await writeFileAtomic(destination, text, io)
+      }
+      const owner = tabs.active?.id
+      expect(await tabs.save(save(tabs, true), 'copy', saveCopy, duringWrite)).toMatchObject({
+        ok: true,
+        path: alias,
+      })
+      expect(tabs.open(await readProject(copy))).toBe(owner)
+      expect(await readFile(copy, 'utf8')).toBe('copy')
+    })
+  })
+
+  async function projectLink(path: string, skip: (reason: string) => never) {
+    const link = join(dirname(path), 'favorite.chipblocks')
+    try {
+      await symlink(basename(path), link, 'file')
+    } catch (error) {
+      if (process.platform === 'win32' && errorCode(error) === 'EPERM') {
+        skip('Windows did not grant permission to create a file symlink')
+      }
+      throw error
+    }
+    return link
+  }
+
+  test('Save through a file link preserves it, the displayed name and the target lock', async ({
+    skip,
+  }) => {
+    await withProject(async (tabs, path) => {
+      const link = await projectLink(path, skip)
+      const ticket = tabs.proposeReplacement(await readProject(link))
+      if (!ticket) throw new Error('Expected an Open')
+      expect(tabs.acceptReplacement(ticket)).toBe(true)
+      tabs.finishOpen(ticket, false)
+      expect(tabs.active?.path).toBe(link)
+      expect(open(tabs, path)).toBe(tabs.active?.id)
+      const lock = await acquireFileLock(
+        join(dirname(path), `.${basename(path)}.chipblocks-save.lock`),
+        { purpose: 'project' },
+      )
+      if (!lock.ok) throw new Error(lock.reason)
+      try {
+        expect((await tabs.save(save(tabs), 'busy', unexpectedDialog)).reason).toMatch(
+          /another window/i,
+        )
+      } finally {
+        await lock.lock.release()
+      }
+      expect(await tabs.save(save(tabs), 'local', unexpectedDialog)).toEqual({
+        ok: true,
+        path: link,
+      })
+      expect((await lstat(link)).isSymbolicLink()).toBe(true)
+      expect(await readFile(path, 'utf8')).toBe('local')
+      await writeFile(path, 'external')
+      expect((await tabs.save(save(tabs, true), 'overwrite', async () => path)).reason).toMatch(
+        /changed on disk/,
+      )
+      expect(await readFile(path, 'utf8')).toBe('external')
+    })
+  })
+
+  test('a dangling or redirected project link never turns into a new file', async ({ skip }) => {
+    await withProject(async (tabs, path) => {
+      const link = await projectLink(path, skip)
+      const second = join(dirname(path), 'second.chipblocks')
+      await writeFile(second, 'original')
+      const id = tabs.active?.id
+      if (!id) throw new Error('Expected the original tab')
+      expect(tabs.replace(id, await readProject(link))).toBe(true)
+      const redirect: typeof writeFileAtomic = async (destination, text, io) => {
+        await rm(link)
+        await symlink(second, link)
+        await writeFileAtomic(destination, text, io)
+      }
+      expect((await tabs.save(save(tabs), 'edit', unexpectedDialog, redirect)).ok).toBe(false)
+      expect((await tabs.save(save(tabs), 'edit', unexpectedDialog)).ok).toBe(false)
+      expect(await readFile(path, 'utf8')).toBe('original')
+      expect(await readFile(second, 'utf8')).toBe('original')
+      await rm(second)
+      expect((await tabs.save(save(tabs, true), 'edit', async () => link)).ok).toBe(false)
+      expect((await lstat(link)).isSymbolicLink()).toBe(true)
+      await expect(readFile(second)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+  })
 
   test('concurrent windows cannot both report success for different edits to the same original', async () => {
     await withProject(async (left, path) => {
