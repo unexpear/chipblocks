@@ -159,6 +159,51 @@ button:disabled {
   }
 }
 
+/* The dock sizes its column from the widest child. Keep long block paths and
+   internal part names from pushing the circuit off the screen. */
+.cb-block-properties {
+  width: 210px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  padding: 8px;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+  background: var(--surfacePanel);
+  color: var(--textSoft);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.cb-block-properties :is(h3, summary, [role="status"]) {
+  color: var(--textBright);
+  font-weight: 600;
+}
+.cb-block-properties :is(h3, p, ul) {
+  margin: 0 0 8px;
+}
+.cb-block-properties ul {
+  padding-left: 16px;
+}
+.cb-block-properties summary {
+  cursor: pointer;
+}
+.cb-block-properties :is(input:not([type="checkbox"]), select, button) {
+  box-sizing: border-box;
+  max-width: 100%;
+  border: 1px solid var(--borderStrong);
+  border-radius: 4px;
+  background: var(--surfaceInput);
+  color: var(--textPrimary);
+  padding: 4px 6px;
+  font: inherit;
+}
+.cb-block-properties :is(select, input:not([type="checkbox"])) {
+  display: block;
+  width: 100%;
+}
+.cb-block-properties button {
+  cursor: pointer;
+}
+
 .cb-test-bench fieldset {
   display: grid;
   gap: 8px;

@@ -1,0 +1,135 @@
+{
+  "name": "block-timing-trace",
+  "title": "Timing assumptions and Trace results in a small window",
+  "covers": ["start", "workspace"],
+  "viewport": { "width": 800, "height": 600 },
+  "steps": [
+    {
+      "id": "missing-assumptions",
+      "title": "A flip-flop needs explicit assumptions before estimating delays",
+      "screen": "workspace",
+      "do": [
+        { "open": "start" },
+        { "click": "start.digital" },
+        { "click": { "role": "button", "name": "D flip-flop" } },
+        { "click": "start.createProject" },
+        { "waitReady": "workspace" },
+        { "click": { "testid": "rf__node-FF" } },
+        { "click": { "text": "Internal timing estimate", "exact": true } },
+        { "click": { "role": "button", "name": "Estimate internal timing" } }
+      ],
+      "expect": [
+        {
+          "id": "missing-supply",
+          "type": "text",
+          "sel": { "role": "region", "name": "Block analysis" },
+          "matches": "BLOCKED.*Provide a positive supply",
+          "notMatches": "ESTIMATED"
+        }
+      ]
+    },
+    {
+      "id": "estimate",
+      "title": "Compute gate delays without claiming a full path delay",
+      "screen": "workspace",
+      "do": [
+        { "fill": { "label": "Timing supply (V)" }, "value": "5" },
+        { "fill": { "label": "Timing reference load (F)" }, "value": "1e-11" },
+        { "fill": { "label": "Timing wire capacitance (F)" }, "value": "1e-12" },
+        { "click": { "label": "Estimate with external ports unloaded" } },
+        { "click": { "role": "button", "name": "Estimate internal timing" } }
+      ],
+      "expect": [
+        {
+          "id": "modeled-gate",
+          "type": "text",
+          "sel": { "role": "region", "name": "Block analysis" },
+          "matches": "ESTIMATED.*Longest internal combinational path: unavailable.*[1-9]\\.\\d+e-\\d+ s driving",
+          "notMatches": "STALE|BLOCKED|UNSUPPORTED"
+        }
+      ]
+    },
+    {
+      "id": "invalidate",
+      "title": "Changing the supply removes the previous estimate",
+      "screen": "workspace",
+      "do": { "fill": { "label": "Timing supply (V)" }, "value": "0.01" },
+      "expect": [
+        {
+          "id": "estimate-stale",
+          "type": "text",
+          "sel": { "role": "region", "name": "Block analysis" },
+          "matches": "STALE",
+          "notMatches": "ESTIMATED|s driving"
+        }
+      ]
+    },
+    {
+      "id": "refuse-delay",
+      "title": "Reject an estimate when the gates cannot operate at the chosen voltage",
+      "screen": "workspace",
+      "do": { "click": { "role": "button", "name": "Estimate internal timing" } },
+      "expect": [
+        {
+          "id": "inadequate-supply",
+          "type": "text",
+          "sel": { "role": "region", "name": "Block analysis" },
+          "matches": "UNSUPPORTED.*not characterized at this supply",
+          "notMatches": "ESTIMATED|STALE|s driving"
+        }
+      ]
+    },
+    {
+      "id": "trace-in-canvas",
+      "title": "Keep Trace inside the canvas while Properties and All tools are open",
+      "screen": "workspace",
+      "do": [
+        { "click": { "role": "button", "name": "All tools" } },
+        { "click": { "role": "button", "nameRe": "Trace$" } },
+        { "fill": { "label": "cycles", "exact": true }, "value": "3" },
+        { "fill": { "label": "d", "exact": true }, "value": "1" },
+        { "click": { "role": "button", "name": "Run 3 cycles" } }
+      ],
+      "expect": [
+        {
+          "id": "inside-canvas",
+          "type": "contained",
+          "sel": { "css": ".cb-trace-panel" },
+          "within": { "role": "application" }
+        },
+        {
+          "id": "three-cycles",
+          "type": "count",
+          "sel": { "css": ".cb-trace-panel tbody tr" },
+          "eq": 3
+        },
+        {
+          "id": "last-cycle-readable",
+          "type": "clickable",
+          "sel": { "css": ".cb-trace-panel tbody tr:last-child td:nth-child(2)", "textIs": "1" }
+        },
+        {
+          "id": "close-available",
+          "type": "clickable",
+          "sel": { "role": "button", "name": "Close trace" }
+        }
+      ]
+    },
+    {
+      "id": "invalid-vector",
+      "title": "Editing a one-bit signal clears old results and refuses out-of-range vectors",
+      "screen": "workspace",
+      "do": { "fill": { "label": "d", "exact": true }, "value": "2" },
+      "expect": [
+        { "id": "cleared", "type": "absent", "sel": { "css": ".cb-trace-panel table" } },
+        { "id": "bad-signal", "type": "visible", "sel": { "text": "allowed range for d" } },
+        { "id": "no-run", "type": "disabled", "sel": { "role": "button", "name": "Run 3 cycles" } },
+        {
+          "id": "no-save",
+          "type": "disabled",
+          "sel": { "role": "button", "name": "Save current vector" }
+        }
+      ]
+    }
+  ]
+}

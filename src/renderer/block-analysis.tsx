@@ -45,7 +45,7 @@ export function BlockAnalysis({
     fresh: inputKey !== null && inputKey === solvedInputKey,
   })
   return (
-    <section aria-label="Block analysis">
+    <section aria-label="Block analysis" className="cb-block-properties">
       <h3>Block analysis</h3>
       <div>
         Instance: {instanceId} · {block.name}

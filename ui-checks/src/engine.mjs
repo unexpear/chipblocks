@@ -426,6 +426,26 @@ export class Engine {
           groups: m,
         }
       }
+      case 'contained': {
+        const element = this.locator(a.sel, params)
+        const container = this.locator(a.within, params)
+        if (!(await element.count()) || !(await container.count()))
+          return { ok: false, detail: 'missing element or container' }
+        const [box, bounds] = await Promise.all([element.boundingBox(), container.boundingBox()])
+        const ok =
+          box &&
+          bounds &&
+          box.width > 0 &&
+          box.height > 0 &&
+          box.x >= bounds.x &&
+          box.y >= bounds.y &&
+          box.x + box.width <= bounds.x + bounds.width &&
+          box.y + box.height <= bounds.y + bounds.height
+        return {
+          ok: !!ok,
+          detail: ok ? 'contained' : `outside container: ${JSON.stringify({ box, bounds })}`,
+        }
+      }
       case 'clickable': {
         const l = this.locator(a.sel, params)
         if ((await l.count()) === 0) return { ok: false, detail: 'missing' }

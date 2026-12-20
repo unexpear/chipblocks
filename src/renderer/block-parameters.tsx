@@ -69,7 +69,7 @@ export function BlockParameters({
   const selected = current?.nodes.find((node) => node.id === selectedId)
   const path = [...parentPath, selectedId]
   return (
-    <details style={{ marginTop: 12, fontSize: 11, color: THEME.textSoft }}>
+    <details className="cb-block-properties">
       <summary>Internal parameter overrides</summary>
       <p>
         Changes affect this instance only, not the library or other copies. Applying a value selects
