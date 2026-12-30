@@ -9,7 +9,7 @@ import {
   networkOverview,
   networkWirePath,
 } from './network-overview.ts'
-import { nodeOfEndpoint } from './output-contention.ts'
+import { type ContentionFinding, nodeOfEndpoint } from './output-contention.ts'
 import type { PartReading } from './part-readings.ts'
 import { THEME } from './theme.ts'
 import { formatEng } from './units.ts'
@@ -18,6 +18,7 @@ export function NetworkOverview({
   nodes,
   edges,
   voltages,
+  contentionFindings,
   readings,
   timing,
   timingPaths = [],
@@ -27,6 +28,7 @@ export function NetworkOverview({
   nodes: NetInspectorNode[]
   edges: NetInspectorEdge[]
   voltages: ReadonlyMap<string, number>
+  contentionFindings?: readonly ContentionFinding[]
   readings: ReadonlyMap<string, PartReading>
   timing: TimingReport
   timingPaths?: TimingPath[]
@@ -34,7 +36,10 @@ export function NetworkOverview({
   onRename?: (kind: 'net' | 'group', ids: string[], name: string) => void
 }) {
   const [query, setQuery] = useState('')
-  const rows = useMemo(() => networkOverview(nodes, edges, voltages), [nodes, edges, voltages])
+  const rows = useMemo(
+    () => networkOverview(nodes, edges, voltages, contentionFindings),
+    [nodes, edges, voltages, contentionFindings],
+  )
   const islands = useMemo(() => networkIslands(nodes, edges), [nodes, edges])
   const groupSummaries = useMemo(
     () => networkGroupSummaries(islands, rows, timingPaths),

@@ -15,15 +15,16 @@
 import type { Solution } from '../dc-solver.ts'
 
 export type EdgeFlow = {
-  /** Current magnitude in amperes (always ≥ 0). */
+  /** Current magnitude in amperes. The drawing fallback is 0 when unmeasured. */
   amps: number
+  measured: boolean
   /** Does conventional current flow from the edge's source toward its target? */
   sourceToTarget: boolean
-  /** True when this spoke is a live series-current path (both ends carry current). */
+  /** True when the current is large enough to draw a direction arrow. */
   carries: boolean
 }
 
-const FLOOR_AMPS = 1e-12
+export const FLOW_DISPLAY_THRESHOLD_AMPS = 1e-12
 
 /**
  * Conventional-current flow for a wire-EDGE (a collapsed `wire` instance),
@@ -37,11 +38,15 @@ export function wireFlow(
   wireInstance: string,
   sourceOnPositiveSide: boolean,
 ): EdgeFlow {
-  const branch = solution.branches.get(wireInstance) ?? 0
+  const branch = solution.branches.get(wireInstance)
+  if (branch === undefined || !Number.isFinite(branch))
+    return { amps: 0, measured: false, sourceToTarget: false, carries: false }
+  const amps = Math.abs(branch)
   const sourceToTarget = sourceOnPositiveSide ? branch >= 0 : branch < 0
   return {
-    amps: Math.abs(branch),
+    amps,
+    measured: true,
     sourceToTarget,
-    carries: Math.abs(branch) > FLOOR_AMPS,
+    carries: amps > FLOW_DISPLAY_THRESHOLD_AMPS,
   }
 }

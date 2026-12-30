@@ -14,6 +14,7 @@ import {
   WIRE_INSULATION_MAX_C,
   wireThermalProfile,
 } from '../thermal-model.ts'
+import { FLOW_DISPLAY_THRESHOLD_AMPS } from './edge-currents.ts'
 import { EdgeLabelPortal } from './flow-portals.tsx'
 import { frontFraction, type WireFront } from './front-propagation.ts'
 import {
@@ -493,7 +494,8 @@ export function NetEdge({
   // During playback the flow dashes always show (the timeline IS a flow view); otherwise
   // they follow the flow lens. Direction is the frame's sign when playing, else the steady arrow.
   const showFlow = lensState.flow || fe !== null
-  const flowSeconds = showFlow && amps !== null ? flowDuration(amps) : null
+  const visibleFlow = amps !== null && Math.abs(amps) > FLOW_DISPLAY_THRESHOLD_AMPS
+  const flowSeconds = showFlow && visibleFlow ? flowDuration(amps) : null
   const flowReverse = fe ? !fe.sourceToTarget : Boolean(markerStart)
   // Field lens: nested isofield bands — each band edge is the real distance at
   // which this wire's field equals that contour level (B = μ₀I/2πr inverted).
@@ -512,7 +514,7 @@ export function NetEdge({
   // march by, so the dots and the dashes can never disagree. Screen y grows downward (accounted
   // for): for current flowing screen-right, ⊙ sits above the wire, ⊗ below. On AC, watch them swap.
   let fieldDirMarks: { x: number; y: number; out: boolean }[] = []
-  if (fieldBands.length > 0 && amps !== null && Math.abs(amps) > 1e-12) {
+  if (fieldBands.length > 0 && visibleFlow) {
     let bi = 0
     let bestLen = -1
     for (let i = 0; i < routePoints.length - 1; i++) {
@@ -558,7 +560,7 @@ export function NetEdge({
       color: FIELD_COLOR,
     })
   }
-  if (lensState.flow && amps !== null && Math.abs(amps) > 1e-12) {
+  if (lensState.flow && visibleFlow) {
     lensReadouts.push({ text: formatEng(Math.abs(amps), 'A'), color: THEME.accentBlueSoft })
   }
 

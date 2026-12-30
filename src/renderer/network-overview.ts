@@ -151,10 +151,22 @@ export function networkIslands(nodes: NetInspectorNode[], edges: NetInspectorEdg
   return islands
 }
 
+function withDeclaredPorts(node: NetInspectorNode): NetInspectorNode {
+  if (node.data?.block || !node.data?.definition) return node
+  const block = resolveUserPart(node.data.definition)?.internal
+  return block ? { ...node, data: { ...node.data, block } } : node
+}
+
 export function networkOverview(
   nodes: NetInspectorNode[],
   edges: NetInspectorEdge[],
   voltages: ReadonlyMap<string, number>,
+  // The live checker knows each enable level and the actual supply threshold.
+  // Only standalone callers without a solve need the structural fallback.
+  contentionFindings: readonly ContentionFinding[] = detectOutputContention(
+    nodes.map(withDeclaredPorts),
+    edges,
+  ),
 ): NetworkRow[] {
   const nodeById = new Map(nodes.map((node) => [node.id, node]))
   const { groups, rootOf } = buildNets(edges)
@@ -249,7 +261,7 @@ export function networkOverview(
       row.maxCurrent = Math.max(row.maxCurrent ?? 0, Math.abs(amps))
     }
   }
-  for (const finding of detectOutputContention(nodes, edges)) {
+  for (const finding of contentionFindings) {
     const pin = finding.pins[0]
     if (!pin) continue
     const root = rootOf(endpointKey(pin.nodeId, pin.portId))

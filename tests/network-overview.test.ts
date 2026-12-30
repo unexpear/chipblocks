@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, test } from 'vitest'
+import { INVERTER_BLOCK } from '../src/renderer/builtin-blocks.ts'
 import {
   networkDeviceSummary,
   networkGroupSummaries,
@@ -9,6 +10,11 @@ import {
   networkWirePath,
 } from '../src/renderer/network-overview.ts'
 import { NetworkOverview } from '../src/renderer/network-overview.tsx'
+import { detectOutputContention } from '../src/renderer/output-contention.ts'
+import { defaultParameters } from '../src/renderer/part-defaults.ts'
+import { attachInternalCircuits } from '../src/renderer/pipeline/canvas-world.ts'
+import { solveCanvasDispatch } from '../src/renderer/pipeline/solve-canvas.ts'
+import { userPartFromBlock } from '../src/renderer/user-part-draft.ts'
 import { PIN_ELECTRICAL_TYPES, registerUserPart, setUserParts } from '../src/renderer/user-parts.ts'
 import { analyzeTiming } from '../src/static-timing.ts'
 
@@ -32,7 +38,139 @@ const edges = [
 
 afterEach(() => setUserParts([]))
 
+const tiedOutputs = [
+  { id: 'bus', source: 'U1', sourceHandle: 'out', target: 'U2', targetHandle: 'out' },
+]
+
+function inverterPair(drive: 'push_pull' | 'tristate') {
+  const block = structuredClone(INVERTER_BLOCK)
+  const output = block.ports.find((port) => port.id === 'out')
+  if (!output) throw new Error('Inverter missing output')
+  output.drive = drive
+  if (drive === 'tristate') output.enable = { pin: 'in', activeHigh: true }
+  const draft = userPartFromBlock('Test inverter', 'U', block)
+  if (!draft.ok) throw new Error(draft.error)
+  expect(registerUserPart(draft.part)).toBe(true)
+  return ['U1', 'U2'].map((id, index) => ({
+    id,
+    data: { definition: draft.part.id },
+    position: { x: index * 200, y: 0 },
+  }))
+}
+
 describe('network overview', () => {
+  test('tied custom outputs show the same conflict as the live checker', () => {
+    const pair = inverterPair('push_pull')
+    const findings = detectOutputContention(attachInternalCircuits(pair), tiedOutputs)
+    expect(findings[0]?.code).toBe('output-contention')
+    for (const supplied of [undefined, findings]) {
+      const row = networkOverview(pair, tiedOutputs, new Map(), supplied)[0]
+      expect(row).toMatchObject({ findings, topology: 'attention' })
+      expect(row?.drivers).toHaveLength(2)
+    }
+  })
+
+  test.each([
+    false,
+    true,
+  ])('checks shared tri-state outputs with second enable high = %s', (enabled) => {
+    const pair = inverterPair('tristate')
+    const devices = [
+      ...pair,
+      ...['power_source', 'ground'].map((definition, i) => ({
+        id: definition,
+        data: { definition, parameters: defaultParameters(definition) },
+        position: { x: 200 * i, y: 150 },
+      })),
+    ]
+    const high = { source: 'power_source', sourceHandle: 'terminal_positive' }
+    const low = { source: 'ground', sourceHandle: 'reference_terminal' }
+    const wires = [
+      ...tiedOutputs,
+      { ...low, id: 'return', target: 'power_source', targetHandle: 'terminal_negative' },
+      ...pair.flatMap(({ id }) => [
+        { ...high, id: `${id} supply`, target: id, targetHandle: 'v_dd' },
+        { ...low, id: `${id} ground`, target: id, targetHandle: 'gnd' },
+        {
+          ...(id === 'U1' || enabled ? high : low),
+          id: `${id} enable`,
+          target: id,
+          targetHandle: 'in',
+        },
+      ]),
+    ]
+    const solved = solveCanvasDispatch(devices, wires)
+    expect(solved.solution.status).toBe('solved')
+    const findings = detectOutputContention(attachInternalCircuits(devices), wires, solved.live)
+    const rendered = renderToStaticMarkup(
+      createElement(NetworkOverview, {
+        nodes: devices,
+        edges: solved.edges,
+        voltages: solved.terminalVolts,
+        contentionFindings: findings,
+        readings: new Map(),
+        timing: analyzeTiming([], { clockToQ: 1e-9, setup: 0.5e-9, hold: 0.2e-9 }, 1e-6),
+        onSelect: () => {},
+      }),
+    )
+    expect(rendered).not.toContain('tri-state outputs share this bus')
+    if (enabled) {
+      expect(findings[0]?.code).toBe('tristate-contention')
+      expect(rendered).toContain('2 tri-state outputs are enabled')
+      expect(rendered).toContain('Structural topology: attention')
+    } else {
+      expect(findings).toEqual([])
+      expect(rendered).toContain('Structural topology: source-connected')
+    }
+    const unknown = networkOverview(pair, tiedOutputs, new Map())[0]
+    expect(unknown?.findings[0]?.code).toBe('tristate-bus')
+  })
+
+  test('both grounded wires measure zero while a floating wire stays unavailable', () => {
+    const devices = ['G', 'R1', 'R2', 'R3'].map((id, index) => {
+      const definition = id === 'G' ? 'ground' : 'resistor'
+      return {
+        id,
+        data: { definition, parameters: defaultParameters(definition) },
+        position: { x: index * 200, y: 0 },
+      }
+    })
+    const wires = [
+      ...['a', 'b'].map((id) => ({
+        id,
+        source: 'R1',
+        sourceHandle: `terminal_${id}`,
+        target: 'G',
+        targetHandle: 'reference_terminal',
+      })),
+      {
+        id: 'c',
+        source: 'R2',
+        sourceHandle: 'terminal_b',
+        target: 'R3',
+        targetHandle: 'terminal_a',
+      },
+    ]
+    const solved = solveCanvasDispatch(devices, wires, 25)
+    expect(solved.solution.status).toBe('solved')
+    const rows = networkOverview(devices, solved.edges, solved.terminalVolts)
+    for (const edge of solved.edges) {
+      const measured = edge.id !== 'c'
+      expect(edge.data?.amps).toBe(measured ? 0 : null)
+      expect(edge.data?.drop).toBe(measured ? 0 : null)
+      expect(edge.markerStart).toBeUndefined()
+      expect(edge.markerEnd).toBeUndefined()
+    }
+    expect(rows.find((row) => row.wireIds.includes('a'))).toMatchObject({
+      measuredWires: 2,
+      maxCurrent: 0,
+    })
+    expect(rows.find((row) => row.wireIds.includes('c'))).toMatchObject({
+      measuredWires: 0,
+      maxCurrent: null,
+    })
+  })
+
   test('surfaces the existing contention result on its matching network', () => {
     const blocks = ['first', 'second', 'load'].map((id) => ({
       id,

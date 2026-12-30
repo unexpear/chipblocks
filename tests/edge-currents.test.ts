@@ -59,7 +59,19 @@ describe('wireFlow — a collapsed wire-edge reads its own branch current', () =
   })
   test('an unknown wire carries nothing', () => {
     const f = wireFlow(solution, 'not_a_wire', true)
+    expect(f.measured).toBe(false)
     expect(f.carries).toBe(false)
     expect(f.amps).toBe(0)
+  })
+  test('finite readings below the arrow cutoff remain measured', () => {
+    const branches = new Map([
+      ['zero', 0],
+      ['tiny', -5e-13],
+      ['invalid', Number.NaN],
+    ])
+    const flow = (id: string) => wireFlow({ ...solution, branches }, id, true)
+    expect(flow('zero')).toMatchObject({ measured: true, amps: 0, carries: false })
+    expect(flow('tiny')).toMatchObject({ measured: true, amps: 5e-13, carries: false })
+    expect(flow('invalid')).toMatchObject({ measured: false, carries: false })
   })
 })

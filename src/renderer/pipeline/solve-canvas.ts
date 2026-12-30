@@ -100,11 +100,10 @@ function edgePhysics(
   const arrowAtSource = flow.carries && !flow.sourceToTarget
   return {
     data: {
-      amps: flow.carries ? flow.amps : null,
+      amps: flow.measured ? flow.amps : null,
       lengthM,
       ohms,
-      // Real solved drop across the wire (I·R); null when no current flows.
-      drop: flow.carries ? flow.amps * ohms : null,
+      drop: flow.measured ? flow.amps * ohms : null,
       vSource,
       vTarget,
       // The two ends sit on the parts they connect to, at those parts' solved

@@ -11643,6 +11643,7 @@ function Canvas({
                     nodes={nodes as NetInspectorNode[]}
                     edges={edges}
                     voltages={terminalVolts}
+                    contentionFindings={contentionFindings}
                     readings={readings}
                     timing={timing.report}
                     timingPaths={timing.paths}
