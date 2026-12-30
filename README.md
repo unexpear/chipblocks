@@ -42,6 +42,19 @@ the manufacturing files. Review `validation-report.txt` for checks with missing 
 The [board guide](PHASE-6-BOARD-PLAN.md) walks through package selection, a via repair and
 a four-layer export.
 
+## Connect several boards
+
+Choose **System → Supply and LED** to try a two-board DC system. Select the feed wire,
+choose **Reverse cable** and open **Checks** to see the polarity fault. Undo the reversal
+to restore the readings. **Export assembly** writes the wiring diagram, connection schedule,
+combined BOM, assembly instructions, validation report and a checked ZIP for each board.
+
+To start with your own design, open a circuit and click **System**. Add boards from
+other open tabs. Each instance keeps its own copy. Edit a board in its tab, then refresh
+the selected system board to adopt the changes. Systems require a version 4 reader.
+See the [systems guide](PHASE-7-SYSTEMS-PLAN.md) for pin assignments, cable settings,
+revision handling and the limits of the DC model.
+
 ## Save and recover your work
 
 A dot on a project tab marks unsaved changes. When closing an edited tab, choose **Save and close**

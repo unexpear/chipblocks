@@ -10,11 +10,11 @@ separately to exercise the editor and desktop integrations.
 | Gate | Command | Local result |
 |---|---|---|
 | TypeScript | `npm run typecheck` | Passed |
-| Biome | `npm run lint` | 977 files checked |
-| Vitest | `npm test -- --maxWorkers=4` | 6,543 passed in 468 files |
+| Biome | `npm run lint` | 1,000 files checked |
+| Vitest | `npm test -- --maxWorkers=4` | 6,583 passed in 472 files |
 | Production build | `npm run build` | Main process, preload and renderer built |
-| Chromium | `npm run ui-checks` | 183 steps passed, 6 desktop-only steps skipped |
-| Electron | `npm run ui-checks:electron` | 186 steps passed, none skipped |
+| Chromium | `npm run ui-checks` | 186 steps passed, 6 desktop-only steps skipped |
+| Electron | `npm run ui-checks:electron` | 198 steps passed, none skipped |
 | Dependencies | `npm ci`, `npm ls --all`, `npm audit`, `npm audit --omit=dev` | Clean install and dependency tree passed, both audits reported zero vulnerabilities |
 
 The desktop suite covered the six browser skips. It used a temporary GNOME keyring and
@@ -23,7 +23,7 @@ its local test certificate. The [UI runner](ui-checks/README.md#how-it-drives) a
 for the initial solve during project creation and protects against duplicate clicks.
 
 The Phase 0–5 audit identified nine entries in the development tree. The fixes to five
-development packages remain in place. Phase 6 added no dependencies.
+development packages remain in place. Phases 6 and 7 added no dependencies.
 
 We built the Linux x64 AppImage and unsigned Windows x64 NSIS installer with publishing disabled.
 Both extracted archives matched their unpacked builds. They included the tested application,
@@ -31,7 +31,30 @@ the five expected notice files and the list of 37 bundled packages. The three
 [build-only dependencies](THIRD-PARTY-LICENSES.md#desktop-packaging-dependencies) stayed out
 of both archives. The extracted Linux app opened the LED project and exported a six-layer
 board. Its ZIP contained 22 nonempty entries, including all six copper Gerbers and a passing
-validation report. All entry checksums matched. Windows execution and macOS packaging remain untested.
+validation report. The packaged Linux app also opened the two-board example and saved a
+version 4 system. Its assembly ZIP had seven entries, including two independently validated
+board archives with 18 entries each. All entry checksums matched. We inspected the Windows
+installer on Linux. Windows execution and macOS packaging remain untested.
+
+## Phase 7 complete — Connected boards, 2026-12-30
+
+The [System workspace](PHASE-7-SYSTEMS-PLAN.md) connects versioned board copies through
+physical pad assignments. Use a blank system, the two-board example or the System button
+in a circuit tab. Bring edits back with **Refresh**. A missing pin or changed package keeps
+the wire visible and blocks export until repaired.
+
+- The [manual wiring workflow](ui-checks/workflows/50-connect-board-tabs.json) starts with
+  the LED circuit, adds another copy and verifies that the missing return blocks export.
+- The [desktop workflow](ui-checks/workflows/49-electron-system.json) checks the signed DC
+  current, reverses the plug, verifies export refusal, repairs the wiring, saves, restarts,
+  verifies the assembly ZIP and refreshes the indicator board.
+- The [solver regressions](tests/system-solve.test.ts) cover changed voltages, source lead
+  counts, return paths, overloads and incomplete electrical models. In the example, the
+  feed carries about 20 mA and loses about 0.31 mV over a 30 cm length of 22 AWG copper.
+- [Archive tests](tests/system-export.test.ts) verify combined documents, per-board copper,
+  revalidation at export and refusal of failed boards. The model covers steady DC with
+  a common return. Physical fabrication, connector fit, transient response and cable
+  heating remain outside these checks.
 
 ## Phase 0–5 audit follow-up
 
