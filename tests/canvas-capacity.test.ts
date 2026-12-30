@@ -1297,7 +1297,12 @@ describe('the call sites no test can otherwise reach', () => {
     // Every file door — Open, Import, Read-a-chip-file, a tab mounting on a saved project — goes
     // through this function, and its refusal is the only thing standing between them and the freeze.
     // Deleting the two lines still compiles and left this suite green until this test existed.
-    const build = appSection('function circuitFileToFlow', 'const nodes = file.nodes.map')
+    expect(source('src/renderer/App.tsx')).toContain("from './circuit-flow.ts'")
+    const flow = source('src/renderer/circuit-flow.ts')
+    const build = flow.slice(
+      flow.indexOf('function circuitFileToFlow'),
+      flow.indexOf('const nodes = file.nodes.map'),
+    )
     expect(build).toContain('tooBigFileToDrawReason(file)')
     expect(build).toContain('return { ok: false, reason: tooBig }')
   })

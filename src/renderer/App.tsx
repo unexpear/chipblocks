@@ -17,12 +17,14 @@ import {
   useNodesState,
   useReactFlow,
 } from '@xyflow/react'
+import { boardBomRows, boardPartOfNode } from './board-parts.ts'
 import { CanvasFitToViewButton, useCanvasFitToView } from './canvas-fit-to-view.tsx'
 import { namedCellDrc, summarizeDrc } from './cell-drc.ts'
 import { chipSignature, type Floorplan, placeCells } from './cell-place.ts'
 import { mergeOverrides } from './chip-canvas.tsx'
 import { type ChipLayout, EMPTY_CHIP_LAYOUT } from './chip-layout.ts'
 import { ChipView } from './chip-workspace.tsx'
+import { type CanvasFromFile, circuitFileToFlow } from './circuit-flow.ts'
 import { floorplanToDef } from './def.ts'
 import { isFitToViewKey } from './fit-bounds.ts'
 import { floorplanToGds, writeGds } from './gds.ts'
@@ -95,7 +97,6 @@ import {
   estimateDrawCostMs,
   isWorthStagingTheDraw,
   tooBigCanvasToDrawReason,
-  tooBigFileToDrawReason,
 } from './canvas-capacity.ts'
 import {
   paintThenRun,
@@ -132,11 +133,7 @@ import { DistortionPanel } from './distortion-panel.tsx'
 import { DockablePanel } from './dockable-panel.tsx'
 import { DrawProgressCard } from './draw-progress.tsx'
 import type { Footprint } from './footprint.ts'
-import {
-  applyUserOwnedFootprintEdit,
-  BOM_VALUE_PARAMS,
-  footprintForPart,
-} from './footprint-assignment.ts'
+import { applyUserOwnedFootprintEdit, footprintForPart } from './footprint-assignment.ts'
 import { FootprintEditor } from './footprint-editor.tsx'
 import { chipdbTextOf, compileToIce40, ICE40_ONE_TILE_POOL } from './fpga-compile.ts'
 import { type ChipDescriptionFile, identifyBitstream, openFpgaDesign } from './fpga-open.ts'
@@ -222,7 +219,6 @@ import { PartInspector, type SelectedPart } from './part-inspector.tsx'
 import { PartPicker } from './part-picker.tsx'
 import { buildCrtTraces, type CrtSpot } from './part-readings.ts'
 import {
-  type BoardPart,
   type BoardPoint,
   type BoardProfile,
   type BoardSide,
@@ -241,7 +237,6 @@ import {
 } from './pcb-board.ts'
 import { runDrc } from './pcb-drc.ts'
 import {
-  type BomRow,
   buildManufacturingZip,
   type FabInputs,
   type FabReadinessInputs,
@@ -403,6 +398,8 @@ import {
   worstCaseSteps,
 } from './worst-case.ts'
 import { WorstCasePanel } from './worst-case-panel.tsx'
+
+export { circuitFileToFlow }
 
 // The preload bridge (electron/preload.ts): the native Settings menu pushes
 // appearance changes (theme, grid color) into the renderer over IPC.
@@ -744,19 +741,6 @@ function projectFile(draft: ProjectDraft, libraryIds: LibraryIds | undefined) {
 }
 
 /**
- * Map a loaded / imported CircuitFile to the canvas's React Flow nodes + edges. Shared by Open (a
- * .chipblocks file), Import (a parsed netlist), Read-a-chip-file, and a tab opening on a saved project,
- * so all four paths build the canvas identically.
- *
- * It REFUSES a file too big to draw instead of returning one, and says so in the result type. That is
- * deliberate: the previous shape returned a canvas unconditionally and left each door to remember the
- * size check on its own, and two of the four forgot — including the first item in the File menu, where a
- * 4,746-part project stopped the window for over half an hour. A door cannot forget a check it cannot
- * get past the compiler without handling.
- */
-type CanvasFromFile = { ok: true; nodes: Node[]; edges: Edge[] } | { ok: false; reason: string }
-
-/**
  * The canvas as it was before a staged draw started — everything Stop puts back. Parts, wires and the
  * logic state of whatever was running on them are put back here; `onStop` is the door's own undo of the
  * rest, because only the door that swapped in a file's ambient, sheet and copper knows it changed them.
@@ -767,64 +751,6 @@ type PreDrawCanvas = {
   logicState: Map<string, boolean>
   undoTag: string | undefined
   onStop: (() => void) | undefined
-}
-
-export function circuitFileToFlow(file: CircuitFile): CanvasFromFile {
-  const tooBig = tooBigFileToDrawReason(file)
-  if (tooBig !== undefined) return { ok: false, reason: tooBig }
-  const nodes = file.nodes.map((n) => ({
-    id: n.id,
-    type: (n.definition === 'block'
-      ? 'block'
-      : n.definition === 'junction'
-        ? 'junction'
-        : 'device') as 'block' | 'junction' | 'device',
-    position: { x: n.x, y: n.y },
-    data: {
-      definition: n.definition,
-      ...(networkName(n.networkGroup) ? { networkGroup: networkName(n.networkGroup) } : {}),
-      label: n.block?.name ?? n.id,
-      ...(n.rotation ? { rotation: n.rotation } : {}),
-      ...(n.parameters ? { parameters: n.parameters } : {}),
-      ...(n.footprintId ? { footprintId: n.footprintId } : {}),
-      // The explicit Simulate-as choice survives a reload — only the three known tags (a hand-edited
-      // junk value degrades to the automatic default, which is honest).
-      ...(n.fidelity === 'transistor' || n.fidelity === 'logic' || n.fidelity === 'behaviour'
-        ? { fidelity: n.fidelity }
-        : {}),
-      ...(n.block ? { block: n.block } : {}),
-      // A part that arrived with a warning keeps it. This is the only thing standing between the user and a
-      // part that produces a plausible wrong value with nothing anywhere saying so.
-      ...(n.caveat ? { caveat: n.caveat } : {}),
-    },
-  }))
-  const edges = file.wires.map((w) => ({
-    id: w.id,
-    source: w.source,
-    sourceHandle: w.sourceHandle,
-    target: w.target,
-    targetHandle: w.targetHandle,
-    type: 'net',
-    deletable: true,
-    style: { stroke: DRAWN },
-    ...(w.netName ||
-    w.waypoints ||
-    w.curved ||
-    typeof w.gaugeAwg === 'number' ||
-    typeof w.material === 'string'
-      ? {
-          data: {
-            ...(w.waypoints ? { waypoints: w.waypoints } : {}),
-            ...(networkName(w.netName) ? { netName: networkName(w.netName) } : {}),
-            ...(w.curved ? { curved: true } : {}),
-            ...(typeof w.curveRadius === 'number' ? { curveRadius: w.curveRadius } : {}),
-            ...(typeof w.gaugeAwg === 'number' ? { gaugeAwg: w.gaugeAwg } : {}),
-            ...(typeof w.material === 'string' ? { material: w.material } : {}),
-          },
-        }
-      : {}),
-  }))
-  return { ok: true, nodes: nodes as Node[], edges: edges as Edge[] }
 }
 
 /** The meter chip's V⎓ / Ω dial buttons — the mode switch on a real meter. */
@@ -2643,25 +2569,6 @@ async function persistAuthoredPart(part: UserPart): Promise<string | null> {
     for (const p of closure) parts = withPart(parts, p)
     return { parts, footprints: library.footprints }
   })
-}
-
-/** The board's view of a canvas node — the same shape deriveBoard and placement re-derive read. A
- *  circuit block with honest ports carries chip pins (chip-level author-or-derive). */
-function boardPartOfNode(n: { id: string; data: unknown }): BoardPart {
-  const data = n.data as DeviceNodeData & {
-    block?: { ports: { id: string; label: string; name?: string }[] }
-  }
-  const block = data.block
-  const chipPins =
-    data.definition === 'block' && block !== undefined && block.ports.length > 0
-      ? chipPinsFromBlock(block)
-      : undefined
-  return {
-    id: n.id,
-    definition: data.definition,
-    ...(data.footprintId ? { footprintId: data.footprintId } : {}),
-    ...(chipPins !== undefined ? { chipPins } : {}),
-  }
 }
 
 function loadedBoard(file: CircuitFile | undefined, flow: { nodes: Node[]; edges: Edge[] }) {
@@ -4655,34 +4562,10 @@ function Canvas({
     () => (pcbActive ? unplacedParts(pcbParts, edges, pcbBoard) : []),
     [pcbActive, pcbParts, edges, pcbBoard],
   )
-  const bomRows = useMemo<BomRow[]>(() => {
-    if (!pcbActive) return []
-    // BOM rows come FROM the board's placements, so the reference is the same deduped short
-    // designator (R1, C2) the silkscreen prints and placement.csv keys on — one naming, three files.
-    const dataById = new Map(nodes.map((n) => [n.id, n.data as DeviceNodeData]))
-    return pcbBoard.placements.flatMap((pl) => {
-      const data = dataById.get(pl.partId)
-      if (data === undefined) return []
-      const valueSpec = BOM_VALUE_PARAMS[data.definition]
-      const raw = valueSpec === undefined ? undefined : data.parameters?.[valueSpec.param]?.value
-      const v =
-        raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined
-      const amount = v?.kind === 'scalar' && typeof v.amount === 'number' ? v.amount : undefined
-      return [
-        {
-          reference: pl.designator ?? pl.partId,
-          definition: data.definition,
-          value:
-            amount !== undefined && valueSpec !== undefined
-              ? formatEng(amount, valueSpec.unit)
-              : data.definition === 'block'
-                ? ((data as { block?: BlockData }).block?.name ?? data.definition)
-                : data.definition,
-          footprintId: pl.footprintId,
-        },
-      ]
-    })
-  }, [pcbActive, nodes, pcbBoard])
+  const bomRows = useMemo(
+    () => (pcbActive ? boardBomRows(pcbBoard, nodes) : []),
+    [pcbActive, nodes, pcbBoard],
+  )
   const boardProblems = useMemo(() => {
     if (!pcbWorld) return []
     const wiring = simulationPreflight(pcbWorld).filter((f) => f.code === 'source-shorted')
