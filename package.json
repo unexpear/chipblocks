@@ -54,7 +54,7 @@
   },
   "overrides": {
     "node-gyp": {
-      "tar": "^8.1.10"
+      "tar": "^8.2.3"
     }
   },
   "desktopName": "com.chipblocks.app",

@@ -101,7 +101,7 @@ through `@electron/asar`. Its license changed from ISC to BlueOak-1.0.0 in this 
 | Package | Version | License text in the installed package |
 |---|---|---|
 | [path-scurry](https://github.com/isaacs/path-scurry) | 3.0.3 | `node_modules/path-scurry/LICENSE.md` |
-| [@isaacs/nonrecursive-glob-match](https://github.com/isaacs/nonrecursive-glob-match) | 1.1.9 | `node_modules/@isaacs/nonrecursive-glob-match/LICENSE.md` |
+| [@isaacs/nonrecursive-glob-match](https://github.com/isaacs/nonrecursive-glob-match) | 1.1.14 | `node_modules/@isaacs/nonrecursive-glob-match/LICENSE.md` |
 | [glob](https://github.com/isaacs/node-glob) | 14.0.9 | `node_modules/glob/LICENSE.md` |
 
 Other newly introduced build tools use MIT (`@electron-internal/extract-zip` and `bowser`)
@@ -110,6 +110,12 @@ electron-builder, Vite and Vitest packages declare MIT. No new or updated packag
 installation had a top-level NOTICE file. Both the Linux AppImage and the Windows installer
 were built and extracted. Their `app.asar` archives matched the production output and excluded
 the three packages listed above.
+
+On 2026-12-30 the audit refresh updated five existing development packages.
+The packager uses `minimatch` 11.0.31, `@isaacs/nonrecursive-glob-match` 1.1.14 and
+`tar` 8.2.3. The test environment uses `parse5` 8.1.1 and `entities` 9.0.0.
+Their license files match the previous versions byte for byte. None had a top-level
+NOTICE file. No new package or license was introduced.
 
 Electron's bundled Node.js runtime has its own copy of `minimatch` under BlueOak-1.0.0.
 The Electron 42.3.3 and 43.10.1 distributions both include its notice in
