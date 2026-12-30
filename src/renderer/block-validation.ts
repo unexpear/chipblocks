@@ -109,24 +109,8 @@ export function blockStructureError(raw: unknown, path: string, depth = 0): stri
       return fail(`node ${node.id} has an invalid definition or position.`)
     if (node.rotation !== undefined && !finite(node.rotation))
       return fail(`node ${node.id} has an invalid rotation.`)
-    if (node.parameters !== undefined) {
-      if (!isRecord(node.parameters)) return fail(`node ${node.id} has invalid parameters.`)
-      for (const [key, entry] of Object.entries(node.parameters)) {
-        if (!nonempty(key) || !isRecord(entry))
-          return fail(`node ${node.id} has an invalid parameter ${key}.`)
-        const value = entry.value
-        if (typeof value === 'string') continue
-        if (
-          !isRecord(value) ||
-          value.kind !== 'scalar' ||
-          !finite(value.amount) ||
-          !nonempty(value.unit)
-        )
-          return fail(
-            `node ${node.id} parameter ${key} must be a finite scalar with a unit or a named value.`,
-          )
-      }
-    }
+    const parameterError = savedParameterError(node.id, node.parameters)
+    if (parameterError) return fail(parameterError)
     nodes.set(node.id, node)
     if (node.block !== undefined) {
       const error = blockStructureError(node.block, `${path}/${node.id}`, depth + 1)
@@ -187,6 +171,27 @@ export function blockStructureError(raw: unknown, path: string, depth = 0): stri
       typeof port.enable.activeHigh !== 'boolean'
     )
       return fail(`port ${String(port.id)} has an invalid enable pin contract.`)
+  }
+  return null
+}
+
+/** Blocks and embedded boards expose the same named and scalar parameter slots. */
+export function savedParameterError(nodeId: string, parameters: unknown): string | null {
+  if (parameters !== undefined) {
+    if (!isRecord(parameters)) return `node ${nodeId} has invalid parameters.`
+    for (const [key, entry] of Object.entries(parameters)) {
+      if (!nonempty(key) || !isRecord(entry))
+        return `node ${nodeId} has an invalid parameter ${key}.`
+      const value = entry.value
+      if (typeof value === 'string') continue
+      if (
+        !isRecord(value) ||
+        value.kind !== 'scalar' ||
+        !finite(value.amount) ||
+        !nonempty(value.unit)
+      )
+        return `node ${nodeId} parameter ${key} must be a finite scalar with a unit or a named value.`
+    }
   }
   return null
 }

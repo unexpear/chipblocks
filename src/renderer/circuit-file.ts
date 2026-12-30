@@ -19,6 +19,8 @@ import type { CopperTrace, Via } from './pcb-route.ts'
 import { isDefaultStackupOptions, type StackupOptions } from './pcb-stackup.ts'
 import { readSheetSettings, type SheetSettings } from './sheet-settings.ts'
 import { type SavedSimulationTest, validateSimulationTests } from './simulation-test-suite.ts'
+import type { SystemDesign } from './system-model.ts'
+import { readSystem } from './system-persistence.ts'
 import { readPersistedUserParts } from './user-part-validate.ts'
 import type { UserPart } from './user-parts.ts'
 
@@ -43,6 +45,7 @@ export const CIRCUIT_FILE_VERSION = 1
 export const CIRCUIT_WITH_BLOCK_CHECKS_VERSION = 2
 // Older readers can discard cavities, package edits and hand copper. Upgrade only explicit boards.
 export const CIRCUIT_WITH_BOARD_VERSION = 3
+export const CIRCUIT_WITH_SYSTEM_VERSION = 4
 
 export type CanvasNodeLike = Pick<BlockNode, 'id' | 'data' | 'position'>
 type CanvasEdgeLike = Omit<BlockEdge, 'style' | 'deletable' | 'type'>
@@ -66,6 +69,8 @@ export type CircuitFile = {
     | typeof CIRCUIT_FILE_VERSION
     | typeof CIRCUIT_WITH_BLOCK_CHECKS_VERSION
     | typeof CIRCUIT_WITH_BOARD_VERSION
+    | typeof CIRCUIT_WITH_SYSTEM_VERSION
+  system?: SystemDesign
   /** The board-wide ambient (°C) parts inherit; absent ⇒ the 25 °C default (older files). */
   projectAmbientC?: number
   /** The drawing sheet — page size + ISO 7200 title-block fields; absent ⇒ the default A4 sheet. */
@@ -330,10 +335,53 @@ export function deserializeCircuit(text: string): DeserializeResult {
   } catch {
     return { ok: false, reason: 'Not a valid JSON file.' }
   }
+  return readCircuit(raw)
+}
+
+export function systemFile(system: SystemDesign): CircuitFile {
+  const parsed = readSystem(structuredClone(system), readCircuit)
+  if (!parsed.ok) throw new Error(parsed.reason)
+  return {
+    format: CIRCUIT_FILE_FORMAT,
+    version: CIRCUIT_WITH_SYSTEM_VERSION,
+    nodes: [],
+    wires: [],
+    system: parsed.system,
+  }
+}
+
+function readCircuit(raw: unknown): DeserializeResult {
   if (typeof raw !== 'object' || raw === null) {
     return { ok: false, reason: 'Not a circuit file (expected a JSON object).' }
   }
   const file = raw as Record<string, unknown>
+  if (file.format === CIRCUIT_FILE_FORMAT && file.version === CIRCUIT_WITH_SYSTEM_VERSION) {
+    if (
+      !file.system ||
+      !Array.isArray(file.nodes) ||
+      file.nodes.length ||
+      !Array.isArray(file.wires) ||
+      file.wires.length ||
+      Object.keys(file).some((k) => !['format', 'version', 'nodes', 'wires', 'system'].includes(k))
+    )
+      return {
+        ok: false,
+        reason: 'Circuit-file version 4 needs a system and cannot mix in standalone circuit data.',
+      }
+    const parsed = readSystem(file.system, readCircuit)
+    if (!parsed.ok) return parsed
+    return {
+      ok: true,
+      file: {
+        format: CIRCUIT_FILE_FORMAT,
+        version: CIRCUIT_WITH_SYSTEM_VERSION,
+        nodes: [],
+        wires: [],
+        system: parsed.system,
+      },
+    }
+  }
+  if ('system' in file) return { ok: false, reason: 'A system requires circuit-file version 4.' }
   const savedTests = validateSimulationTests(file.simulationTests)
   if (!savedTests.ok) return savedTests
   if (savedTests.tests.length > 0) file.simulationTests = savedTests.tests
@@ -348,7 +396,7 @@ export function deserializeCircuit(text: string): DeserializeResult {
   ) {
     return {
       ok: false,
-      reason: `Unsupported circuit-file version ${String(file.version)} (this build reads versions 1, 2 and 3).`,
+      reason: `Unsupported circuit-file version ${String(file.version)} (this build reads versions 1 through 4).`,
     }
   }
   if (!Array.isArray(file.nodes) || !Array.isArray(file.wires)) {

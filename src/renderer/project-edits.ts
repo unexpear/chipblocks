@@ -10,9 +10,11 @@ import type { Footprint } from './footprint.ts'
 import { sameSchematic } from './live-solve-inputs.ts'
 import type { PlacementOverride } from './pcb-board.ts'
 import type { SavedSimulationTest } from './simulation-test-suite.ts'
+import type { SystemDesign } from './system-model.ts'
 import type { UserPart } from './user-parts.ts'
 
 export type ProjectDraft = Omit<BoardFabState, 'placements'> & {
+  system?: SystemDesign
   placements: ReadonlyMap<string, PlacementOverride>
   nodes: Node[]
   edges: Edge[]
@@ -76,6 +78,7 @@ function differs(saved: ProjectDraft, current: ProjectDraft): boolean {
     }
   }
   return (
+    !sameValue(saved.system, current.system) ||
     !sameValue(saved.sheet, current.sheet) ||
     !sameValue(saved.chipLayout, current.chipLayout) ||
     !sameValue(saved.traces, current.traces) ||
