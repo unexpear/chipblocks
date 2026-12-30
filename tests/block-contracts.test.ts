@@ -7,7 +7,7 @@ import {
   removeBlockPort,
 } from '../src/renderer/block-contracts.ts'
 import { BlockInspector } from '../src/renderer/block-inspector.tsx'
-import type { BlockData, BlockPort } from '../src/renderer/blocks.ts'
+import { type BlockData, type BlockPort, groupSelection } from '../src/renderer/blocks.ts'
 import { deserializeCircuit, serializeCircuit } from '../src/renderer/circuit-file.ts'
 
 const port: BlockPort = {
@@ -25,6 +25,65 @@ const block: BlockData = {
 }
 
 describe('editable block contracts', () => {
+  test('grouping a custom part keeps its contract and translates exposed enable ids', () => {
+    const internal: BlockData = {
+      ...block,
+      ports: [
+        port,
+        {
+          ...port,
+          id: 'output',
+          label: 'Output',
+          drive: 'tristate',
+          enable: { pin: 'input', activeHigh: false },
+          direction: 'output',
+          role: 'source',
+          domain: 'digital',
+          unit: 'boolean',
+          inner: { nodeId: 'resistor', handleId: 'terminal_b' },
+        },
+      ],
+    }
+    const nodes = ['custom', 'resistor', 'other'].map((definition, x) => ({
+      id: definition,
+      position: { x, y: 0 },
+      data: { definition },
+    }))
+    const edges = ['output', 'input'].map((id) => ({
+      id,
+      source: 'custom',
+      sourceHandle: id,
+      target: 'other',
+      targetHandle: id,
+    }))
+    for (const wires of [edges, edges.slice(0, 1)]) {
+      const grouped = groupSelection(
+        nodes,
+        wires,
+        new Set(['custom', 'resistor']),
+        'U',
+        'User',
+        (definition) => (definition === 'custom' ? internal : undefined),
+      )
+      if ('reason' in grouped) throw new Error(grouped.reason)
+      const result = grouped.nodes.find((n) => n.id === 'U')?.data.block
+      const output = result?.ports.find((p) => p.inner.handleId === 'output')
+      const enable = result?.ports.find((p) => p.inner.handleId === 'input')
+      expect(output).toMatchObject({
+        drive: 'tristate',
+        direction: 'output',
+        role: 'source',
+        domain: 'digital',
+        unit: 'boolean',
+      })
+      expect(output?.enable).toEqual(
+        wires.length === 2 ? { pin: enable?.id, activeHigh: false } : undefined,
+      )
+      expect(result?.nodes.find((n) => n.id === 'custom')?.block).toBeUndefined()
+    }
+    expect(internal.ports[1]?.enable?.pin).toBe('input')
+  })
+
   test('removing an enable pin leaves the output enable unknown, not dangling or always enabled', () => {
     const output: BlockPort = {
       ...port,

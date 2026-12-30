@@ -1,33 +1,21 @@
-import { portContractProblems } from './block-contracts.ts'
+import {
+  declaredPortDirection,
+  portContractProblems,
+  resolvedBlockPort,
+} from './block-contracts.ts'
 import { blockStructureError } from './block-validation.ts'
 import type { BlockData, BlockPort } from './blocks.ts'
-import { buildNets, endpointKey, handleOfEndpoint, nodeOfEndpoint } from './output-contention.ts'
+import { buildNets, endpointKey } from './output-contention.ts'
 import { defaultParameters } from './part-defaults.ts'
 import { hasTerminalDefinition, terminalsOf } from './symbols.tsx'
-
-function contractMismatch(left: BlockPort, right: BlockPort): string | null {
-  if (left.domain && right.domain && left.domain !== right.domain)
-    return `domain ${left.domain} cannot connect directly to ${right.domain}`
-  if (
-    left.unit &&
-    right.unit &&
-    left.unit !== 'unknown' &&
-    right.unit !== 'unknown' &&
-    left.unit !== right.unit
-  )
-    return `unit ${left.unit} cannot connect directly to ${right.unit}`
-  return null
-}
 
 export function blockConnectionProblems(
   nodes: readonly { id: string; block?: BlockData | undefined }[],
   edges: Parameters<typeof buildNets>[0],
 ): string[] {
-  const ports = new Map(
-    nodes.flatMap((node) =>
-      (node.block?.ports ?? []).map((port) => [endpointKey(node.id, port.id), port] as const),
-    ),
-  )
+  const ports = new Map<string, { path: string; port: BlockPort }>()
+  const blocks: { id: string; block: BlockData }[] = []
+  let typedPins = 0
   const problems: string[] = []
   const nodeById = new Map(nodes.map((node) => [node.id, node]))
   const identities = new Set<string>()
@@ -35,7 +23,13 @@ export function blockConnectionProblems(
     const identity = `${prefix}${node.id}`
     if (identities.has(identity)) problems.push(`Ambiguous flattened identifier: ${identity}.`)
     identities.add(identity)
-    for (const child of node.block?.nodes ?? []) visit(child, `${identity}.`)
+    if (!node.block) return
+    blocks.push({ id: identity, block: node.block })
+    for (const port of node.block.ports) {
+      if (port.domain || (port.unit && port.unit !== 'unknown')) typedPins++
+      ports.set(endpointKey(identity, port.id), { path: `${identity}/${port.id}`, port })
+    }
+    for (const child of node.block.nodes) visit(child, `${identity}.`)
   }
   for (const node of nodes) visit(node, '')
   for (const edge of edges) {
@@ -49,20 +43,41 @@ export function blockConnectionProblems(
         )
     }
   }
-  for (const group of buildNets(edges).groups) {
-    const declared = group.flatMap((key) => {
-      const port = ports.get(key)
-      return port ? [{ key, port }] : []
-    })
-    for (let index = 0; index < declared.length; index++) {
-      const left = declared[index]
-      if (!left) continue
-      for (const right of declared.slice(index + 1)) {
-        const mismatch = contractMismatch(left.port, right.port)
-        if (mismatch)
-          problems.push(
-            `${nodeOfEndpoint(left.key)}/${handleOfEndpoint(left.key)} ↔ ${nodeOfEndpoint(right.key)}/${handleOfEndpoint(right.key)}: ${mismatch}.`,
-          )
+  if (typedPins < 2) return problems
+  // Follow aliases and real wires together, including untyped boundaries in older files.
+  // Never join two pins merely because they belong to the same device.
+  const links = [...edges]
+  for (const { id, block } of blocks) {
+    for (const port of block.ports) {
+      links.push({
+        source: id,
+        sourceHandle: port.id,
+        target: `${id}.${port.inner.nodeId}`,
+        targetHandle: port.inner.handleId,
+      })
+    }
+    for (const wire of block.edges) {
+      links.push({
+        source: `${id}.${wire.source}`,
+        sourceHandle: wire.sourceHandle,
+        target: `${id}.${wire.target}`,
+        targetHandle: wire.targetHandle,
+      })
+    }
+  }
+  for (const group of buildNets(links).groups) {
+    for (const field of ['domain', 'unit'] as const) {
+      let first: { path: string; value: string } | undefined
+      for (const key of group) {
+        const pin = ports.get(key)
+        const value = pin?.port[field]
+        if (!pin || !value || value === 'unknown') continue
+        first ??= { path: pin.path, value }
+        if (value === first.value) continue
+        problems.push(
+          `${first.path} ↔ ${pin.path}: ${field} ${first.value} cannot connect directly to ${value}.`,
+        )
+        break
       }
     }
   }
@@ -123,18 +138,18 @@ export function blockSemanticProblems(block: BlockData, path: string): string[] 
         problems.push(
           `${parent}/${port.id}: ${port.domain} ports are not supported by the electrical block connection model.`,
         )
-      const inner = current.nodes
-        .find((node) => node.id === port.inner.nodeId)
-        ?.block?.ports.find((candidate) => candidate.id === port.inner.handleId)
-      const mismatch = inner ? contractMismatch(port, inner) : null
-      if (mismatch) problems.push(`${parent}/${port.id}: exposed nested port ${mismatch}.`)
+      const direction = declaredPortDirection(port)
+      if (direction !== 'input' && direction !== 'output') continue
+      const child = current.nodes.find((node) => node.id === port.inner.nodeId)?.block
+      const inner = child?.ports.find((candidate) => candidate.id === port.inner.handleId)
+      if (!child || !inner) continue
+      const nested = declaredPortDirection(resolvedBlockPort(child, inner))
+      if ((nested === 'input' || nested === 'output') && direction !== nested)
+        problems.push(
+          `${parent}/${port.id}: declared ${direction} conflicts with nested ${nested} ${port.inner.nodeId}/${inner.id}.`,
+        )
     }
-    problems.push(
-      ...blockConnectionProblems(current.nodes, current.edges).map(
-        (problem) => `${parent}: ${problem}`,
-      ),
-    )
   }
   visit(block, path)
-  return problems
+  return problems.concat(blockConnectionProblems([{ id: path, block }], []))
 }

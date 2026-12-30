@@ -60,7 +60,7 @@ import { STANDARD_AMBIENT_C } from '../thermal-model.ts'
 import { binaryToBcd8 } from './bin2bcd.ts'
 import { blockAnalysisInputKey } from './block-analysis.ts'
 import { BlockAnalysis } from './block-analysis.tsx'
-import { patchBlockPort, removeBlockPort } from './block-contracts.ts'
+import { patchBlockPort, removeBlockPort, resolvedBlockPort } from './block-contracts.ts'
 import { type AddableTerminal, BlockInspector, type BlockPortPatch } from './block-inspector.tsx'
 import { BlockParameters } from './block-parameters.tsx'
 import { BlockViewer } from './block-viewer.tsx'
@@ -264,7 +264,12 @@ import {
   widthForImpedance,
 } from './pcb-stackup.ts'
 import { BoardView, PcbViewControls } from './pcb-workspace.tsx'
-import { attachInternalCircuits, canvasWorld, userPartAliases } from './pipeline/canvas-world.ts'
+import {
+  attachInternalCircuits,
+  canvasWorld,
+  resolvedUserPartInternal,
+  userPartAliases,
+} from './pipeline/canvas-world.ts'
 import { isLogicFidelity } from './pipeline/partition.ts'
 import {
   lightCastInputs,
@@ -5117,6 +5122,7 @@ function Canvas({
       selectedIds,
       `block_${dropCount.current}`,
       name,
+      resolvedUserPartInternal,
     )
     if ('reason' in result) {
       setGroupPrompt({ name, error: result.reason })
@@ -6988,7 +6994,10 @@ function Canvas({
             side: 'left',
             inner: { nodeId, handleId },
           }
-          const ports = withoutOffsets([...block.ports, newPort])
+          const ports = withoutOffsets([
+            ...block.ports,
+            resolvedBlockPort(block, newPort, resolvedUserPartInternal),
+          ])
           return { ...n, data: { ...n.data, block: { ...block, ports } } }
         }),
       )

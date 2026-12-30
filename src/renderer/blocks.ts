@@ -5,6 +5,7 @@ import type {
   TerminalRole,
   Unit,
 } from '../runtime-contracts.ts'
+import { resolvedBlockPort } from './block-contracts.ts'
 import { tooBigCanvasToDrawReason } from './canvas-capacity.ts'
 import {
   type PartProperties,
@@ -393,6 +394,7 @@ export function groupSelection(
   selectedIds: ReadonlySet<string>,
   blockId: string,
   name: string,
+  resolveCustom?: (definition: string) => BlockData | undefined,
 ): { nodes: CanvasNodeLike[]; edges: CanvasEdgeLike[] } | { reason: string } {
   const inner = nodes.filter((n) => selectedIds.has(n.id))
   if (inner.length < 2) return { reason: 'Select at least two parts to group into a block.' }
@@ -465,6 +467,7 @@ export function groupSelection(
     edges: innerEdges.map(captureWire),
     ports,
   }
+  block.ports = ports.map((port) => resolvedBlockPort(block, port, resolveCustom))
 
   const blockNode: CanvasNodeLike = {
     id: blockId,
