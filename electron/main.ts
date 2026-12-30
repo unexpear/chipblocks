@@ -115,6 +115,7 @@ const CHIP_DESCRIPTION_FILTERS = [
 
 let circuitTabs = new CircuitTabs()
 let activeEdited = false
+let activeSystem = false
 
 function allowReplacement(window: BrowserWindow): boolean {
   if (!circuitTabs.canReplace) return false
@@ -153,6 +154,13 @@ function updateCanvasMenu(): void {
   const file = Menu.getApplicationMenu()?.items.find((item) => item.label === 'File')
   for (const item of file?.submenu?.items ?? []) {
     if (item.type === 'separator' || item.role === 'quit') continue
+    if (
+      activeSystem &&
+      !['open-circuit', 'save-circuit', 'save-circuit-as', 'save-template'].includes(item.id)
+    ) {
+      item.enabled = false
+      continue
+    }
     item.enabled = CANVAS_LOADING_ITEMS.some((load) => load.id === item.id)
       ? circuitTabs.canReplace
       : circuitTabs.canExport
@@ -1004,16 +1012,19 @@ function installMenu(window: BrowserWindow): void {
         })),
         { type: 'separator' },
         {
+          id: 'save-circuit',
           label: 'Save Circuit',
           accelerator: keybinds.saveCircuit,
           click: () => requestSave(false),
         },
         {
+          id: 'save-circuit-as',
           label: 'Save Circuit As…',
           accelerator: keybinds.saveCircuitAs,
           click: () => requestSave(true),
         },
         {
+          id: 'save-template',
           label: 'Save as Template…',
           click: () => window.webContents.send('file:save-template-request'),
         },
@@ -1239,12 +1250,16 @@ function installMenu(window: BrowserWindow): void {
       requestSave(false, closeAfterSave === true)
   })
   ipcMain.removeAllListeners('window:select-circuit-tab')
-  ipcMain.on('window:select-circuit-tab', (_event, tabId: unknown, edited: boolean) => {
-    activeEdited = edited === true
-    circuitTabs.select(typeof tabId === 'string' && tabId ? tabId : null)
-    updateCircuitTitle(window)
-    updateCanvasMenu()
-  })
+  ipcMain.on(
+    'window:select-circuit-tab',
+    (_event, tabId: unknown, edited: boolean, system: boolean) => {
+      activeSystem = system === true
+      activeEdited = edited === true
+      circuitTabs.select(typeof tabId === 'string' && tabId ? tabId : null)
+      updateCircuitTitle(window)
+      updateCanvasMenu()
+    },
+  )
   ipcMain.removeAllListeners('circuit:drawing')
   ipcMain.on('circuit:drawing', (event, tabId: string, drawing: boolean) => {
     if (event.sender !== window.webContents || typeof tabId !== 'string') return

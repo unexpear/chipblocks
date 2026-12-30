@@ -32,6 +32,8 @@ import { floorplanToLef } from './lef.ts'
 import { floorplanToLib } from './liberty.ts'
 import { namedCellLvs, summarizeLvs } from './lvs.ts'
 import { floorplanToOasis, writeOasis } from './oasis.ts'
+import type { SystemDesign } from './system-model.ts'
+import { bindSystem, SystemProject, type SystemTabs, startSystem } from './system-project.tsx'
 import { isLight, loadTheme, THEME, type ThemeName } from './theme.ts'
 import { extractTopNetlist, type TopNetlist } from './top-netlist.ts'
 import type { WorkspaceMode } from './workspace.ts'
@@ -115,6 +117,7 @@ import {
   maxIdSuffix,
   type SavedPlacement,
   serializeCircuit,
+  systemFile,
 } from './circuit-file.ts'
 import {
   type ClipboardItem,
@@ -455,7 +458,7 @@ declare global {
           replacement: CircuitReplacement
         }) => void,
       ) => () => void
-      selectCircuitTab?: (tabId: string | null, edited: boolean) => void
+      selectCircuitTab?: (tabId: string | null, edited: boolean, system: boolean) => void
       requestCircuitSave?: (tabId: string, closeAfterSave: boolean) => void
       closeCircuitTab?: (tabId: string) => void
       requestChipDescription?: (
@@ -517,12 +520,12 @@ declare global {
       setKeybinds?: (binds: Record<string, string>) => Promise<Record<string, string>>
       onShortcutsOpen?: (callback: () => void) => void
       onSymbolStyle?: (callback: (style: 'ieee' | 'iec') => void) => void
-      onEditCopy?: (callback: () => void) => void
-      onEditCut?: (callback: () => void) => void
-      onEditPaste?: (callback: () => void) => void
-      onEditUndo?: (callback: () => void) => void
-      onEditRedo?: (callback: () => void) => void
-      onEditSelectAll?: (callback: () => void) => void
+      onEditCopy?: (callback: () => void) => () => void
+      onEditCut?: (callback: () => void) => () => void
+      onEditPaste?: (callback: () => void) => () => void
+      onEditUndo?: (callback: () => void) => () => void
+      onEditRedo?: (callback: () => void) => () => void
+      onEditSelectAll?: (callback: () => void) => () => void
     }
   }
 }
@@ -720,6 +723,7 @@ function placementsToSaved(placements: ReadonlyMap<string, PlacementOverride>): 
 }
 
 function projectFile(draft: ProjectDraft, libraryIds: LibraryIds | undefined) {
+  if (draft.system) return systemFile(draft.system)
   const file = serializeCircuit(
     draft.nodes.map((n) => ({ id: n.id, position: n.position, data: n.data as DeviceNodeData })),
     draft.edges,
@@ -772,11 +776,7 @@ function meterDialStyle(active: boolean, light: boolean): React.CSSProperties {
   }
 }
 
-/**
- * The level breadcrumb across the top of a project — Circuit ▸ Board ▸ Chip ▸ System. Circuit and
- * Board are the real levels (the schematic and the physical board workspace); Chip + System are
- * "coming soon" stops. This replaces the old schematic↔board toggle: click a level to travel to it.
- */
+/** System opens a linked project tab. Other levels edit the same circuit. */
 function LevelBreadcrumb({
   mode,
   onMode,
@@ -789,10 +789,10 @@ function LevelBreadcrumb({
   children: ReactNode
 }) {
   const levels = [
-    { id: 'schematic', label: 'Circuit', soon: false },
-    { id: 'board', label: 'Board', soon: false },
-    { id: 'chip', label: 'Chip', soon: false },
-    { id: 'system', label: 'System', soon: true },
+    { id: 'schematic', label: 'Circuit' },
+    { id: 'board', label: 'Board' },
+    { id: 'chip', label: 'Chip' },
+    { id: 'system', label: 'System' },
   ] as const
   const bright = light ? THEME.borderSubtle : THEME.textBright
   const soft = light ? THEME.borderStrong : THEME.textSoft
@@ -829,22 +829,20 @@ function LevelBreadcrumb({
             >
               <button
                 type="button"
-                disabled={lvl.soon}
                 aria-current={on ? 'page' : undefined}
                 onClick={() => {
-                  if (lvl.id !== 'system') onMode(lvl.id)
+                  onMode(lvl.id)
                 }}
                 style={{
                   all: 'unset',
-                  cursor: lvl.soon ? 'default' : 'pointer',
-                  color: lvl.soon ? faint : on ? bright : soft,
+                  cursor: 'pointer',
+                  color: on ? bright : soft,
                   fontWeight: on ? 700 : 400,
                   padding: '4px 7px',
                   borderRadius: 4,
                 }}
               >
                 {lvl.label}
-                {lvl.soon && <span style={{ fontSize: 10, color: faint }}> · soon</span>}
               </button>
             </HelpTip>
           </span>
@@ -861,6 +859,7 @@ export function App() {
   // instant and keeps its state), but its Canvas is gated on `active`, so a background tab never grabs
   // the keyboard or the single window.__chip CDP slot (and idle, does not solve). Creating a project
   // from the launcher opens a new tab and switches to it.
+  const snapshots = useRef(new Map<string, () => CircuitFile>())
   const [tabs, setTabs] = useState<ProjectTab[]>([])
   const [activeId, setActiveId] = useState('home')
   const openProject = useCallback((choice: ProjectChoice) => {
@@ -868,6 +867,7 @@ export function App() {
     setTabs((ts) => (ts.some((tab) => tab.id === id) ? ts : [...ts, { id, project: choice }]))
     setActiveId(id)
   }, [])
+  const projects: SystemTabs = { tabs, snapshots: snapshots.current, open: openProject }
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
   const closeTab = useCallback((id: string) => {
@@ -889,18 +889,27 @@ export function App() {
       ),
     )
   }, [])
-  const markEdited = useCallback((id: string, edited: boolean, saving: boolean) => {
-    setTabs((items) => {
-      const tab = items.find((item) => item.id === id)
-      if (!tab || (!!tab.edited === edited && !!tab.saving === saving)) return items
-      return items.map((item) => (item === tab ? { ...item, edited, saving } : item))
-    })
-  }, [])
+  const markEdited = useCallback(
+    (id: string, edited: boolean, saving: boolean, system: boolean) => {
+      setTabs((items) => {
+        const tab = items.find((item) => item.id === id)
+        if (!tab || (!!tab.edited === edited && !!tab.saving === saving && !!tab.system === system))
+          return items
+        return items.map((item) => (item === tab ? { ...item, edited, saving, system } : item))
+      })
+    },
+    [],
+  )
+  const activeSystem = tabs.some((tab) => tab.id === activeId && tab.system)
   const activeEdited = tabs.some((tab) => tab.id === activeId && tab.edited)
   const hasEdits = tabs.some((tab) => tab.edited || tab.saving)
   useEffect(() => {
-    window.chipblocks?.selectCircuitTab?.(activeId === 'home' ? null : activeId, activeEdited)
-  }, [activeId, activeEdited])
+    window.chipblocks?.selectCircuitTab?.(
+      activeId === 'home' ? null : activeId,
+      activeEdited,
+      activeSystem,
+    )
+  }, [activeId, activeEdited, activeSystem])
   useEffect(() => {
     if (!hasEdits) return
     const warn = (event: BeforeUnloadEvent) => {
@@ -982,6 +991,7 @@ export function App() {
           >
             <ReactFlowProvider>
               <Canvas
+                projects={projects}
                 onEdited={markEdited}
                 onRenameTab={renameTab}
                 onCloseTab={closeTab}
@@ -2611,6 +2621,7 @@ function solveAfterTheBurst(solve: () => void): () => void {
 }
 
 function Canvas({
+  projects,
   onEdited,
   onRenameTab,
   onCloseTab,
@@ -2618,7 +2629,8 @@ function Canvas({
   project,
   active,
 }: {
-  onEdited: (id: string, edited: boolean, saving: boolean) => void
+  projects: SystemTabs
+  onEdited: (id: string, edited: boolean, saving: boolean, system: boolean) => void
   onRenameTab: (id: string, name: string) => void
   onCloseTab: (id: string) => void
   tabId: string
@@ -2722,6 +2734,7 @@ function Canvas({
       // browser-opened project restores all of it instead of dropping to defaults. A refused project
       // seeds nothing: a board laid out for a circuit that is not here would be a board of ghosts.
       boardFab,
+      system: openable?.system ? bindSystem(openable.system) : undefined,
       libraryIds: loaded?.ids,
       simulationTests: structuredClone(openable?.simulationTests ?? []),
       refusedReason,
@@ -2729,6 +2742,10 @@ function Canvas({
     }
   }, [project.template, project.loaded])
   const libraryIds = useRef(initial.libraryIds)
+  const [system, setSystem] = useState(initial.system)
+  const systemRef = useRef(system)
+  systemRef.current = system
+  const circuitActive = active && !system
 
   // Live React Flow state — nodes are draggable (S19-v3-3); setNodes/setEdges
   // also let the palette drop new parts and the user draw new wires.
@@ -2915,6 +2932,7 @@ function Canvas({
   // stack. Snapshots are deep copies (later edits can't reach back into
   // history); restoring re-solves, so the physics always matches the canvas.
   type CanvasSnapshot = {
+    system: SystemDesign | undefined
     nodes: Node[]
     edges: Edge[]
     placements: SavedPlacement[]
@@ -2938,6 +2956,7 @@ function Canvas({
     // (fresh arrays / points) so a later edit can't reach back and mutate a stored snapshot.
     return {
       ...canvas,
+      system: systemRef.current,
       simulationTests: structuredClone(simulationTestsRef.current),
       placements: placementsToSaved(pcbPlacementsRef.current),
       traces: structuredClone(userTracesRef.current),
@@ -3165,7 +3184,7 @@ function Canvas({
   // Export (rung 2): serialize the canvas to a CircuitFile, then to a SPICE netlist; hand the text to
   // the main process to write, and show the report — what exported, what has no SPICE equivalent.
   useEffect(() => {
-    if (!active) return
+    if (!circuitActive) return
     const bridge = window.chipblocks
     if (bridge?.onExportNetlistRequest === undefined) return
     return bridge.onExportNetlistRequest(() => {
@@ -3186,12 +3205,12 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, canvasReady, nodes, edges])
+  }, [circuitActive, canvasReady, nodes, edges])
 
   // Export Verilog: serialize the canvas to a CircuitFile, then to a structural Verilog module (Net Labels
   // become the module ports). Same flow as the SPICE export — hand the text to main, show the report.
   useEffect(() => {
-    if (!active) return
+    if (!circuitActive) return
     const bridge = window.chipblocks
     if (bridge?.onExportVerilogRequest === undefined) return
     return bridge.onExportVerilogRequest(() => {
@@ -3217,7 +3236,7 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, canvasReady, nodes, edges])
+  }, [circuitActive, canvasReady, nodes, edges])
 
   // Hand-placed spots on the PCB (drag / R on the board) — the auto row only seeds where a part
   // starts. Declared up here because the file Open/Import handlers below must clear it: node ids
@@ -3322,11 +3341,11 @@ function Canvas({
   )
 
   useEffect(() => {
-    if (!active) return
+    if (!circuitActive) return
     const bridge = window.chipblocks
     if (bridge?.onNetlistOpened === undefined) return
     return bridge.onNetlistOpened(({ files, replacement }) => openNetlistFiles(files, replacement))
-  }, [active, openNetlistFiles])
+  }, [circuitActive, openNetlistFiles])
 
   // Read an FPGA Chip File. A programmed chip's bytes are decoded back into the logic that was put into it and
   // dropped on the canvas by the SAME path an imported netlist takes — a recovered chip design is a circuit, so
@@ -3416,7 +3435,7 @@ function Canvas({
   )
 
   useEffect(() => {
-    if (!active) return
+    if (!circuitActive) return
     const bridge = window.chipblocks
     if (bridge?.onBitstreamOpened === undefined) return
     return bridge.onBitstreamOpened((opened) => {
@@ -3448,7 +3467,7 @@ function Canvas({
         readBitstream(file, got.ok ? (got.files ?? []) : [])
       })
     })
-  }, [active, tabId, readBitstream, cancelChipRead])
+  }, [circuitActive, tabId, readBitstream, cancelChipRead])
 
   const chooseChipDescription = useCallback(() => {
     const file = pendingBitstream.current
@@ -3663,6 +3682,7 @@ function Canvas({
     const result = undo(undoHistory.current, snapshotCanvas())
     if (result === null) return
     undoHistory.current = result.history
+    setSystem(result.restored.system)
     setNodes(result.restored.nodes)
     setEdges(result.restored.edges)
     setPcbPlacements(placementsFromSaved(result.restored.placements))
@@ -3682,6 +3702,7 @@ function Canvas({
     const result = redo(undoHistory.current, snapshotCanvas(), Date.now())
     if (result === null) return
     undoHistory.current = result.history
+    setSystem(result.restored.system)
     setNodes(result.restored.nodes)
     setEdges(result.restored.edges)
     setPcbPlacements(placementsFromSaved(result.restored.placements))
@@ -3786,7 +3807,11 @@ function Canvas({
   // chip workspace — a first-class editing surface, not just the dock panel. Opening a Board/Chip project
   // from the launcher lands the editor directly on that level (else Circuit); the breadcrumb travels.
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(
-    project.initialWorkspace ?? 'schematic',
+    system
+      ? 'system'
+      : project.initialWorkspace === 'system'
+        ? 'schematic'
+        : (project.initialWorkspace ?? 'schematic'),
   )
   // Latest workspace level for the Save-as-Template handler (declared earlier than this state).
   const workspaceModeRef = useRef(workspaceMode)
@@ -3922,13 +3947,13 @@ function Canvas({
   }, [nodes, edges, canvasReady])
 
   useEffect(() => {
-    if (!active) return
+    if (!circuitActive) return
     const bridge = window.chipblocks
     if (bridge?.onCompileIce40Request === undefined) return
     return bridge.onCompileIce40Request(() => {
       runIce40Compile()
     })
-  }, [active, runIce40Compile])
+  }, [circuitActive, runIce40Compile])
 
   // Export GDS: turn the placed chip floorplan into a real GDSII byte stream (gds.ts) and hand the bytes
   // to main to write — the chip-side twin of the manufacturing-ZIP export, and the "exportable" payoff of
@@ -3946,7 +3971,7 @@ function Canvas({
   }, [chipFloorplan, chipLayout, nodes, edges])
 
   useEffect(() => {
-    if (!active) return
+    if (!circuitActive) return
     const bridge = window.chipblocks
     if (bridge?.onExportGdsRequest === undefined) return
     return bridge.onExportGdsRequest(() => {
@@ -3977,11 +4002,11 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, canvasReady, buildChipPlan])
+  }, [circuitActive, canvasReady, buildChipPlan])
 
   // Export LEF: the standard-cell library abstract (lef.ts) for the cells this design uses — for OpenROAD.
   useEffect(() => {
-    if (!active) return
+    if (!circuitActive) return
     const bridge = window.chipblocks
     if (bridge?.onExportLefRequest === undefined) return
     return bridge.onExportLefRequest(() => {
@@ -4003,12 +4028,12 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, canvasReady, buildChipPlan])
+  }, [circuitActive, canvasReady, buildChipPlan])
 
   // Export Liberty: the .lib timing library (liberty.ts) for the cells this design uses — the last piece of
   // the OpenROAD signoff round-trip (LEF geometry + DEF placement/connectivity + Liberty timing).
   useEffect(() => {
-    if (!active) return
+    if (!circuitActive) return
     const bridge = window.chipblocks
     if (bridge?.onExportLibRequest === undefined) return
     return bridge.onExportLibRequest(() => {
@@ -4030,11 +4055,11 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, canvasReady, buildChipPlan])
+  }, [circuitActive, canvasReady, buildChipPlan])
 
   // Export DEF: the placed design (def.ts) — the floorplan's rows + component placements, for OpenROAD.
   useEffect(() => {
-    if (!active) return
+    if (!circuitActive) return
     const bridge = window.chipblocks
     if (bridge?.onExportDefRequest === undefined) return
     return bridge.onExportDefRequest(() => {
@@ -4069,11 +4094,11 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, canvasReady, buildChipPlan, chipFloorplan, nodes, edges])
+  }, [circuitActive, canvasReady, buildChipPlan, chipFloorplan, nodes, edges])
 
   // Export OASIS: the compact-binary layout (oasis.ts) — the same geometry as the .gds, smaller file.
   useEffect(() => {
-    if (!active) return
+    if (!circuitActive) return
     const bridge = window.chipblocks
     if (bridge?.onExportOasisRequest === undefined) return
     return bridge.onExportOasisRequest(() => {
@@ -4104,7 +4129,7 @@ function Canvas({
         setNetlistReport,
       )
     })
-  }, [active, canvasReady, buildChipPlan])
+  }, [circuitActive, canvasReady, buildChipPlan])
   // Drag a cell to a new spot → record a placement override (checkpointed for undo, like a board move).
   const onChipCellMove = useCallback(
     (cellId: string, x: number, y: number) => {
@@ -4269,6 +4294,7 @@ function Canvas({
   }, [authoredFootprints])
   const draft = useMemo<ProjectDraft>(
     () => ({
+      ...(system ? { system } : {}),
       nodes,
       edges,
       userParts: projectParts,
@@ -4286,6 +4312,7 @@ function Canvas({
       recesses: boardRecesses,
     }),
     [
+      system,
       nodes,
       edges,
       projectParts,
@@ -4305,6 +4332,7 @@ function Canvas({
   )
   const [savedDraft, setSavedDraft] = useState<ProjectDraft | null>(() => ({
     ...initial.boardFab,
+    ...(initial.system ? { system: initial.system } : {}),
     userParts: projectParts,
     userFootprints: projectFootprints,
     nodes: initial.stagedFlow?.nodes ?? initial.nodes,
@@ -4314,6 +4342,17 @@ function Canvas({
   // A dialog or write may finish after another edit or a new design has arrived.
   const latestDraft = useRef(draft)
   latestDraft.current = draft
+  const snapshots = projects.snapshots
+  useLayoutEffect(() => {
+    if (system) return
+    snapshots.set(tabId, () => {
+      if (drawSessionRef.current.isDrawing) throw new Error('Wait for the board to finish loading.')
+      return projectFile(latestDraft.current, libraryIds.current)
+    })
+    return () => {
+      snapshots.delete(tabId)
+    }
+  }, [snapshots, tabId, system])
   // The chip description may arrive well after the user has resumed editing this tab.
   useEffect(() => {
     const file = pendingBitstream.current
@@ -4325,8 +4364,8 @@ function Canvas({
     [drawing, savedDraft, draft, pendingSave],
   )
   useLayoutEffect(() => {
-    if (!drawing) onEdited(tabId, edited, pendingSave !== null)
-  }, [tabId, onEdited, edited, drawing, pendingSave])
+    if (!drawing) onEdited(tabId, edited, pendingSave !== null, !!system)
+  }, [tabId, onEdited, edited, drawing, pendingSave, system])
 
   useEffect(() => {
     if (!active) return
@@ -5446,14 +5485,28 @@ function Canvas({
     selectAll: doSelectAll,
   }
   useEffect(() => {
+    if (!active) return
     const bridge = window.chipblocks
-    bridge?.onEditCopy?.(() => editActions.current.copy())
-    bridge?.onEditCut?.(() => editActions.current.cut())
-    bridge?.onEditPaste?.(() => editActions.current.paste())
-    bridge?.onEditUndo?.(() => editActions.current.undo())
-    bridge?.onEditRedo?.(() => editActions.current.redo())
-    bridge?.onEditSelectAll?.(() => editActions.current.selectAll())
-  }, [])
+    const cleanup = [
+      bridge?.onEditCopy?.(() => {
+        if (!systemRef.current) editActions.current.copy()
+      }),
+      bridge?.onEditCut?.(() => {
+        if (!systemRef.current) editActions.current.cut()
+      }),
+      bridge?.onEditPaste?.(() => {
+        if (!systemRef.current) editActions.current.paste()
+      }),
+      bridge?.onEditUndo?.(() => editActions.current.undo()),
+      bridge?.onEditRedo?.(() => editActions.current.redo()),
+      bridge?.onEditSelectAll?.(() => {
+        if (!systemRef.current) editActions.current.selectAll()
+      }),
+    ]
+    return () => {
+      for (const stop of cleanup) stop?.()
+    }
+  }, [active])
 
   // The lasso + box-select gestures live in useSelectionGestures now (freeform trail in both
   // coordinate spaces; wires join by TOUCH on release); the couplings — the active tool, the
@@ -5815,6 +5868,8 @@ function Canvas({
           ? result.file.projectAmbientC
           : STANDARD_AMBIENT_C
       const previous = {
+        system: systemRef.current,
+        mode: workspaceModeRef.current,
         history: undoHistory.current,
         libraryIds: libraryIds.current,
         ambientC: projectAmbientRef.current,
@@ -5845,8 +5900,14 @@ function Canvas({
           libraryIds.current = loaded.ids
           mergeUserParts(loaded.file.userParts ?? [])
           mergeUserFootprints(loaded.file.userFootprints ?? [])
+          const nextSystem = loaded.file.system ? bindSystem(loaded.file.system) : undefined
+          setSystem(nextSystem)
+          setWorkspaceMode(
+            nextSystem ? 'system' : previous.mode === 'system' ? 'schematic' : previous.mode,
+          )
           const board = loadedBoard(loaded.file, flow)
           setSavedDraft({
+            ...(nextSystem ? { system: nextSystem } : {}),
             ...board,
             userParts: allUserParts(),
             userFootprints: allUserFootprints(),
@@ -5878,6 +5939,8 @@ function Canvas({
           dropCount.current = maxIdSuffix(result.file.nodes)
         },
         onStop: () => {
+          setSystem(previous.system)
+          setWorkspaceMode(previous.mode)
           undoHistory.current = previous.history
           libraryIds.current = previous.libraryIds
           onRenameTab(tabId, project.name)
@@ -9896,6 +9959,43 @@ function Canvas({
     thermalConverged,
     relaysSettled,
   })
+  if (system)
+    return (
+      <div data-workspace-mode="system" style={{ height: '100%', position: 'relative' }}>
+        <SystemProject
+          design={system}
+          name={project.name}
+          light={light}
+          active={active}
+          projects={projects}
+          tabId={tabId}
+          saving={pendingSave !== null}
+          onUndo={doUndo}
+          onRedo={doRedo}
+          canUndo={undoHistory.current.past.length > 0}
+          canRedo={undoHistory.current.future.length > 0}
+          onChange={(next) => {
+            checkpointAction('system')
+            setSystem(next)
+          }}
+        />
+        {netlistReport && (
+          <NetlistReportCard report={netlistReport} onDismiss={() => setNetlistReport(null)} />
+        )}
+      </div>
+    )
+
+  function navigate(mode: WorkspaceMode) {
+    if (mode !== 'system') return setWorkspaceMode(mode)
+    const parent = projects.tabs.find((t) => t.id === project.parentSystem && t.system)
+    if (parent) return projects.open({ ...parent.project, tabId: parent.id })
+    if (!canvasReady()) return
+    try {
+      projects.open(startSystem(projectFile(draft, libraryIds.current), project.name))
+    } catch (error) {
+      setNetlistReport({ kind: 'refused', title: 'Could not start system', reason: String(error) })
+    }
+  }
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the dock-grid is the drop target for palette parts; keyboard-accessible placement is future work
     <div
@@ -9925,7 +10025,7 @@ function Canvas({
       }}
     >
       <div style={{ gridArea: 'crumb', minWidth: 0 }}>
-        <LevelBreadcrumb mode={workspaceMode} onMode={setWorkspaceMode} light={light}>
+        <LevelBreadcrumb mode={workspaceMode} onMode={navigate} light={light}>
           <output
             className="cb-solve-status"
             data-tone={solveStatus.tone}

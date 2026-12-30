@@ -85,8 +85,8 @@ contextBridge.exposeInMainWorld('chipblocks', {
   // Whether a project's circuit canvas is on screen at all. The three File items that REPLACE that canvas
   // (Open Circuit, Import Netlist, Read an FPGA Chip File) do nothing without one, so the menu greys them out
   // rather than reading a file and dropping it.
-  selectCircuitTab: (tabId: string | null, edited: boolean) =>
-    ipcRenderer.send('window:select-circuit-tab', tabId, edited),
+  selectCircuitTab: (tabId: string | null, edited: boolean, system: boolean) =>
+    ipcRenderer.send('window:select-circuit-tab', tabId, edited, system),
   requestCircuitSave: (tabId: string, closeAfterSave: boolean) =>
     ipcRenderer.send('file:request-save', tabId, closeAfterSave),
   closeCircuitTab: (tabId: string) => ipcRenderer.send('circuit:close-tab', tabId),

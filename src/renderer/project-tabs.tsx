@@ -8,6 +8,7 @@ export type ProjectTab = {
   project: ProjectChoice
   edited?: boolean
   saving?: boolean
+  system?: boolean
 }
 
 function projectLabel(tab: ProjectTab) {

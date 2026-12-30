@@ -277,8 +277,9 @@ export const HELP: Record<string, HelpEntry> = {
   },
   'crumb.system': {
     name: 'System',
-    summary: 'A whole product made of boards. This level is not in the app yet.',
-    detail: 'The button stays off until that level exists.',
+    summary: 'Connect boards, measure cable losses and check wiring.',
+    detail:
+      'Start a system with this board or return to its parent system. Refresh a board there to bring in edits.',
   },
   'dock.move': {
     name: 'Move panel',

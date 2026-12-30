@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { tooBigFileToDrawReason } from './canvas-capacity.ts'
-import { type CircuitFile, deserializeCircuit } from './circuit-file.ts'
+import { type CircuitFile, deserializeCircuit, systemFile } from './circuit-file.ts'
 import {
   listRecentProjects,
   projectNameFromPath,
@@ -9,6 +9,7 @@ import {
   removeRecentProject,
 } from './recent-projects.ts'
 import { DeviceGlyph } from './symbols.tsx'
+import { demoSystem } from './system-demo.ts'
 import { isLight, loadTheme, type ThemeName } from './theme.ts'
 import { HelpTip } from './tooltip.tsx'
 import { useContentManager } from './use-content-manager.tsx'
@@ -42,6 +43,7 @@ export type ProjectChoice = {
   /** The .chipblocks file this project was opened from. Only main owns the save destination. */
   path?: string
   tabId?: string
+  parentSystem?: string
   /** Which workspace level the editor opens ON (Circuit ▸ Board ▸ Chip). Absent ⇒ Circuit (schematic). */
   initialWorkspace?: WorkspaceMode
 }
@@ -78,7 +80,6 @@ type Category = {
   id: string
   label: string
   sub: string
-  soon?: boolean
   templates: Template[]
 }
 
@@ -415,7 +416,33 @@ const CATEGORIES: Category[] = [
       },
     ],
   },
-  { id: 'system', label: 'System', sub: 'Coming soon', soon: true, templates: [] },
+  {
+    id: 'system',
+    label: 'System',
+    sub: 'Connect boards',
+    templates: [
+      {
+        id: 'system-led',
+        name: 'Supply and LED',
+        desc: 'Connect a 5 V supply and an LED board. Reverse the cable, trace the fault and check the voltage drop before exporting both boards.',
+        glyph: 'led',
+        includes: [
+          'Two boards with power headers',
+          '30 cm copper leads, 22 AWG',
+          '0.5 A example pin limit',
+        ],
+        initialWorkspace: 'system',
+      },
+      {
+        id: 'blank-system',
+        name: 'Blank system',
+        desc: 'Bring in boards from open projects, assign connectors and wire them together.',
+        includes: ['Board editor links', 'Cable and connector checks', 'Assembly export'],
+        initialWorkspace: 'system',
+        defaultName: 'MySystem',
+      },
+    ],
+  },
 ]
 
 const STARTERS = CATEGORIES.flatMap((category) =>
@@ -513,6 +540,13 @@ export function ProjectBrowser({
     const templateId = template.variants ? `${template.id}-${variant}` : template.id
     onCreate({
       template: templateId,
+      ...(template.initialWorkspace === 'system'
+        ? {
+            loaded: systemFile(
+              templateId === 'system-led' ? demoSystem() : { boards: [], cables: [] },
+            ),
+          }
+        : {}),
       templateName: template.name,
       name: name.trim(),
       depth,
@@ -1004,15 +1038,7 @@ export function ProjectBrowser({
                   </div>
                 )}
               </>
-            ) : (
-              <>
-                <h1>System — coming soon</h1>
-                <p>
-                  System projects will connect several boards in one design. You can already design
-                  circuits, components, boards and chips.
-                </p>
-              </>
-            )}
+            ) : null}
           </section>
           {browsing && (
             <aside className="launcher-details" aria-label="Template details" key={template?.id}>
