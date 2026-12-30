@@ -1,4 +1,9 @@
 import type { Edge, Node } from '@xyflow/react'
+import {
+  declaredPortDirection,
+  portContractProblems,
+  resolvedBlockPort,
+} from './block-contracts.ts'
 import { readElectricalTests } from './block-persistence.ts'
 import type { BlockData, BlockElectricalTest } from './blocks.ts'
 import { defaultParameters } from './part-defaults.ts'
@@ -9,8 +14,16 @@ export function electricalPortProblem(block: BlockData, test: BlockElectricalTes
   const pins = [test.input, test.output, test.ground]
   if (new Set(pins).size !== 3) return 'Choose three different pins for input, output and ground.'
   for (const id of pins) {
-    const port = block.ports.find((p) => p.id === id)
-    if (!port) return `Pin “${id}” is missing. Recreate the check with the current pins.`
+    const pin = block.ports.find((p) => p.id === id)
+    if (!pin) return `Pin “${id}” is missing. Recreate the check with the current pins.`
+    const port = resolvedBlockPort(block, pin)
+    const problem = portContractProblems(port)[0]
+    if (problem) return `Pin “${port.name || port.label}” — ${problem}`
+    const direction = declaredPortDirection(port)
+    if (id === test.input && direction === 'output')
+      return `Pin “${port.name || port.label}” is an output. Choose an input pin to drive.`
+    if (id === test.output && direction === 'input')
+      return `Pin “${port.name || port.label}” is an input. Choose an output pin to measure.`
     if (
       (port.domain && port.domain !== 'electrical') ||
       (port.unit && port.unit !== 'unknown' && port.unit !== 'volt')

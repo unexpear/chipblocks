@@ -45,6 +45,13 @@ describe('characterizeBlock — behaviour generated from the real circuit', () =
 })
 
 describe('isOutputPort — drive vs name classification', () => {
+  test('declared directions outrank legacy pin names', () => {
+    expect(isOutputPort({ id: 'out', direction: 'input' })).toBe(false)
+    expect(isOutputPort({ id: 'a', direction: 'output' })).toBe(true)
+    expect(isOutputPort({ id: 'out', direction: 'unknown' })).toBe(true)
+    expect(isOutputPort({ id: 'io', direction: 'bidirectional', drive: 'tristate' })).toBe(true)
+  })
+
   test('a tri-state output is an output even when its name is not in the output-name list (regression)', () => {
     // DriveKind is 'tristate' (no underscore). isOutputPort once tested the underscored misspelling, so a
     // real tri-state output pin named unconventionally slipped through as an input. Must be an output now.

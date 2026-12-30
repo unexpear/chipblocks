@@ -77,6 +77,19 @@ test('a changed expectation cannot inherit a pass from a test with the same id',
   expect(host.textContent).toContain('FAIL')
 })
 
+test('an output redeclared as an input blocks Trace even with no drive type set', () => {
+  render(gate)
+  act(() => button('Run saved tests').click())
+  expect(host.textContent).toContain('PASS')
+  render({
+    ...gate,
+    ports: gate.ports.map((p) => (p.id === 'out' ? { ...p, direction: 'input' } : p)),
+  })
+  expect(host.textContent).not.toContain('PASS')
+  expect(button('Run saved tests').disabled).toBe(true)
+  expect(button('Save current vector').disabled).toBe(true)
+})
+
 test('prevents creating an unsaveable block when its test list is full', () => {
   const tests = Array.from({ length: BLOCK_TEST_MAX_COUNT }, (_, index) => ({
     ...vector,

@@ -1,5 +1,8 @@
 import { expect, test } from 'vitest'
-import { runBlockElectricalTest } from '../src/renderer/block-electrical-test.ts'
+import {
+  electricalPortProblem,
+  runBlockElectricalTest,
+} from '../src/renderer/block-electrical-test.ts'
 import { readElectricalTests } from '../src/renderer/block-persistence.ts'
 import { blockStructureError } from '../src/renderer/block-validation.ts'
 import type { BlockElectricalTest } from '../src/renderer/blocks.ts'
@@ -109,6 +112,37 @@ test('refuses missing and incompatible ports and unsupported transient models', 
   })
   expect(result.passed).toBe(false)
   expect(result.findings.map((f) => f.code)).toContain('unsupported-transient-capacitor-loss')
+})
+
+test('respects declared fixture pin directions through nested aliases and library reload', () => {
+  const child = structuredClone(RC_LOWPASS_BLOCK)
+  const input = child.ports.find((p) => p.id === 'in')
+  const output = child.ports.find((p) => p.id === 'out')
+  if (!input || !output) throw new Error('Missing filter pins')
+  const wrapper: BlockData = {
+    name: 'Filter',
+    origin: { x: 0, y: 0 },
+    nodes: [{ id: 'child', x: 0, y: 0, definition: 'block', block: child }],
+    edges: [],
+    ports: child.ports.map((p) => ({ ...p, inner: { nodeId: 'child', handleId: p.id } })),
+    electricalTests: [check],
+  }
+  input.direction = 'input'
+  output.direction = 'output'
+  expect(runBlockElectricalTest(wrapper, check).passed).toBe(true)
+  output.direction = 'input'
+  expect(electricalPortProblem(wrapper, check)).toContain('Choose an output')
+  expect(() => runBlockElectricalTest(wrapper, check)).toThrow('Choose an output')
+  input.direction = 'output'
+  const draft = userPartFromBlock('Checked filter', 'U', wrapper)
+  if (!draft.ok) throw new Error(draft.error)
+  const loaded = deserializeUserLibrary(serializeUserLibrary([draft.part]))
+  if (!loaded.ok) throw new Error(loaded.reason)
+  const part = loaded.parts[0]?.internal
+  const saved = part?.electricalTests?.[0]
+  if (!part || !saved) throw new Error('Missing saved test')
+  expect(electricalPortProblem(part, saved)).toContain('Choose an input')
+  expect(() => runBlockElectricalTest(part, saved)).toThrow('Choose an input')
 })
 
 test.each([

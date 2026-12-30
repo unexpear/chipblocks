@@ -9,13 +9,14 @@
  * adder's sum must equal a + b. The editor's Debug panel is just a view on top of this.
  */
 
+import { portContractProblems } from './block-contracts.ts'
 import type { BlockData, CanvasEdgeLike, CanvasNodeLike } from './blocks.ts'
 import {
   type CompiledLogic,
   compileLogic,
   isOutputPort,
   type LogicResult,
-  POWER_PORT_IDS,
+  logicSignalPorts,
   stepLogic,
 } from './logic-sim.ts'
 
@@ -127,7 +128,8 @@ export type LogicHarness = {
  * step-debugger and the run-trace inspector. Returns null if the module has no drivable inputs/outputs.
  */
 export function buildLogicHarness(block: BlockData): LogicHarness | null {
-  const nonPower = block.ports.filter((p) => !POWER_PORT_IDS.has(p.id.toLowerCase()))
+  const nonPower = logicSignalPorts(block)
+  if (nonPower.some((port) => portContractProblems(port).length > 0)) return null
   const outPorts = nonPower.filter(isOutputPort).map((p) => p.id)
   const inPorts = nonPower.filter((p) => !isOutputPort(p)).map((p) => p.id)
   if (inPorts.length === 0 || outPorts.length === 0) return null

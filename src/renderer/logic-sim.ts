@@ -1,6 +1,8 @@
 import type { World } from '../cross-fk-validator.ts'
+import { declaredPortDirection, resolvedBlockPort } from './block-contracts.ts'
 import {
   type BlockData,
+  type BlockPort,
   type CanvasEdgeLike,
   type CanvasNodeLike,
   flattenBlocks,
@@ -553,13 +555,18 @@ const OUTPUT_PORT_IDS = new Set([
   'carry_out',
   'borrow',
 ])
-export const isOutputPort = (p: { id: string; drive?: string }): boolean =>
-  // An explicit input drive wins over the name heuristic — a declared input named out/q/s/sum/… is an input.
-  p.drive !== 'input' &&
-  (p.drive === 'push_pull' ||
-    p.drive === 'open_collector' ||
-    p.drive === 'tristate' ||
-    OUTPUT_PORT_IDS.has(p.id.toLowerCase()))
+export function isOutputPort(port: Pick<BlockPort, 'id' | 'drive' | 'direction'>): boolean {
+  const direction = declaredPortDirection(port)
+  if (direction === 'input' || port.drive === 'input') return false
+  if (direction === 'output' || port.drive) return true
+  return OUTPUT_PORT_IDS.has(port.id.toLowerCase())
+}
+
+export function logicSignalPorts(block: BlockData): BlockPort[] {
+  return block.ports
+    .filter((p) => !POWER_PORT_IDS.has(p.id.toLowerCase()))
+    .map((p) => resolvedBlockPort(block, p))
+}
 
 /**
  * Characterize a COMBINATIONAL block: drive every input combination through the block's REAL circuit
@@ -569,7 +576,7 @@ export const isOutputPort = (p: { id: string; drive?: string }): boolean =>
  * (i.e. it has state — sequential blocks can't be a plain input→output table).
  */
 export function characterizeBlock(block: BlockData, maxInputs = 12): TruthTable | null {
-  const nonPower = block.ports.filter((p) => !POWER_PORT_IDS.has(p.id.toLowerCase()))
+  const nonPower = logicSignalPorts(block)
   const outputs = nonPower.filter(isOutputPort).map((p) => p.id)
   const inputs = nonPower.filter((p) => !isOutputPort(p)).map((p) => p.id)
   if (inputs.length === 0 || outputs.length === 0 || inputs.length > maxInputs) return null

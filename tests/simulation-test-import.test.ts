@@ -1,10 +1,12 @@
 import { expect, test } from 'vitest'
-import { createBlockTestCase } from '../src/renderer/block-tests.ts'
+import { createBlockTestCase, runBlockTest } from '../src/renderer/block-tests.ts'
 import type { BlockTestCase } from '../src/renderer/blocks.ts'
 import { NAND2_BLOCK } from '../src/renderer/builtin-blocks.ts'
 import { importBlockTest } from '../src/renderer/simulation-test-import.ts'
 import { runDigitalTestCopy } from '../src/renderer/simulation-test-runner.ts'
 import { validateSimulationTests } from '../src/renderer/simulation-test-suite.ts'
+import { deserializeUserLibrary, serializeUserLibrary } from '../src/renderer/user-library.ts'
+import { userPartFromBlock } from '../src/renderer/user-part-draft.ts'
 
 function captured(): BlockTestCase {
   const result = createBlockTestCase(
@@ -63,6 +65,30 @@ test('imports every saved cycle without changing the original or claiming indepe
   expect(failed.passed).toBe(false)
   expect(failed.reports[1]?.status).toBe('fail')
   expect(original).toEqual(before)
+})
+
+test('reloading a gate whose output became an input invalidates saved and imported checks', () => {
+  const test = captured()
+  const imported = importBlockTest(NAND2_BLOCK, 'gate', test)
+  if (!imported.ok) throw new Error(imported.reason)
+  const block = structuredClone(NAND2_BLOCK)
+  block.tests = [test]
+  const output = block.ports.find((p) => p.id === 'out')
+  if (!output) throw new Error('No output')
+  output.direction = 'input'
+  const draft = userPartFromBlock('Test Gate', 'U', block)
+  if (!draft.ok) throw new Error(draft.error)
+  const loaded = deserializeUserLibrary(serializeUserLibrary([draft.part]))
+  if (!loaded.ok) throw new Error(loaded.reason)
+  const gate = loaded.parts[0]?.internal
+  const saved = gate?.tests?.[0]
+  if (!gate || !saved) throw new Error('Missing saved test')
+  expect(runBlockTest(gate, saved).passed).toBe(false)
+  expect(importBlockTest(gate, 'gate', saved).ok).toBe(false)
+  const held = new Map(Object.entries(test.inputs))
+  expect(runDigitalTestCopy(gate, 'gate', test.cycles, held, imported.test.assertions).passed).toBe(
+    false,
+  )
 })
 
 test.each([
