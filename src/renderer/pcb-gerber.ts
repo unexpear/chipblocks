@@ -1,4 +1,9 @@
-import type { FootprintProvenance, Pad } from './footprint.ts'
+import {
+  type FootprintProvenance,
+  type Pad,
+  ROUNDRECT_RADIUS,
+  roundRectRadiusMm,
+} from './footprint.ts'
 import {
   type Board,
   type BoardPoint,
@@ -62,18 +67,7 @@ export const GERBER_CONVENTIONS: Record<
       date_accessed: '2026-07-04',
     },
   },
-  roundrect_radius: {
-    valueMm: 0.25,
-    provenance: {
-      source_type: 'reference',
-      title: 'KiCad library convention — roundrect corner radius 25% of pad, capped at 0.25 mm',
-      citation:
-        'KiCad Library Convention F4.3 (rounded rectangle pads: radius ratio 0.25, maximum 0.25 mm), confirmed in the installed footprints: R_0603 stores rratio 0.25; DIP-8 pin 1 (1.6 mm pad) stores 0.15625 = 0.25 mm / 1.6 mm exactly',
-      confidence: 'high',
-      url: 'https://klc.kicad.org',
-      date_accessed: '2026-07-04',
-    },
-  },
+  roundrect_radius: ROUNDRECT_RADIUS,
 }
 
 /** KiCad's RoundRect aperture macro, verbatim from kicad-cli 10.0.4 output (a corner-radius $1 and
@@ -110,6 +104,8 @@ const xy = (p: { x: number; y: number }): string => `X${coord(p.x)}Y${coord(-p.y
 /** Gerber X2 attribute values are comma-separated fields ended by '*'; keep ids from breaking out. */
 const safeField = (s: string): string => s.replace(/[,*%\r\n]/g, '_')
 
+export { safeField as gerberAttributeField }
+
 /** ISO-8601 with the local UTC offset, the form KiCad stamps ('2026-07-04T10:55:24-04:00'). */
 export function isoWithOffset(when: Date): string {
   const pad = (n: number) => String(Math.abs(n)).padStart(2, '0')
@@ -137,7 +133,7 @@ function padApertureBody(pad: Pad, rotation: 0 | 90 | 180 | 270): string {
     case 'oval':
       return `O,${apNum(w)}X${apNum(h)}`
     case 'roundrect': {
-      const r = Math.min(0.25 * Math.min(w, h), GERBER_CONVENTIONS.roundrect_radius.valueMm)
+      const r = roundRectRadiusMm(w, h)
       const a = w / 2 - r
       const b = h / 2 - r
       const corners = [

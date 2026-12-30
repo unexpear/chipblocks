@@ -117,6 +117,33 @@ describe('runDrc', () => {
     expect(runDrc(board, rn, routing).filter((d) => d.code === 'via-in-pad')).toEqual([])
   })
 
+  test('via-in-pad checks the flashed land, including the outer ring and empty corners', () => {
+    const board = deriveBoard([])
+    const pad = {
+      pad: 'U/1',
+      net: 'n',
+      x: -0.5,
+      y: -0.5,
+      w: 1,
+      h: 1,
+      shape: 'circle' as const,
+      throughHole: false,
+    }
+    const collision = (x: number, y: number) =>
+      runDrc(
+        board,
+        { airwires: [], padBoxes: [pad] },
+        {
+          traces: [],
+          vias: [{ net: pad.net, at: { x, y }, diameterMm: 0.6, drillMm: 0.4 }],
+          unrouted: [],
+        },
+      ).some((d) => d.code === 'via-in-pad')
+    expect(collision(0.7, 0.7)).toBe(false)
+    expect(collision(0.8, 0)).toBe(false)
+    expect(collision(0.75, 0)).toBe(true)
+  })
+
   test('parts dragged into collision: the courtyards overlap and the spot is marked', () => {
     const defs: [string, string][] = [
       ['R1', 'resistor'],
@@ -400,8 +427,32 @@ describe('runDrc', () => {
       unrouted: [],
     }
     const violations = runDrc(board, rn, routing)
-    expect(violations.some((v) => v.code === 'via-size' && v.message.includes('0.2'))).toBe(true)
+    expect(violations.filter((v) => v.code === 'via-size').map((v) => v.message)).toEqual([
+      expect.stringContaining('via drill is under'),
+    ])
     expect(violations.some((v) => v.code === 'hole-to-hole')).toBe(true)
+  })
+
+  test('via copper diameter and drill obey the inclusive ring and drill limits', () => {
+    const board = deriveBoard([])
+    const rn = { airwires: [], padBoxes: [] }
+    const issues = (diameterMm: number, drillMm: number) =>
+      runDrc(
+        board,
+        rn,
+        {
+          traces: [],
+          vias: [{ net: 'a', at: { x: 10, y: 10 }, diameterMm, drillMm }],
+          unrouted: [],
+        },
+        DEFAULT_ROUTE_CLASS,
+        { boardThicknessMm: 1.6 },
+      ).filter((v) => v.code === 'via-size')
+    expect(issues(DEFAULT_ROUTE_CLASS.viaDiameterMm, DEFAULT_ROUTE_CLASS.viaDrillMm)).toEqual([])
+    expect(issues(0.5, 0.4)).toEqual([])
+    expect(issues(0.3, 0.2)).toEqual([])
+    expect(issues(0.499, 0.4)[0]?.message).toContain('annular ring')
+    expect(issues(MAX_DRILL_MM + 1, MAX_DRILL_MM + 0.1)[0]?.message).toContain('max drill')
   })
 
   describe('over-current — a trace vs its IPC-2221 ampacity', () => {
@@ -968,7 +1019,7 @@ describe('runDrc', () => {
       )
     })
 
-    test('a layer change with no via leaves the net open; adding the via makes it whole', () => {
+    test('two surface pads joined through bottom copper need vias in both directions', () => {
       const { board, rn } = built()
       const net = rn.airwires[0]?.net
       if (net === undefined) throw new Error('no airwire')
@@ -977,20 +1028,21 @@ describe('runDrc', () => {
         .map((p) => ({ x: p.x + p.w / 2, y: p.y + p.h / 2 }))
       const [p1, p2] = pads
       if (p1 === undefined || p2 === undefined) throw new Error('need two pads')
-      const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 }
-      // Top trace covers half, bottom trace the other half — but NO via joins the layers.
+      const down = { x: p1.x + (p2.x - p1.x) / 3, y: p1.y }
+      const up = { x: p2.x - (p2.x - p1.x) / 3, y: p2.y }
       const routing = {
         traces: [
-          { net, widthMm: 0.25, layer: 'top' as const, points: [p1, mid] },
-          { net, widthMm: 0.25, layer: 'bottom' as const, points: [mid, p2] },
+          { net, widthMm: 0.25, layer: 'top' as const, points: [p1, down] },
+          { net, widthMm: 0.25, layer: 'bottom' as const, points: [down, up, p2] },
+          { net, widthMm: 0.25, layer: 'top' as const, points: [up, p2] },
         ],
         vias: [],
         unrouted: [],
       }
       expect(openNet(runDrc(board, rn, routing))).toHaveLength(1)
-      // The via bridges the layers at the seam → the copper physically connects → no open.
-      const withVia = { ...routing, vias: [{ net, at: mid, diameterMm: 0.6, drillMm: 0.4 }] }
-      expect(openNet(runDrc(board, rn, withVia))).toEqual([])
+      const vias = [down, up].map((at) => ({ net, at, diameterMm: 0.6, drillMm: 0.4 }))
+      expect(openNet(runDrc(board, rn, { ...routing, vias: vias.slice(0, 1) }))).toHaveLength(1)
+      expect(openNet(runDrc(board, rn, { ...routing, vias }))).toEqual([])
     })
   })
 })
@@ -1185,6 +1237,25 @@ describe('Tier 0: voltage clearance (IPC-2221B B2) — high-ΔV nets need extra 
     )
     expect(c).toContain('voltage-clearance')
     expect(c).not.toContain('copper-clearance')
+  })
+
+  test('via clearance uses the full copper diameter and names containing separators stay distinct', () => {
+    const board: Board = { outline: { x: -5, y: -5, w: 40, h: 40 }, placements: [] }
+    const vias = ['A', 'B|C', 'A|B', 'C'].map((net, i) => ({
+      net,
+      at: { x: i % 2, y: i < 2 ? 0 : 20 },
+      diameterMm: 0.6,
+      drillMm: 0.4,
+    }))
+    const netVolts = new Map(vias.map(({ net }, i) => [net, i % 2 ? 300 : 0]))
+    const violations = runDrc(
+      board,
+      { airwires: [], padBoxes: [] },
+      { traces: [], vias, unrouted: [] },
+      DEFAULT_ROUTE_CLASS,
+      { netVolts },
+    )
+    expect(violations.filter((v) => v.code === 'voltage-clearance')).toHaveLength(2)
   })
 
   test('the same 0.5 mm gap at 5 V is clean (5 V needs only 0.1 mm — the fab floor already covers it)', () => {

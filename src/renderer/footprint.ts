@@ -22,6 +22,24 @@ export type FootprintProvenance = {
   notes?: string
 }
 
+/** Use the same copper geometry for routing, inspection, display and Gerber flashes. */
+export const ROUNDRECT_RADIUS = {
+  valueMm: 0.25,
+  provenance: {
+    source_type: 'reference',
+    title: 'KiCad library convention — roundrect corner radius 25% of pad, capped at 0.25 mm',
+    citation:
+      'KiCad Library Convention F4.3 (rounded rectangle pads: radius ratio 0.25, maximum 0.25 mm), confirmed in the installed footprints: R_0603 stores rratio 0.25; DIP-8 pin 1 (1.6 mm pad) stores 0.15625 = 0.25 mm / 1.6 mm exactly',
+    confidence: 'high',
+    url: 'https://klc.kicad.org',
+    date_accessed: '2026-07-04',
+  },
+} satisfies { valueMm: number; provenance: FootprintProvenance }
+
+export function roundRectRadiusMm(w: number, h: number): number {
+  return Math.min(0.25 * Math.min(w, h), ROUNDRECT_RADIUS.valueMm)
+}
+
 export type PadShape = 'rect' | 'roundrect' | 'circle' | 'oval'
 /** SMD = a flat pad on one copper layer; through-hole = a plated hole a leg passes through. */
 export type PadType = 'smd' | 'through_hole'

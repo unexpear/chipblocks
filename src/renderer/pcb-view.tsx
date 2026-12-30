@@ -8,7 +8,7 @@ import {
   useState,
 } from 'react'
 import { isFitToViewKey, placedBox, unionBoxes } from './fit-bounds.ts'
-import type { Pad } from './footprint.ts'
+import { type Pad, roundRectRadiusMm } from './footprint.ts'
 import {
   type Airwire,
   type Board,
@@ -137,7 +137,7 @@ function padOpening(
     ) : null
   if (p.shape === 'circle') {
     return (
-      <g key={key}>
+      <g key={key} data-pad={withHole ? p.id : undefined}>
         <circle
           cx={cx}
           cy={cy}
@@ -152,9 +152,13 @@ function padOpening(
     )
   }
   const rx =
-    p.shape === 'roundrect' ? Math.min(w, h) * 0.25 : p.shape === 'oval' ? Math.min(w, h) / 2 : 0
+    p.shape === 'roundrect'
+      ? roundRectRadiusMm(p.size.w, p.size.h) * scale
+      : p.shape === 'oval'
+        ? Math.min(w, h) / 2
+        : 0
   return (
-    <g key={key}>
+    <g key={key} data-pad={withHole ? p.id : undefined}>
       <rect
         x={cx - w / 2}
         y={cy - h / 2}

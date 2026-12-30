@@ -10,10 +10,10 @@ import {
   type Ratsnest,
   silkReferenceAnchor,
 } from './pcb-board.ts'
+import { inspectBoardCopper, viaOverlapsPad } from './pcb-connectivity.ts'
 import {
   type BoardRouting,
   clearanceViolations,
-  copperConnects,
   DEFAULT_ROUTE_CLASS,
   type RouteClass,
   VIA_RULES,
@@ -736,10 +736,16 @@ export function runDrc(
     enforcedClearance === cls.clearanceMm ? cls : { ...cls, clearanceMm: enforcedClearance }
   const belowFloor = cls.clearanceMm < spacingFloor
   for (const v of clearanceViolations(routing, ratsnest.padBoxes, clearanceCls)) {
+    const names = {
+      'pad-pad': 'pads',
+      'trace-trace': 'traces',
+      'trace-pad': 'trace and pad',
+      'via-copper': 'via and other copper',
+    }
     out.push({
       code: 'copper-clearance',
       message:
-        `${v.kind === 'pad-pad' ? 'pads' : v.kind === 'trace-trace' ? 'traces' : 'trace and pad'} of two nets closer than ${fmt(enforcedClearance)} mm` +
+        `${names[v.kind]} of two nets closer than ${fmt(enforcedClearance)} mm` +
         (belowFloor
           ? ` (the ${fmt(spacingFloor)} mm fab minimum — the net class's ${fmt(cls.clearanceMm)} mm is below it)`
           : ''),
@@ -758,8 +764,9 @@ export function runDrc(
     const boardNets = new Set<string>()
     for (const p of ratsnest.padBoxes) boardNets.add(p.net)
     for (const t of routing.traces) boardNets.add(t.net)
+    for (const v of routing.vias) boardNets.add(v.net)
     const nets = [...boardNets]
-    const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`)
+    const pairKey = (a: string, b: string) => JSON.stringify(a < b ? [a, b] : [b, a])
     const requiredByPair = new Map<
       string,
       { req: number; dv: number; governs: 'clearance' | 'creepage' }
@@ -972,8 +979,16 @@ export function runDrc(
         at: v.at,
       })
     }
+    if (v.drillMm > MAX_DRILL_MM) {
+      out.push({
+        code: 'via-size',
+        message: `a ${fmt(v.drillMm)} mm via drill is over the ${fmt(MAX_DRILL_MM)} mm max drill`,
+        at: v.at,
+      })
+    }
+    // As for hole spacing, tolerate binary rounding at the boundary (0.5 − 0.4 mm, for example).
     const annular = (v.diameterMm - v.drillMm) / 2
-    if (annular < VIA_RULES.min_annular.limitMm) {
+    if (annular < VIA_RULES.min_annular.limitMm - 1e-9) {
       out.push({
         code: 'via-size',
         message: `a ${fmt(annular)} mm via annular ring is under the ${fmt(VIA_RULES.min_annular.limitMm)} mm minimum`,
@@ -995,12 +1010,9 @@ export function runDrc(
       if (pad.thermal === true) thermalPadKeys.add(`${pl.partId}/${pad.id}`)
   }
   for (const v of routing.vias) {
-    const bx = v.at.x - v.diameterMm / 2
-    const by = v.at.y - v.diameterMm / 2
-    const bs = v.diameterMm
     for (const pad of ratsnest.padBoxes) {
       // open-interval overlap: a via touching a pad edge is legal; interior overlap is via-in-pad
-      if (bx < pad.x + pad.w && pad.x < bx + bs && by < pad.y + pad.h && pad.y < by + bs) {
+      if (viaOverlapsPad(v, pad)) {
         // A same-net via inside a THERMAL pad is a deliberate (filled) thermal-via array, not a defect.
         if (v.net === pad.net && thermalPadKeys.has(pad.pad)) continue
         const part = pad.pad.split('/')[0] ?? pad.net
@@ -1056,7 +1068,7 @@ export function runDrc(
       // its hole so registration drift can't break the plating. A NON-plated hole (a mounting/tooling hole)
       // has no plating and no ring requirement, so it's exempt (its "pad" may be a bare hole with no copper).
       const annular = (Math.min(pad.size.w, pad.size.h) - pad.holeDiameter) / 2
-      if (pad.plated !== false && annular < PTH_PAD_ANNULAR_MM) {
+      if (pad.plated !== false && annular < PTH_PAD_ANNULAR_MM - 1e-9) {
         out.push({
           code: 'annular-ring',
           message: `${ref} pad ${pad.id}: a ${fmt(annular)} mm annular ring is under the ${fmt(PTH_PAD_ANNULAR_MM)} mm minimum for a plated through-hole pad`,
@@ -1354,37 +1366,8 @@ export function runDrc(
     }
   }
 
-  // Open net — a net whose pads are NOT all joined by its OWN copper is BROKEN, even on a board that
-  // reads "fully routed": the clearance/width checks are blind to continuity (they check spacing, not
-  // whether copper actually connects), and the router can self-certify a connection it didn't make (a
-  // layer change with no via leaves a pad meeting a trace through no plated hole). This verifies each
-  // net's continuity INDEPENDENTLY, using only that net's copper, so a foreign trace touching a pad
-  // can't mask an open. Nets still owed an airwire are skipped — those are already surfaced as
-  // "unrouted" (the header's routed count) and blocked from export; this adds the router's blind spot.
-  const unroutedNets = new Set(routing.unrouted.map((aw) => aw.net))
-  const padsByNet = new Map<string, { x: number; y: number }[]>()
-  for (const pad of ratsnest.padBoxes) {
-    const center = { x: pad.x + pad.w / 2, y: pad.y + pad.h / 2 }
-    const list = padsByNet.get(pad.net)
-    if (list === undefined) padsByNet.set(pad.net, [center])
-    else list.push(center)
-  }
-  for (const [net, pads] of padsByNet) {
-    const anchor = pads[0]
-    if (pads.length < 2 || anchor === undefined || unroutedNets.has(net)) continue
-    const netTraces = routing.traces.filter((t) => t.net === net)
-    const netVias = routing.vias.filter((v) => v.net === net)
-    for (let i = 1; i < pads.length; i++) {
-      const pad = pads[i]
-      if (pad === undefined || copperConnects(anchor, pad, netTraces, netVias)) continue
-      out.push({
-        code: 'open-net',
-        message: `net ${net} is not fully connected — a pad at (${fmt(pad.x)}, ${fmt(pad.y)}) mm has no copper path to the rest of the net (an open). Route the missing link, or add a via where the copper changes layer.`,
-        at: pad,
-      })
-      break // one report per broken net is enough to flag it
-    }
-  }
+  for (const { at, message } of inspectBoardCopper(ratsnest, routing).opens)
+    out.push({ code: 'open-net', at, message })
 
   return out
 }

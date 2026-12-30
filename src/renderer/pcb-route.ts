@@ -7,6 +7,7 @@ import {
   simplifyPath,
 } from './orthogonal-route.ts'
 import type { Airwire, PadBox, Ratsnest } from './pcb-board.ts'
+import { inspectBoardCopper } from './pcb-connectivity.ts'
 
 /**
  * The copper router — turns the ratsnest's airwires into real copper on the board's copper layers
@@ -141,6 +142,7 @@ export function routableCopperLayers(copperLayerCount: number): CopperLayer[] {
  *  on one copper layer. */
 export type CopperTrace = {
   net: string
+  netPads?: string[]
   widthMm: number
   points: Pt[]
   layer: CopperLayer
@@ -149,6 +151,7 @@ export type CopperTrace = {
 /** A plated via — a drilled, plated barrel joining the two copper layers. Copper on BOTH. */
 export type Via = {
   net: string
+  netPads?: string[]
   at: Pt
   diameterMm: number
   drillMm: number
@@ -179,6 +182,13 @@ export function sanitizeCopper(
     return q !== null && typeof q === 'object' && finite(q.x) && finite(q.y)
   }
   const layers = new Set<string>(ALL_COPPER_LAYERS)
+  // An empty list records legacy copper whose original net has no assigned pads.
+  // Keep it for repair, but it can never match a net or pass export.
+  const validNetPads = (raw: unknown) =>
+    raw === undefined ||
+    (Array.isArray(raw) &&
+      raw.every((id) => typeof id === 'string' && id.length > 0) &&
+      new Set(raw).size === raw.length)
   const cleanTraces = Array.isArray(traces)
     ? (traces as unknown[]).filter((t): t is CopperTrace => {
         const q = t as Record<string, unknown> | null
@@ -186,6 +196,7 @@ export function sanitizeCopper(
           q !== null &&
           typeof q === 'object' &&
           typeof q.net === 'string' &&
+          validNetPads(q.netPads) &&
           finite(q.widthMm) &&
           q.widthMm > 0 &&
           typeof q.layer === 'string' &&
@@ -203,6 +214,7 @@ export function sanitizeCopper(
           q !== null &&
           typeof q === 'object' &&
           typeof q.net === 'string' &&
+          validNetPads(q.netPads) &&
           point(q.at) &&
           finite(q.diameterMm) &&
           q.diameterMm > 0 &&
@@ -236,13 +248,24 @@ export function mergeUserCopper(
   userTraces: CopperTrace[],
   userVias: Via[],
   validLayers?: ReadonlySet<CopperLayer>,
+  ratsnest?: Ratsnest,
 ): BoardRouting {
   const keptTraces =
     validLayers === undefined ? userTraces : userTraces.filter((t) => validLayers.has(t.layer))
   if (keptTraces.length === 0 && userVias.length === 0) return auto
   const traces = [...auto.traces, ...keptTraces]
   const vias = [...auto.vias, ...userVias]
-  const unrouted = auto.unrouted.filter((aw) => !copperConnects(aw.from, aw.to, traces, vias))
+  const inspection = ratsnest && inspectBoardCopper(ratsnest, { traces, vias, unrouted: [] })
+  const unrouted = (ratsnest?.airwires ?? auto.unrouted).filter((aw) =>
+    inspection
+      ? !inspection.connected(aw)
+      : !copperConnects(
+          aw.from,
+          aw.to,
+          traces.filter((t) => t.net === aw.net),
+          vias.filter((v) => v.net === aw.net),
+        ),
+  )
   return { traces, vias, unrouted }
 }
 
@@ -632,22 +655,30 @@ export function routeBoard(
   ratsnest: Ratsnest,
   cls: RouteClass = DEFAULT_ROUTE_CLASS,
   copperLayers = 2,
+  manual?: Pick<BoardRouting, 'traces' | 'vias'>,
 ): BoardRouting {
   const w = cls.traceWidthMm
   const clr = cls.clearanceMm
-  const traces: CopperTrace[] = []
-  const vias: Via[] = []
-  const unrouted: Airwire[] = []
   // The layers the router may lay copper on, in stack order — [top, bottom] for a 2-layer board,
   // [top, inner1, …, bottom] once inner layers exist. The full A* searches all of them at once.
   const routable = routableCopperLayers(copperLayers)
-
-  const ordered = [...ratsnest.airwires].sort(
-    (p, q) =>
-      Math.abs(p.to.x - p.from.x) +
-      Math.abs(p.to.y - p.from.y) -
-      (Math.abs(q.to.x - q.from.x) + Math.abs(q.to.y - q.from.y)),
-  )
+  // Plan around existing copper. Replacing an auto trace with a hand route
+  // must not leave a second trace on the board or in the Gerber files.
+  const traces = manual?.traces.filter((t) => routable.includes(t.layer)) ?? []
+  const vias = [...(manual?.vias ?? [])]
+  const unrouted: Airwire[] = []
+  const drawn =
+    traces.length || vias.length
+      ? inspectBoardCopper(ratsnest, { traces, vias, unrouted })
+      : undefined
+  const ordered = ratsnest.airwires
+    .filter((aw) => !drawn?.connected(aw))
+    .sort(
+      (p, q) =>
+        Math.abs(p.to.x - p.from.x) +
+        Math.abs(p.to.y - p.from.y) -
+        (Math.abs(q.to.x - q.from.x) + Math.abs(q.to.y - q.from.y)),
+    )
 
   /** Forbidden zones for a centreline of net `net` on `layer`. */
   const obstaclesFor = (net: string, layer: CopperLayer): Box[] => {
@@ -847,6 +878,10 @@ export function routeBoard(
       }
     }
     unrouted.push(aw)
+  }
+  if (drawn) {
+    const finished = inspectBoardCopper(ratsnest, { traces, vias, unrouted })
+    return { traces, vias, unrouted: ratsnest.airwires.filter((aw) => !finished.connected(aw)) }
   }
   return { traces, vias, unrouted }
 }
