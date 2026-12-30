@@ -1,0 +1,57 @@
+{
+  "name": "connect-board-tabs",
+  "title": "Start from a circuit and cable two independent copies of its board",
+  "targets": ["browser", "electron"],
+  "covers": ["start", "workspace", "systemWorkspace"],
+  "viewport": { "width": 1400, "height": 900 },
+  "steps": [
+    {
+      "id": "take-snapshot",
+      "title": "A working LED circuit supplies the first board and its two physical header pins",
+      "screen": "systemWorkspace",
+      "do": [
+        { "open": "start" },
+        { "click": "start.circuit" },
+        { "click": "start.tplLed" },
+        { "click": "start.createProject" },
+        { "waitReady": "workspace" },
+        { "click": "workspace.crumbSystem" },
+        { "waitReady": "systemWorkspace" }
+      ],
+      "expect": [
+        { "type": "count", "sel": { "testid": "system-board" }, "eq": 1 },
+        { "type": "count", "sel": { "testid": "system-pin" }, "eq": 2 },
+        { "type": "disabled", "sel": "systemWorkspace.export" }
+      ]
+    },
+    {
+      "id": "wire-power",
+      "title": "Reuse the same project as a separate load and wire only its feed",
+      "screen": "systemWorkspace",
+      "do": [
+        { "click": { "testid": "system-add-board" } },
+        { "click": { "css": "[data-testid='system-pin'][data-pin-id='1']", "nth": 0 } },
+        { "click": { "css": "[data-testid='system-pin'][data-pin-id='1']", "nth": 1 } }
+      ],
+      "expect": [
+        { "type": "count", "sel": { "testid": "system-board" }, "eq": 2 },
+        { "type": "count", "sel": { "testid": "system-cable" }, "eq": 1 },
+        { "type": "disabled", "sel": "systemWorkspace.export" }
+      ]
+    },
+    {
+      "id": "complete-circuit",
+      "title": "Wiring the return gives a shared DC solution and allows assembly export",
+      "screen": "systemWorkspace",
+      "do": [
+        { "click": { "css": "[data-testid='system-pin'][data-pin-id='2']", "nth": 1 } },
+        { "click": { "css": "[data-testid='system-pin'][data-pin-id='2']", "nth": 0 } }
+      ],
+      "expect": [
+        { "type": "count", "sel": { "testid": "system-cable" }, "eq": 2 },
+        { "type": "text", "sel": { "testid": "system-checks" }, "matches": "DC solved" },
+        { "type": "enabled", "sel": "systemWorkspace.export" }
+      ]
+    }
+  ]
+}

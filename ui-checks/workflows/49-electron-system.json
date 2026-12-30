@@ -1,0 +1,175 @@
+{
+  "name": "electron-system",
+  "targets": ["electron"],
+  "title": "Reverse a two-board power cable, repair the wiring, restore the system and verify its assembly ZIP",
+  "covers": ["start", "systemWorkspace", "workspace", "boardWorkspace"],
+  "viewport": { "width": 1600, "height": 1000 },
+  "steps": [
+    {
+      "id": "start-system",
+      "title": "The supply and indicator share a DC solution with equal and opposite cable currents",
+      "screen": "systemWorkspace",
+      "do": [
+        { "open": "start" },
+        { "click": "start.system" },
+        { "click": "start.createProject" },
+        { "waitReady": "systemWorkspace" }
+      ],
+      "expect": [
+        { "type": "text", "sel": { "testid": "system-checks" }, "matches": "DC solved" },
+        { "type": "enabled", "sel": "systemWorkspace.export" },
+        {
+          "type": "text",
+          "sel": { "css": "[data-testid='system-cable'][data-cable-id='feed']" },
+          "matches": "20[.]0 mA"
+        },
+        {
+          "type": "text",
+          "sel": { "css": "[data-testid='system-cable'][data-cable-id='return']" },
+          "matches": "-20[.]0 mA"
+        }
+      ]
+    },
+    {
+      "id": "reverse-plug",
+      "title": "Reversing the load end reports a polarity fault and blocks export",
+      "screen": "systemWorkspace",
+      "do": [
+        { "click": { "css": "[data-testid='system-cable'][data-cable-id='feed']" } },
+        { "click": { "testid": "system-reverse" } },
+        { "click": { "testid": "system-checks" } }
+      ],
+      "expect": [
+        { "type": "text", "sel": { "testid": "system-checks" }, "matches": "Invalid wiring" },
+        {
+          "type": "text",
+          "sel": { "css": "[data-testid='system-workspace'] aside" },
+          "matches": "Check polarity"
+        },
+        { "type": "disabled", "sel": "systemWorkspace.export" }
+      ]
+    },
+    {
+      "id": "undo-reversal",
+      "title": "Undo restores the DC operating point and manufacturing readiness",
+      "screen": "systemWorkspace",
+      "do": [{ "click": { "testid": "system-undo" } }],
+      "expect": [
+        { "type": "text", "sel": { "testid": "system-checks" }, "matches": "DC solved" },
+        { "type": "enabled", "sel": "systemWorkspace.export" },
+        { "type": "enabled", "sel": { "testid": "system-redo" } }
+      ]
+    },
+    {
+      "id": "redo-reversal",
+      "title": "Redo restores the polarity fault and the export guard",
+      "screen": "systemWorkspace",
+      "do": [{ "click": { "testid": "system-redo" } }],
+      "expect": [
+        { "type": "text", "sel": { "testid": "system-checks" }, "matches": "Invalid wiring" },
+        { "type": "disabled", "sel": "systemWorkspace.export" }
+      ]
+    },
+    {
+      "id": "repair-and-save",
+      "title": "Restore the plug and save the two boards, header assignments and conductors",
+      "screen": "systemWorkspace",
+      "do": [
+        { "click": { "css": "[data-testid='system-cable'][data-cable-id='feed']" } },
+        { "click": { "testid": "system-reverse" } },
+        { "waitFor": { "type": "enabled", "sel": "systemWorkspace.export" } },
+        { "dialog": { "save": "{files}/Assembly.chipblocks" } },
+        { "click": "systemWorkspace.save" }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{files}/Assembly.chipblocks",
+          "json": [
+            { "at": "version", "eq": 4 },
+            { "at": "system.boards[0].connectors[0].pins[0].role", "eq": "supply" },
+            { "at": "system.boards[1].connectors[0].pins[0].role", "eq": "load" },
+            { "at": "system.boards[1].circuit.nodes[1].definition", "eq": "resistor" },
+            { "at": "system.cables[0].to.pinId", "eq": "1" },
+            { "at": "system.cables[1].to.pinId", "eq": "2" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reopen-system",
+      "title": "A fresh desktop session reconstructs both boards and solves their wiring",
+      "screen": "systemWorkspace",
+      "do": [
+        { "relaunch": true },
+        { "open": "start" },
+        { "click": "start.myProjects" },
+        { "dialog": { "open": "{files}/Assembly.chipblocks" } },
+        { "click": "start.openSaved" },
+        { "waitReady": "systemWorkspace" }
+      ],
+      "expect": [
+        { "type": "text", "sel": { "testid": "system-checks" }, "matches": "DC solved" },
+        { "type": "enabled", "sel": "systemWorkspace.export" },
+        { "type": "disabled", "sel": { "testid": "system-undo" } }
+      ]
+    },
+    {
+      "id": "export-system",
+      "title": "The assembly archive contains the wiring, shared parts and two validated manufacturing archives",
+      "screen": "systemWorkspace",
+      "do": [{ "dialog": { "save": "{out}/Assembly.zip" } }, { "click": "systemWorkspace.export" }],
+      "expect": [
+        {
+          "type": "zip",
+          "path": "{out}/Assembly.zip",
+          "noEmptyEntries": true,
+          "entries": [
+            { "nameRe": "^assembly[.]txt$", "contains": "B1.V1 pad 1 → B2.V1 pad 1" },
+            { "nameRe": "^bom[.]csv$", "contains": "B1.V1,B2.V1" },
+            { "nameRe": "^wiring[.]csv$", "contains": "terminal_negative" },
+            { "nameRe": "^wiring[.]svg$", "startsRe": "^<svg", "contains": "B2.V1 pad 2" },
+            { "nameRe": "^validation-report[.]txt$", "contains": "STATUS: PASS" },
+            { "nameRe": "^boards/B1[.]zip$", "startsRe": "^PK", "contains": "STATUS: PASS" },
+            { "nameRe": "^boards/B2[.]zip$", "startsRe": "^PK", "contains": "STATUS: PASS" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "open-indicator",
+      "title": "Open the indicator snapshot in the PCB workspace and verify its copper routes",
+      "screen": "boardWorkspace",
+      "do": [
+        { "click": { "role": "button", "name": "Select LED indicator", "exact": true } },
+        { "click": { "testid": "system-open-board" } },
+        { "waitReady": "boardWorkspace" }
+      ],
+      "expect": [
+        { "type": "text", "region": "boardWorkspace.header", "matches": "3 parts .*3/3 routed" },
+        { "type": "visible", "sel": "boardWorkspace.layout" },
+        { "type": "enabled", "sel": "workspace.crumbSystem" }
+      ]
+    },
+    {
+      "id": "refresh-indicator",
+      "title": "Return through the System breadcrumb and refresh the indicator from its board tab",
+      "screen": "systemWorkspace",
+      "do": [
+        { "click": "workspace.crumbSystem" },
+        { "waitReady": "systemWorkspace" },
+        { "click": { "role": "button", "name": "Select LED indicator", "exact": true } },
+        { "click": { "testid": "system-refresh" } }
+      ],
+      "expect": [
+        {
+          "type": "text",
+          "sel": { "css": "[data-testid='system-board'][data-board-id='indicator']" },
+          "matches": "Rev 2"
+        },
+        { "type": "text", "sel": { "testid": "system-checks" }, "matches": "DC solved" },
+        { "type": "enabled", "sel": "systemWorkspace.export" }
+      ]
+    }
+  ]
+}

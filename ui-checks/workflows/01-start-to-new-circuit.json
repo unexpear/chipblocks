@@ -104,9 +104,9 @@
           "id": "breadcrumb"
         },
         {
-          "type": "disabled",
+          "type": "enabled",
           "sel": "workspace.crumbSystem",
-          "id": "system-soon-disabled"
+          "id": "system-enabled"
         }
       ]
     },

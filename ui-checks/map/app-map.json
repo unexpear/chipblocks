@@ -113,9 +113,9 @@
         "system": {
           "sel": {
             "role": "button",
-            "name": "System Coming soon"
+            "name": "System Connect boards"
           },
-          "does": "Placeholder category, no templates."
+          "does": "Start a system from the supply and LED demo or an empty workspace."
         },
         "tplBlankCircuit": {
           "sel": {
@@ -234,7 +234,7 @@
       ]
     },
     "workspace": {
-      "what": "Editor tab: tab bar (⌂ My Projects, <project tab>, ×), breadcrumb Circuit ▸ Board ▸ Chip ▸ System · soon, React Flow canvas (role=application), status line, dock panels (Hierarchy/Properties/Network overview/Tools…), toolbar.",
+      "what": "Editor tab: tab bar (⌂ My Projects, <project tab>, ×), breadcrumb Circuit ▸ Board ▸ Chip ▸ System, React Flow canvas (role=application), status line, dock panels (Hierarchy/Properties/Network overview/Tools…), toolbar.",
       "reach": [
         {
           "open": "start"
@@ -331,9 +331,9 @@
         "crumbSystem": {
           "sel": {
             "role": "button",
-            "name": "System · soon"
+            "name": "System"
           },
-          "does": "Disabled placeholder."
+          "does": "Open a connected-board system."
         },
         "testsPreflight": {
           "sel": {
@@ -550,10 +550,10 @@
           "why": "Status line (data-testid=status-line) always reports counts."
         },
         {
-          "id": "workspace.system-soon-disabled",
-          "type": "disabled",
+          "id": "workspace.system-enabled",
+          "type": "enabled",
           "sel": "workspace.crumbSystem",
-          "why": "System is a placeholder."
+          "why": "System opens a new assembly."
         },
         {
           "id": "workspace.group-disabled-without-selection",
@@ -1392,6 +1392,25 @@
           }
         }
       ]
+    },
+    "systemWorkspace": {
+      "what": "Board instances with connector pins, cable readings, wiring checks and assembly export.",
+      "reach": [{ "click": "start.system" }, { "click": "start.createProject" }],
+      "ready": [{ "type": "visible", "sel": "systemWorkspace.editor" }],
+      "region": { "locator": { "testid": "system-workspace" } },
+      "regions": {},
+      "controls": {
+        "editor": {
+          "sel": { "testid": "system-workspace" },
+          "does": "Inspect the connected system."
+        },
+        "save": {
+          "sel": { "testid": "system-save" },
+          "does": "Save the embedded board revisions and wires."
+        },
+        "export": { "sel": { "testid": "system-export" }, "does": "Export a checked assembly." }
+      },
+      "invariants": []
     },
     "boardWorkspace": {
       "what": "Board workspace (breadcrumb Board, or Blank board template): header 'Board' + '<n> parts · W × H mm[ · a/b routed][ · DRC: n][ · over-current not checked]', Flat/Layers/3D, Route/Via/Measure/Outline tools, 'PCB layout' svg (only once parts have footprints; an empty board shows 'No parts with footprints on the board yet…').",
