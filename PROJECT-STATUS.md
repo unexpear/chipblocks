@@ -10,11 +10,11 @@ separately to exercise the editor and desktop integrations.
 | Gate | Command | Local result |
 |---|---|---|
 | TypeScript | `npm run typecheck` | Passed |
-| Biome | `npm run lint` | 963 files checked |
-| Vitest | `npm test -- --maxWorkers=4` | 6,475 passed in 462 files |
+| Biome | `npm run lint` | 977 files checked |
+| Vitest | `npm test -- --maxWorkers=4` | 6,543 passed in 468 files |
 | Production build | `npm run build` | Main process, preload and renderer built |
 | Chromium | `npm run ui-checks` | 183 steps passed, 6 desktop-only steps skipped |
-| Electron | `npm run ui-checks:electron` | 174 steps passed, none skipped |
+| Electron | `npm run ui-checks:electron` | 186 steps passed, none skipped |
 | Dependencies | `npm ci`, `npm ls --all`, `npm audit`, `npm audit --omit=dev` | Clean install and dependency tree passed, both audits reported zero vulnerabilities |
 
 The desktop suite covered the six browser skips. It used a temporary GNOME keyring and
@@ -22,15 +22,16 @@ an isolated session bus for the OS storage checks. The HTTPS registry workflow p
 its local test certificate. The [UI runner](ui-checks/README.md#how-it-drives) allows time
 for the initial solve during project creation and protects against duplicate clicks.
 
-The dependency audit initially flagged nine entries in the development tree. Updating five
-existing development packages cleared those findings. The production audit was clean throughout.
+The Phase 0–5 audit identified nine entries in the development tree. The fixes to five
+development packages remain in place. Phase 6 added no dependencies.
 
 We built the Linux x64 AppImage and unsigned Windows x64 NSIS installer with publishing disabled.
 Both extracted archives matched their unpacked builds. They included the tested application,
 the five expected notice files and the list of 37 bundled packages. The three
 [build-only dependencies](THIRD-PARTY-LICENSES.md#desktop-packaging-dependencies) stayed out
-of both archives. The extracted Linux app opened the LED project. Windows execution and
-macOS packaging remain untested.
+of both archives. The extracted Linux app opened the LED project and exported a six-layer
+board. Its ZIP contained 22 nonempty entries, including all six copper Gerbers and a passing
+validation report. All entry checksums matched. Windows execution and macOS packaging remain untested.
 
 ## Phase 0–5 audit follow-up
 
@@ -49,8 +50,19 @@ macOS packaging remain untested.
   The [desktop library workflow](ui-checks/workflows/46-electron-library-recovery.json) verifies
   that saving a new part leaves a damaged library intact and reports the affected part.
 
-The separate board routing issue remains open. An inverter output maps to pad 3, but the
-router misses its connection to a resistor. These software checks did not use physical hardware.
+## Phase 6 complete — Board integration, 2026-12-30
+
+The inverter output now reaches the resistor through U1 pad 3 and R1 pad 1.
+The PCB panel connects schematic pins to package pads, copper and solved readings.
+Manual routes survive net renumbering. Changed pin sets, provisional parts and broken
+copper block the manufacturing archive. A version 3 file keeps board edits across restarts.
+Older builds cannot open those files. Desktop checks opened a version 1 project from
+the launcher and a version 2 project through the File menu. Both upgraded files retained
+the original trace and via pad IDs.
+
+The [Phase 6 record](PHASE-6-BOARD-PLAN.md) links the acceptance tests and describes
+the remaining limits on electrical coverage and controlled-depth milling.
+Physical fabrication and bench testing remain separate.
 
 ## Editor and project reliability
 

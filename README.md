@@ -26,6 +26,22 @@ check how component tolerances affect the DC operating point. The sample count s
 many boards exceeded at least one checked limit. AC peaks, transients and ratings without a
 modeled check remain unassessed. Use **Cancel** to stop a sweep between solves.
 
+## From schematic to board
+
+Open the **PCB** panel and expand **Connections and checks**. Select a pin to inspect its
+part and compare the schematic terminal with the package pad. For a grouped circuit or a
+custom part, use **Board package** to select a real footprint before export. Check its pin
+order against the part you intend to fit.
+
+In **Board**, use **Route** to connect pads on the same net. The router keeps hand-drawn
+traces and vias when it recalculates other connections. Save the project to keep these edits.
+Projects with explicit board data require a version 3 reader.
+
+Use **Check Gerbers** to inspect the artwork and **Export ZIP** in the desktop app to save
+the manufacturing files. Review `validation-report.txt` for checks with missing measurements.
+The [board guide](PHASE-6-BOARD-PLAN.md) walks through package selection, a via repair and
+a four-layer export.
+
 ## Save and recover your work
 
 A dot on a project tab marks unsaved changes. When closing an edited tab, choose **Save and close**
