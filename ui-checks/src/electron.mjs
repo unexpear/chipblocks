@@ -150,9 +150,25 @@ export class ElectronSession {
     return this.page
   }
 
+  // Chromium can discard a pending evaluation result during startup. A fresh read is safe.
+  // Keep commands that can change state (menu clicks, dialog answers) on a single dispatch.
+  async readMain(read, arg) {
+    const app = this.app
+    try {
+      return await app.evaluate(read, arg)
+    } catch (error) {
+      if (
+        error.message !== 'electronApplication.evaluate: Resulting promise was garbage collected.'
+      )
+        throw error
+      this.log('Electron lost a read result. Repeating the read once.')
+      return app.evaluate(read, arg)
+    }
+  }
+
   /** Every app data folder must resolve inside the sandbox; otherwise stop before anything runs. */
   async verifyIsolation() {
-    const paths = await this.app.evaluate(
+    const paths = await this.readMain(
       ({ app }, names) => Object.fromEntries(names.map((n) => [n, app.getPath(n)])),
       GUARDED,
     )
@@ -246,11 +262,11 @@ export class ElectronSession {
   }
 
   async dialogCalls() {
-    return this.app.evaluate(() => globalThis.__uic?.calls ?? [])
+    return this.readMain(() => globalThis.__uic?.calls ?? [])
   }
 
   async menuItem(segs) {
-    return this.app.evaluate(({ Menu }, segs) => {
+    return this.readMain(({ Menu }, segs) => {
       let items = Menu.getApplicationMenu()?.items ?? []
       let item = null
       for (const seg of segs) {
@@ -305,7 +321,7 @@ export class ElectronSession {
   }
 
   async windowTitle() {
-    return this.app.evaluate(
+    return this.readMain(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getTitle() ?? null,
     )
   }

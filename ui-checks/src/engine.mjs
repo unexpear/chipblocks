@@ -765,11 +765,16 @@ export class Engine {
         await sleep(250 * i)
         continue
       }
+      // Creating a project can mount and solve the circuit before Playwright returns.
+      // A timed-out action may already have fired, so never send it a second time.
+      const timeout = this.map.defaults.readyTimeoutMs
       try {
-        await (dbl ? loc.dblclick({ timeout: 3000 }) : loc.click({ timeout: 3000 }))
+        await (dbl ? loc.dblclick({ timeout }) : loc.click({ timeout }))
         return { attempts: i }
       } catch (e) {
         last = String(e.message).split('\n')[0]
+        if (e.name === 'TimeoutError')
+          throw new StepError('driver', `click timed out on ${this.describe(spec)}: ${last}`)
         await sleep(250 * i)
       }
     }

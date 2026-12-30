@@ -155,8 +155,12 @@ node ui-checks/src/run.mjs --target electron --workflow electron-fab-zip --keep-
 ## How it drives
 
 - Waits on ready signals from the map, never on sleeps; asserts poll up to 5 s.
-- Clicks are hit-tested (`elementFromPoint`) first; a covered or off-screen control is reported
-  as `unreachable` with what covers it. Up to 3 attempts with backoff.
+- The runner checks the hit target with `elementFromPoint` up to three times before reporting
+  a covered or off-screen control as `unreachable`. A click can run a full project load and solve,
+  so it uses the screen readiness timeout. A timed-out click fails the step without sending it again.
+- If Electron reports that it garbage-collected a pending read result, the runner logs the loss
+  and repeats that read once. This applies to profile paths, dialog history, menu state and the
+  window title. It never repeats a menu action or adds a second dialog answer.
 - Fresh browser context (browser) or fresh app + sandbox (Electron) per workflow. Hidden
   (display:none) project tabs are ignored.
 - Failure categories: `assert` / `invariant` (the app didn't do what the map says),
