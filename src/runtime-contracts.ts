@@ -240,7 +240,7 @@ export type RuntimeEndpoint = {
 export type RuntimeNet = {
   id: NetId
   subgraphId: SubgraphId
-  domain: CircuitDomain
+  domain: CircuitDomain | 'mixed'
   endpoints: RuntimeEndpoint[]
   driverCount: number
   loadCount: number

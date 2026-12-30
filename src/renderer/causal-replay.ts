@@ -7,6 +7,7 @@ import {
   type RuntimeCausalEvent,
   type RuntimeDiagnostic,
   type RuntimeWhy,
+  type Unit,
 } from '../runtime-contracts.ts'
 import { type RuntimeWhyNode, whyExplanation } from '../runtime-why.ts'
 import type { TransientResult } from '../transient-solver.ts'
@@ -145,6 +146,14 @@ function whyForEvent(event: CausalReplayEventDraft): RuntimeWhy {
   ]
   const diagnostics = runtimeDiagnosticsFor(event)
   const firstDiagnostic = diagnostics[0]
+  const unit: Unit =
+    event.domain === 'digital'
+      ? event.nets.length > 1
+        ? 'dimensionless'
+        : 'boolean'
+      : event.kind === 'current-transition'
+        ? 'ampere'
+        : 'volt'
   return whyExplanation({
     id: `${event.id}-why`,
     state,
@@ -170,9 +179,7 @@ function whyForEvent(event: CausalReplayEventDraft): RuntimeWhy {
                 event.domain === 'digital' ? ('causal-replay' as const) : ('timeline' as const),
               label: event.signal ?? event.currentKey ?? 'value',
               detail: `${event.from} → ${event.to}`,
-              ...(event.currentKey === undefined
-                ? { quantity: { value: event.to, unit: 'boolean' as const } }
-                : { quantity: { value: event.to, unit: 'ampere' as const } }),
+              quantity: { value: event.to, unit },
             },
           ]),
     ],

@@ -119,8 +119,7 @@ const endpointInfo = (node: NetInspectorNode | undefined, portId: string): NetEn
   const terminal = node?.data?.definition
     ? terminalsOf(node.data.definition, node.data.parameters).find((item) => item.id === portId)
     : undefined
-  const role: NetEndpointRole =
-    definition === 'power_source' ? 'driver' : definition === 'ground' ? 'load' : 'passive'
+  const role: NetEndpointRole = definition === 'power_source' ? 'driver' : 'passive'
   return {
     nodeId: node?.id ?? '',
     nodeLabel,
@@ -135,23 +134,11 @@ const nextStepFor = (
   status: NetStatus,
   drivers: readonly NetEndpoint[],
   loads: readonly NetEndpoint[],
-  findings: readonly ContentionFinding[],
-  compatibilityIssue?: RuntimeDiagnostic,
+  diagnostic?: RuntimeDiagnostic,
 ): string => {
-  if (compatibilityIssue !== undefined) return compatibilityIssue.message
-  if (status === 'contended') {
-    return findings[0]?.message ?? 'Inspect the output drivers sharing this net.'
-  }
-  if (status === 'attention') {
-    return findings[0]?.message ?? 'Inspect the warning and its affected endpoints.'
-  }
-  if (status === 'undriven') {
-    return loads.length > 0
-      ? 'Inspect the load endpoints for a missing source, pull-up, or enabled driver.'
-      : 'Inspect this net for a missing source or enabled driver.'
-  }
+  if (diagnostic !== undefined) return diagnostic.message
   if (status === 'passive') {
-    return 'Inspect this passive-only net for a missing driver before relying on its value.'
+    return 'Inspect the readings and connected components. A passive connection can carry current through other parts of the circuit.'
   }
   if (drivers.length > 0 && loads.length === 0) {
     return 'Inspect whether this driven net is missing its intended load.'
@@ -210,27 +197,14 @@ function incompatibleConnectionDiagnostic(
   return undefined
 }
 
-function missingDriverDiagnostic(
-  root: string,
-  status: NetStatus,
-  loads: readonly NetEndpoint[],
-  passives: readonly NetEndpoint[],
-): RuntimeDiagnostic | undefined {
-  if (status !== 'undriven' && status !== 'passive') return undefined
-  const endpoint = loads[0] ?? passives[0]
-  const target = {
-    netId: asNetId(root),
-    ...(endpoint === undefined ? {} : endpointTarget(endpoint)),
-  }
-  const requiredInput = loads.length > 0
+function missingDriverDiagnostic(root: string, endpoint: NetEndpoint): RuntimeDiagnostic {
+  const target = { netId: asNetId(root), ...endpointTarget(endpoint) }
   return {
-    id: asDiagnosticId(`${requiredInput ? 'missing-required-input' : 'missing-driver'}-${root}`),
-    code: requiredInput ? 'missing-required-input' : 'missing-driver',
+    id: asDiagnosticId(`missing-required-input-${root}`),
+    code: 'missing-required-input',
     severity: 'warning',
     state: 'blocked',
-    message: requiredInput
-      ? `Required input ${endpoint?.nodeLabel ?? 'endpoint'} · ${endpoint?.portLabel ?? ''} has no driver on this net — inspect for a missing source or enabled driver.`
-      : 'This net has no source or driver; inspect for a missing source before relying on its value.',
+    message: `Required input ${endpoint.nodeLabel} · ${endpoint.portLabel} has no driver on this net. Inspect for a missing source or enabled driver.`,
     target,
     repair: {
       action: 'connect',
@@ -335,7 +309,16 @@ export function inspectNet(
   }, null)
   const hasError = findings.some((finding) => finding.severity === 'error')
   const hasWarning = findings.some((finding) => finding.severity === 'warning')
-  const incompatibility = incompatibleConnectionDiagnostic(root, endpoints)
+  // Wire junctions and labels carry the net's signal without declaring their own domain.
+  const terminals = endpoints.filter(
+    (endpoint) => endpoint.definition !== 'junction' && endpoint.definition !== 'net_label',
+  )
+  const domain = terminals[0]?.runtime.domain ?? 'electrical'
+  const mixed = terminals.some((endpoint) => endpoint.runtime.domain !== domain)
+  if (!mixed) {
+    for (const endpoint of endpoints) endpoint.runtime.domain = domain
+  }
+  const incompatibility = incompatibleConnectionDiagnostic(root, terminals)
   const status: NetStatus = hasError
     ? 'contended'
     : hasWarning || incompatibility !== undefined
@@ -368,26 +351,21 @@ export function inspectNet(
     }
   })
   if (incompatibility !== undefined) diagnostics.unshift(incompatibility)
-  const missingDriver = missingDriverDiagnostic(root, status, loads, passives)
-  if (missingDriver !== undefined) diagnostics.push(missingDriver)
-  const nextStep = nextStepFor(status, drivers, loads, findings, incompatibility ?? missingDriver)
+  if (status === 'undriven' && loads[0]) diagnostics.push(missingDriverDiagnostic(root, loads[0]))
+  const causeDiagnostic = diagnostics.find((item) => item.state === 'failed') ?? diagnostics[0]
+  const nextStep = nextStepFor(status, drivers, loads, causeDiagnostic)
   const net: RuntimeNet = {
     id: asNetId(root),
     subgraphId: asSubgraphId(`net:${root}`),
-    domain: 'electrical',
+    domain: mixed ? 'mixed' : domain,
     endpoints: endpoints.map((endpoint) => endpoint.runtime),
     driverCount: drivers.length,
     loadCount: loads.length,
     passiveCount: passives.length,
     status,
     state:
-      status === 'contended'
-        ? 'failed'
-        : status === 'attention'
-          ? 'waiting'
-          : status === 'driven'
-            ? 'complete'
-            : 'blocked',
+      causeDiagnostic?.state ??
+      (status === 'passive' && currentA === null && voltageDropV === null ? 'ready' : 'complete'),
     nextStep,
     readings: {
       current: { value: currentA, unit: 'ampere' },
@@ -446,7 +424,6 @@ export function inspectNet(
       detail: nextStep,
     },
   ]
-  const causeDiagnostic = diagnostics[0]
   const cause =
     causeDiagnostic === undefined
       ? undefined

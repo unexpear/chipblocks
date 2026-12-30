@@ -1,7 +1,9 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, test } from 'vitest'
+import { solveDC } from '../src/dc-solver.ts'
 import type { BlockPort } from '../src/renderer/blocks.ts'
+import { canvasToWorld } from '../src/renderer/canvas-to-world.ts'
 import { inspectNet } from '../src/renderer/net-inspector.ts'
 import { NetInspector } from '../src/renderer/net-inspector.tsx'
 
@@ -14,6 +16,104 @@ const port = (id: string, drive: BlockPort['drive']): BlockPort => ({
 })
 
 describe('inspectNet', () => {
+  test.each([
+    'digital',
+    'thermal',
+    'control',
+  ] as const)('a junction carries the connected %s signal without introducing a domain mismatch', (domain) => {
+    const inspection = inspectNet(
+      [
+        { id: 'tap', data: { definition: 'junction' } },
+        {
+          id: 'a',
+          data: {
+            definition: 'block',
+            block: { ports: [{ ...port('out', 'push_pull'), domain }] },
+          },
+        },
+        {
+          id: 'b',
+          data: { definition: 'block', block: { ports: [{ ...port('in', 'input'), domain }] } },
+        },
+      ],
+      [
+        { source: 'a', sourceHandle: 'out', target: 'tap', targetHandle: 'tie' },
+        { source: 'tap', sourceHandle: 'tie', target: 'b', targetHandle: 'in' },
+      ],
+      'tap tie',
+    )
+    expect(inspection?.net.domain).toBe(domain)
+    expect(inspection?.net.endpoints.map((endpoint) => endpoint.domain)).toEqual([
+      domain,
+      domain,
+      domain,
+    ])
+    expect(inspection?.diagnostics).toEqual([])
+  })
+
+  test('a solved voltage divider midpoint needs no driver on the wire between its resistors', () => {
+    const scalar = (amount: number, unit: string) => ({
+      value: { kind: 'scalar' as const, amount, unit },
+    })
+    const nodes = [
+      { id: 'V1', definition: 'power_source', parameters: { nominal_voltage: scalar(5, 'volt') } },
+      ...['R1', 'R2'].map((id) => ({
+        id,
+        definition: 'resistor',
+        parameters: { resistance: scalar(1000, 'ohm') },
+      })),
+      { id: 'GND', definition: 'ground' },
+    ]
+    const wire = (
+      id: string,
+      source: string,
+      sourceHandle: string,
+      target: string,
+      targetHandle: string,
+    ) => ({ id, source, sourceHandle, target, targetHandle })
+    const edges = [
+      wire('W1', 'V1', 'terminal_positive', 'R1', 'terminal_a'),
+      wire('W2', 'R1', 'terminal_b', 'R2', 'terminal_a'),
+      wire('W3', 'R2', 'terminal_b', 'V1', 'terminal_negative'),
+      wire('W4', 'GND', 'reference_terminal', 'V1', 'terminal_negative'),
+    ]
+    const dc = solveDC(canvasToWorld(nodes, edges))
+    expect(dc.status).toBe('solved')
+    const inspection = inspectNet(
+      nodes.map(({ id, ...data }) => ({ id, data })),
+      edges.map((edge) => ({ ...edge, data: { amps: dc.branches.get(`wire_${edge.id}`) } })),
+      'R1 terminal_b',
+    )
+    if (!inspection) throw new Error('Missing divider connection')
+    expect(inspection.status).toBe('passive')
+    expect(inspection.currentA).toBeCloseTo(0.0025, 8)
+    expect(inspection.why.state).toBe('complete')
+    expect(inspection.why.firstBlockedHop).toBeUndefined()
+    expect(inspection.diagnostics).toEqual([])
+    const html = renderToStaticMarkup(createElement(NetInspector, { inspection }))
+    expect(html).not.toMatch(/missing (source|driver)|Connect a valid source|BLOCKED/)
+  })
+
+  test('a ground reference is not an input demanding a driver', () => {
+    const inspection = inspectNet(
+      [
+        { id: 'R', data: { definition: 'resistor' } },
+        { id: 'G', data: { definition: 'ground' } },
+      ],
+      [
+        {
+          source: 'R',
+          sourceHandle: 'terminal_a',
+          target: 'G',
+          targetHandle: 'reference_terminal',
+        },
+      ],
+      'G reference_terminal',
+    )
+    expect(inspection?.diagnostics).toEqual([])
+    expect(inspection?.net.state).toBe('ready')
+  })
+
   test('collects every endpoint and solved wire metric in one net report', () => {
     const inspection = inspectNet(
       [
@@ -155,6 +255,14 @@ describe('inspectNet', () => {
       'digital-source out',
     )
     expect(inspection?.status).toBe('attention')
+    expect(inspection?.net.domain).toBe('mixed')
+    expect(inspection?.net.state).toBe('failed')
+    expect(inspection?.why.state).toBe('failed')
+    expect(inspection?.why.firstBlockedHop).toMatchObject({
+      kind: 'net',
+      state: 'failed',
+      target: { netId: inspection?.net.id },
+    })
     expect(inspection?.diagnostics[0]).toMatchObject({
       code: 'incompatible-connection',
       state: 'failed',

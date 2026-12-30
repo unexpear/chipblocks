@@ -34,6 +34,7 @@ describe('causal replay index', () => {
     })
     expect(transition?.sources[0]?.label).toBe('Counter')
     expect(transition?.sources[0]?.terminals?.length).toBe(4)
+    expect(transition?.why.observations[0]?.quantity).toEqual({ value: 2, unit: 'dimensionless' })
     expect(transition?.runtime).toMatchObject({
       domain: 'digital',
       state: 'complete',
@@ -95,6 +96,10 @@ describe('causal replay index', () => {
     )
     const currentEvent = replay.events.find((event) => event.kind === 'current-transition')
     expect(netEvent?.sources.map((source) => source.label)).toEqual(['Load block'])
+    expect(netEvent?.why.observations[0]).toMatchObject({
+      source: 'timeline',
+      quantity: { value: 5, unit: 'volt' },
+    })
     expect(currentEvent).toMatchObject({ nets: ['n1', 'n2'], from: 0, to: 0.02 })
     expect(currentEvent?.sources[0]?.id).toBe('wire_e1')
     expect(currentEvent?.runtime.chain.net).toBe('n1')
