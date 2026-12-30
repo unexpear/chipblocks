@@ -80,11 +80,12 @@ export function TimingPanel({
             `⚠ ${holdViolations.length} violation${holdViolations.length === 1 ? '' : 's'}`,
             THEME.statusWarn,
           )
-        : row('Hold', 'ok')}
+        : report.state === 'blocked'
+          ? row('Hold', 'unavailable', THEME.statusWarn)
+          : row('Hold', 'ok')}
       <div style={{ fontSize: 9, color: THEME.textFaint, marginTop: 4, lineHeight: 1.4 }}>
-        Gate delays + the critical path are real (from the transistors). The flip-flop's clock-to-Q
-        / setup / hold are traced from its master-slave latch depths × a real NAND delay (worst
-        case).
+        Gate delay estimates use transistor parameters. Flip-flop timing estimates use the latch
+        depths and worst-case NAND delay.
       </div>
       <WhyPanel system={report.why} title="Why this timing result" />
     </div>

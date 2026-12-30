@@ -4,6 +4,7 @@ import {
   asDiagnosticId,
   asSubgraphId,
   type RuntimeDiagnostic,
+  type RuntimeWhy,
   type RuntimeWhySystem,
   type SubgraphId,
 } from './runtime-contracts.ts'
@@ -153,7 +154,7 @@ export type HoldResult = {
 /** Hold check for one path. Independent of the clock period — a violation can't be clocked away. */
 export function holdCheck(path: TimingPath, reg: RegisterTiming, skew = 0): HoldResult {
   const slack = reg.clockToQ + path.logicDelayMin - (reg.hold + skew)
-  return { slack, violated: slack < 0 }
+  return { slack, violated: Number.isFinite(slack) && slack < 0 }
 }
 
 /** The critical path = the register-to-register path with the largest setup-limiting delay. */
@@ -182,6 +183,8 @@ export type TimingReport = {
   why: RuntimeWhySystem
 }
 
+const knownDelay = (delay: number) => Number.isFinite(delay) && delay >= 0
+
 /** Analyse a whole design: critical path, max frequency, setup slack at `clockPeriod`, hold failures. */
 export function analyzeTiming(
   paths: TimingPath[],
@@ -190,47 +193,72 @@ export function analyzeTiming(
   skew = 0,
 ): TimingReport {
   const critical = criticalPath(paths)
-  const registerUncharacterized =
-    !Number.isFinite(reg.clockToQ) ||
-    reg.clockToQ < 0 ||
-    !Number.isFinite(reg.setup) ||
-    reg.setup < 0 ||
-    !Number.isFinite(reg.hold) ||
-    reg.hold < 0
-  const pathUncharacterized =
-    critical !== undefined &&
-    (!Number.isFinite(critical.logicDelayMax) || critical.logicDelayMax < 0)
-  const uncharacterized = registerUncharacterized || pathUncharacterized
+  const holdKnown = knownDelay(reg.clockToQ) && knownDelay(reg.hold) && knownDelay(skew)
+  const registerUncharacterized = !holdKnown || !knownDelay(reg.setup)
+  const missingDelay = paths.find(
+    (path) => !knownDelay(path.logicDelayMin) || !knownDelay(path.logicDelayMax),
+  )
+  const uncharacterized = registerUncharacterized || missingDelay !== undefined
   const setup =
     critical && !uncharacterized ? setupCheck(critical, reg, clockPeriod, skew) : undefined
   const holdViolations = paths.filter(
-    (p) =>
-      Number.isFinite(p.logicDelayMin) && p.logicDelayMin >= 0 && holdCheck(p, reg, skew).violated,
+    (path) => holdKnown && knownDelay(path.logicDelayMin) && holdCheck(path, reg, skew).violated,
   )
   const diagnostics: RuntimeDiagnostic[] = []
+  const explanations: RuntimeWhy[] = []
+  const reportIssue = (path: TimingPath | undefined, diagnostic: RuntimeDiagnostic) => {
+    diagnostics.push(diagnostic)
+    explanations.push(
+      whyForDiagnostic(diagnostic, {
+        ...(path && {
+          source: {
+            kind: 'source',
+            label: path.from,
+            state: 'complete',
+            target: { blockId: asBlockId(path.from) },
+          },
+          terminal: {
+            kind: 'terminal',
+            label: path.to,
+            state: 'complete',
+            target: { blockId: asBlockId(path.to) },
+          },
+        }),
+        deviceState: {
+          kind: 'device-state',
+          label: 'timing path',
+          state: diagnostic.state,
+          detail: diagnostic.message,
+        },
+      }),
+    )
+  }
   if (uncharacterized) {
+    const path = missingDelay ?? critical
     const target = {
-      blockId: asBlockId(critical?.to ?? 'register'),
-      subgraphId: critical?.subgraphId ?? asSubgraphId('timing'),
+      blockId: asBlockId(path?.to ?? 'register'),
+      subgraphId: path?.subgraphId ?? asSubgraphId('timing'),
     }
-    diagnostics.push({
+    reportIssue(path, {
       id: asDiagnosticId(
-        critical
-          ? `timing-uncharacterized-${critical.from}-${critical.to}`
-          : 'timing-uncharacterized-register',
+        path ? `timing-uncharacterized-${path.from}-${path.to}` : 'timing-uncharacterized-register',
       ),
       code: 'uncharacterized-delay',
       severity: 'error',
       state: 'blocked',
-      message: registerUncharacterized
-        ? 'flip-flop clock-to-Q/setup/hold is uncharacterized; no max frequency is claimed'
-        : `critical path ${critical?.from ?? '?'} → ${critical?.to ?? '?'} has an uncharacterized logic delay; no max frequency is claimed`,
+      message: !knownDelay(skew)
+        ? 'Clock skew must be finite and nonnegative.'
+        : registerUncharacterized
+          ? 'Flip-flop timing is uncharacterized. The clock limit and hold check are unavailable.'
+          : `Path ${path?.from} → ${path?.to} has an uncharacterized logic delay. Timing coverage is incomplete.`,
       target,
       repair: {
         action: 'select',
-        message: registerUncharacterized
-          ? 'Characterize the flip-flop timing from real gate delays before claiming a max clock.'
-          : 'Expand composite gates to characterized transistors or supply missing device parameters.',
+        message: !knownDelay(skew)
+          ? 'Check the clock skew allowance.'
+          : registerUncharacterized
+            ? 'Check the supply voltage and flip-flop gate delays.'
+            : 'Expand composite gates to characterized transistors or supply missing device parameters.',
         target,
       },
     })
@@ -240,7 +268,7 @@ export function analyzeTiming(
       blockId: asBlockId(critical.to),
       subgraphId: critical.subgraphId ?? asSubgraphId('timing'),
     }
-    diagnostics.push({
+    reportIssue(critical, {
       id: asDiagnosticId(`timing-setup-${critical.from}-${critical.to}`),
       code: 'setup-violation',
       severity: 'error',
@@ -259,7 +287,7 @@ export function analyzeTiming(
       blockId: asBlockId(path.to),
       subgraphId: path.subgraphId ?? asSubgraphId('timing'),
     }
-    diagnostics.push({
+    reportIssue(path, {
       id: asDiagnosticId(`timing-hold-${path.from}-${path.to}`),
       code: 'hold-violation',
       severity: 'error',
@@ -282,33 +310,7 @@ export function analyzeTiming(
         : 'complete'
   const why =
     diagnostics.length > 0
-      ? whySystemFor(
-          diagnostics.map((diagnostic) =>
-            whyForDiagnostic(diagnostic, {
-              ...(critical === undefined
-                ? {}
-                : {
-                    source: {
-                      kind: 'source',
-                      label: critical.from,
-                      target: { blockId: asBlockId(critical.from) },
-                    },
-                    terminal: {
-                      kind: 'terminal',
-                      label: critical.to,
-                      target: { blockId: asBlockId(critical.to) },
-                    },
-                  }),
-              deviceState: {
-                kind: 'device-state',
-                label: 'timing path',
-                state: 'failed',
-                detail: diagnostic.message,
-              },
-            }),
-          ),
-          state,
-        )
+      ? whySystemFor(explanations, state)
       : whySystemForAnalysis({
           engine: 'timing',
           status: state === 'complete' ? 'complete' : 'waiting',

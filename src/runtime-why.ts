@@ -113,7 +113,13 @@ export function causeKindForDiagnostic(code: string): RuntimeWhyCause['kind'] {
     return 'overload'
   }
   if (code.includes('thermal') || code.includes('temperature')) return 'thermal'
-  if (code.includes('timing') || code.includes('setup') || code.includes('hold')) return 'timing'
+  if (
+    code === 'uncharacterized-delay' ||
+    code.includes('timing') ||
+    code.includes('setup') ||
+    code.includes('hold')
+  )
+    return 'timing'
   if (code.includes('meter') || code.includes('measurement')) return 'measurement'
   return 'solver'
 }

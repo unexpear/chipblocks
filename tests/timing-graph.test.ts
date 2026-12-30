@@ -1,3 +1,5 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, test } from 'vitest'
 import type { BlockData } from '../src/renderer/blocks.ts'
 import {
@@ -16,6 +18,7 @@ import {
   isSequentialBlock,
   traceTimingPaths,
 } from '../src/renderer/timing-graph.ts'
+import { TimingPanel } from '../src/renderer/timing-panel.tsx'
 import { analyzeTiming, type RegisterTiming } from '../src/static-timing.ts'
 
 describe('isSequentialBlock — registers are the timing endpoints', () => {
@@ -84,6 +87,36 @@ const node = (id: string, definition: string, block: BlockData) => ({
 const TRACE = { supplyVoltage: 5, wireCapacitance: 0, defaultInputCapacitance: 120e-12 }
 
 describe('traceTimingPaths — register → gates → register', () => {
+  test('the timing panel withholds a hold pass when the supply cannot switch the gate', () => {
+    const nodes = [
+      node('FF1', 'block', D_FLIPFLOP_BLOCK),
+      node('INV', 'block', INVERTER_BLOCK),
+      node('FF2', 'block', D_FLIPFLOP_BLOCK),
+    ]
+    const edges = [
+      { source: 'FF1', sourceHandle: 'q', target: 'INV', targetHandle: 'in' },
+      { source: 'INV', sourceHandle: 'out', target: 'FF2', targetHandle: 'd' },
+    ]
+    const timing = (supplyVoltage: number) => {
+      const options = { ...TRACE, supplyVoltage, wireCapacitance: 5e-12 }
+      const paths = traceTimingPaths(nodes, edges, options)
+      const report = analyzeTiming(paths, flipFlopTiming(supplyVoltage, options), 1e-6)
+      const text = renderToStaticMarkup(
+        createElement(TimingPanel, { report, clockDetected: true, light: false }),
+      )
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/ +/g, ' ')
+      return { report, text }
+    }
+    expect(timing(5).text).toContain('Hold ok')
+    const low = timing(1)
+    expect(low.report.state).toBe('blocked')
+    expect(low.report.why.explanations[0]?.cause?.kind).toBe('timing')
+    expect(low.report.why.firstBlockedHop?.kind).toBe('device-state')
+    expect(low.text).toContain('Hold unavailable')
+    expect(low.text).not.toContain('Hold ok')
+  })
+
   test('a flip-flop through two inverters to a flip-flop = one path, both gates, summed delay', () => {
     const nodes = [
       node('r1', 'logic_d_flipflop', mockRegister),

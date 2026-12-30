@@ -90,6 +90,30 @@ describe('criticalPath + analyzeTiming — the slowest path sets the clock', () 
     expect(report.state).toBe('waiting')
     expect(report.why.state).toBe('waiting')
   })
+  test('a missing minimum delay on a faster path blocks certification of the whole design', () => {
+    const report = analyzeTiming(
+      [...paths, path('X', 'Y', 1e-9, Number.POSITIVE_INFINITY, [])],
+      reg,
+      10e-9,
+    )
+    expect(report.state).toBe('blocked')
+    expect(report.diagnostics[0]).toMatchObject({
+      code: 'uncharacterized-delay',
+      target: { blockId: 'Y' },
+    })
+    expect(report.why.explanations[0]?.path.map((step) => step.label)).toEqual([
+      'X',
+      'Y',
+      'timing path',
+      'uncharacterized-delay',
+    ])
+  })
+  test('an unavailable register hold time cannot establish a violation', () => {
+    const report = analyzeTiming(paths, { ...reg, hold: Number.POSITIVE_INFINITY }, 10e-9)
+    expect(report.state).toBe('blocked')
+    expect(report.holdViolations).toEqual([])
+    expect(report.diagnostics.map((d) => d.code)).toEqual(['uncharacterized-delay'])
+  })
   test('never reports 1/Infinity as a measured 0 Hz ceiling', () => {
     const infinitePath = analyzeTiming(
       [path('A', 'B', Number.POSITIVE_INFINITY, 1e-9, ['g1'])],
