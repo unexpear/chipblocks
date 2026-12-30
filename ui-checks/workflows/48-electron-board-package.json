@@ -1,0 +1,214 @@
+{
+  "name": "electron-board-package",
+  "targets": ["electron"],
+  "title": "Assign a real board package to a grouped resistor and restore the routed pin mapping",
+  "covers": ["start", "workspace", "pcbPanel", "boardWorkspace"],
+  "viewport": { "width": 1600, "height": 1000 },
+  "steps": [
+    {
+      "id": "inspect-provisional",
+      "title": "The grouped resistor routes from its external output on provisional pad 2",
+      "screen": "pcbPanel",
+      "do": [
+        { "open": "start" },
+        { "click": "start.myProjects" },
+        {
+          "writeFile": {
+            "path": "{files}/Grouped.chipblocks",
+            "json": {
+              "format": "chipblocks-circuit",
+              "version": 2,
+              "nodes": [
+                {
+                  "id": "U1",
+                  "definition": "block",
+                  "x": 0,
+                  "y": 0,
+                  "block": {
+                    "name": "Grouped resistor",
+                    "origin": { "x": 0, "y": 0 },
+                    "nodes": [{ "id": "inner", "definition": "resistor", "x": 0, "y": 0 }],
+                    "edges": [],
+                    "ports": [
+                      {
+                        "id": "in",
+                        "label": "IN",
+                        "side": "left",
+                        "inner": { "nodeId": "inner", "handleId": "terminal_a" }
+                      },
+                      {
+                        "id": "out",
+                        "label": "OUT",
+                        "side": "right",
+                        "inner": { "nodeId": "inner", "handleId": "terminal_b" }
+                      }
+                    ]
+                  }
+                },
+                { "id": "R1", "definition": "resistor", "x": 320, "y": 0 }
+              ],
+              "wires": [
+                {
+                  "id": "signal",
+                  "source": "U1",
+                  "sourceHandle": "out",
+                  "target": "R1",
+                  "targetHandle": "terminal_a"
+                }
+              ]
+            }
+          }
+        },
+        { "dialog": { "open": "{files}/Grouped.chipblocks" } },
+        { "click": "start.openSaved" },
+        { "waitReady": "workspace" },
+        { "open": "pcbPanel" },
+        { "click": { "css": "[data-testid='pcb-connections'] summary" } },
+        { "click": { "role": "button", "name": "U1 · out", "exact": true } }
+      ],
+      "expect": [
+        { "type": "attr", "sel": "pcbPanel.summary", "name": "data-routed", "matches": "^1$" },
+        {
+          "type": "text",
+          "sel": { "css": "[data-testid='pcb-connections'] tr:has(button[title='U1'])" },
+          "matches": "U1 · out\\s*2\\s*net_\\d+\\s*Routed"
+        },
+        { "type": "value", "sel": { "label": "Board package" }, "equals": "" },
+        {
+          "type": "text",
+          "sel": { "css": "section[aria-label='Package assignment']" },
+          "matches": "Provisional"
+        },
+        { "type": "disabled", "sel": "pcbPanel.exportZip" }
+      ]
+    },
+    {
+      "id": "assign-package",
+      "title": "Choose a library 0805 package for the block and save its assignment",
+      "screen": "pcbPanel",
+      "do": [
+        {
+          "select": { "label": "Board package" },
+          "option": "0805 (2012 metric) chip · R_0805_2012Metric"
+        },
+        { "waitFor": { "type": "visible", "sel": "workspace.edited" } },
+        { "dialog": { "save": "{files}/Packaged.chipblocks" } },
+        { "menu": "File ▸ Save Circuit As" }
+      ],
+      "expect": [
+        { "type": "value", "sel": { "label": "Board package" }, "equals": "R_0805_2012Metric" },
+        {
+          "type": "file",
+          "path": "{files}/Packaged.chipblocks",
+          "json": [
+            { "at": "version", "eq": 3 },
+            { "at": "nodes[0].footprintId", "eq": "R_0805_2012Metric" },
+            { "at": "nodes[0].block.ports[1].id", "eq": "out" },
+            { "at": "wires[0].sourceHandle", "eq": "out" }
+          ]
+        },
+        { "type": "absent", "sel": "workspace.edited" }
+      ]
+    },
+    {
+      "id": "restore-package",
+      "title": "A fresh desktop session preserves the assigned package and the routed output on pad 2",
+      "screen": "pcbPanel",
+      "do": [
+        { "relaunch": true },
+        { "open": "start" },
+        { "click": "start.myProjects" },
+        { "dialog": { "open": "{files}/Packaged.chipblocks" } },
+        { "click": "start.openSaved" },
+        { "waitReady": "workspace" },
+        { "open": "pcbPanel" },
+        { "click": { "css": "[data-testid='pcb-connections'] summary" } },
+        { "click": { "role": "button", "name": "U1 · out", "exact": true } }
+      ],
+      "expect": [
+        { "type": "value", "sel": { "label": "Board package" }, "equals": "R_0805_2012Metric" },
+        {
+          "type": "text",
+          "sel": { "css": "section[aria-label='Package assignment']" },
+          "matches": "Library · R_0805_2012Metric"
+        },
+        {
+          "type": "text",
+          "sel": { "css": "[data-testid='pcb-connections'] tr:has(button[title='U1'])" },
+          "matches": "U1 · out\\s*2\\s*net_\\d+\\s*Routed"
+        },
+        { "type": "attr", "sel": "pcbPanel.summary", "name": "data-routed", "matches": "^1$" },
+        { "type": "absent", "sel": "workspace.edited" }
+      ]
+    },
+    {
+      "id": "draw-copper",
+      "title": "Hand-route the output and deliberately put a via on its pad",
+      "screen": "boardWorkspace",
+      "do": [
+        { "click": "pcbPanel.close" },
+        { "click": "workspace.crumbBoard" },
+        { "waitReady": "boardWorkspace" },
+        { "click": "boardWorkspace.route" },
+        { "click": { "css": "[data-part='U1'] [data-pad='2'] > rect" } },
+        { "click": { "css": "[data-part='R1'] [data-pad='1'] > rect" } },
+        { "waitFor": { "type": "visible", "sel": "workspace.edited" } },
+        { "click": "boardWorkspace.via" },
+        { "click": { "css": "[data-part='U1'] [data-pad='2'] > rect" } },
+        { "dialog": { "save": "{files}/Copper.chipblocks" } },
+        { "menu": "File ▸ Save Circuit As" }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{files}/Copper.chipblocks",
+          "json": [
+            { "at": "traces[0].netPads", "eq": ["R1/1", "U1/2"] },
+            { "at": "traces[0].layer", "eq": "top" },
+            { "at": "vias[0].netPads", "eq": ["R1/1", "U1/2"] }
+          ]
+        },
+        { "type": "absent", "sel": "workspace.edited" }
+      ]
+    },
+    {
+      "id": "restore-copper",
+      "title": "Reopen both manual edits and see why a via on a pad blocks manufacturing",
+      "screen": "pcbPanel",
+      "do": [
+        { "relaunch": true },
+        { "open": "start" },
+        { "click": "start.myProjects" },
+        { "dialog": { "open": "{files}/Copper.chipblocks" } },
+        { "click": "start.openSaved" },
+        { "waitReady": "workspace" },
+        { "open": "pcbPanel" },
+        { "click": { "css": "[data-testid='pcb-connections'] summary" } }
+      ],
+      "expect": [
+        { "type": "visible", "sel": { "label": "Remove trace 1" } },
+        { "type": "visible", "sel": { "label": "Remove via 1" } },
+        { "type": "disabled", "sel": "pcbPanel.exportZip" },
+        {
+          "type": "attr",
+          "sel": "pcbPanel.exportZip",
+          "name": "data-export-reason",
+          "matches": "via-in-pad"
+        }
+      ]
+    },
+    {
+      "id": "repair-via",
+      "title": "Removing the offending via clears DRC and keeps the hand route",
+      "screen": "pcbPanel",
+      "do": [{ "click": { "label": "Remove via 1" } }],
+      "expect": [
+        { "type": "visible", "sel": { "label": "Remove trace 1" } },
+        { "type": "absent", "sel": { "label": "Remove via 1" } },
+        { "type": "attr", "sel": "pcbPanel.summary", "name": "data-drc", "matches": "^0$" },
+        { "type": "attr", "sel": "pcbPanel.summary", "name": "data-routed", "matches": "^1$" },
+        { "type": "enabled", "sel": "pcbPanel.exportZip" }
+      ]
+    }
+  ]
+}

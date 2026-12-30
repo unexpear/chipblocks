@@ -1,0 +1,129 @@
+{
+  "name": "electron-board-roundtrip",
+  "targets": ["electron"],
+  "title": "Restore a four-layer board, keep a cavity from being lost on export and verify the finished archive",
+  "covers": ["workspace", "pcbPanel"],
+  "viewport": { "width": 1600, "height": 1000 },
+  "steps": [
+    {
+      "id": "pin-connections",
+      "title": "Check the pins on the routed LED board",
+      "screen": "pcbPanel",
+      "do": [
+        {
+          "macro": "newProject",
+          "with": { "category": "start.circuit", "template": "start.tplLed" }
+        },
+        { "open": "pcbPanel" },
+        { "click": { "css": "[data-testid='pcb-connections'] summary" } }
+      ],
+      "expect": [
+        { "type": "visible", "sel": { "role": "table", "name": "Pin to pad connections" } },
+        { "type": "attr", "sel": "pcbPanel.summary", "name": "data-routed", "matches": "^3$" },
+        { "type": "enabled", "sel": "pcbPanel.exportZip" }
+      ]
+    },
+    {
+      "id": "save-cavity",
+      "title": "A four-layer board with a pocket must keep its depth when saved",
+      "screen": "pcbPanel",
+      "do": [
+        { "click": { "css": "[data-testid='pcb-connections'] summary" } },
+        { "select": { "label": "Copper layer count" }, "option": "4-layer" },
+        { "click": { "role": "button", "name": "+ Cavity" } },
+        { "dialog": { "save": "{files}/Board.chipblocks" } },
+        { "menu": "File ▸ Save Circuit" }
+      ],
+      "expect": [
+        { "type": "disabled", "sel": "pcbPanel.exportZip" },
+        {
+          "type": "attr",
+          "sel": "pcbPanel.exportZip",
+          "name": "data-export-reason",
+          "matches": "controlled-depth recess"
+        },
+        {
+          "type": "file",
+          "path": "{files}/Board.chipblocks",
+          "json": [
+            { "at": "version", "eq": 3 },
+            { "at": "stackup.copperLayers", "eq": 4 },
+            { "at": "recesses[0].side", "eq": "top" },
+            { "at": "recesses[0].depthMm", "eq": 0.8 }
+          ]
+        },
+        { "type": "absent", "sel": "workspace.edited" }
+      ]
+    },
+    {
+      "id": "relaunch",
+      "title": "Reopening the saved board still blocks a flat manufacturing archive",
+      "screen": "pcbPanel",
+      "do": [
+        { "relaunch": true },
+        { "open": "start" },
+        { "click": "start.myProjects" },
+        { "dialog": { "open": "{files}/Board.chipblocks" } },
+        { "click": "start.openSaved" },
+        { "waitReady": "workspace" },
+        { "open": "pcbPanel" }
+      ],
+      "expect": [
+        { "type": "visible", "sel": { "label": "Milled depth (mm)" } },
+        { "type": "disabled", "sel": "pcbPanel.exportZip" },
+        {
+          "type": "attr",
+          "sel": "pcbPanel.exportZip",
+          "name": "data-export-reason",
+          "matches": "controlled-depth recess"
+        }
+      ]
+    },
+    {
+      "id": "clear-cavity",
+      "title": "Removing the pocket restores export and marks the tab edited",
+      "screen": "pcbPanel",
+      "do": { "click": { "role": "button", "name": "Remove recess 1" } },
+      "expect": [
+        { "type": "enabled", "sel": "pcbPanel.exportZip" },
+        { "type": "visible", "sel": "workspace.edited" }
+      ]
+    },
+    {
+      "id": "undo-cavity",
+      "title": "Undo restores the pocket, saved state and export refusal",
+      "screen": "pcbPanel",
+      "do": { "menu": "Edit ▸ Undo" },
+      "expect": [
+        { "type": "disabled", "sel": "pcbPanel.exportZip" },
+        { "type": "absent", "sel": "workspace.edited" }
+      ]
+    },
+    {
+      "id": "four-layer-zip",
+      "title": "Redo and inspect the exported inner and outer copper files",
+      "screen": "pcbPanel",
+      "do": [
+        { "menu": "Edit ▸ Redo" },
+        { "waitFor": { "type": "enabled", "sel": "pcbPanel.exportZip" } },
+        { "dialog": { "save": "{out}/Board.zip" } },
+        { "click": "pcbPanel.exportZip" }
+      ],
+      "expect": [
+        {
+          "type": "zip",
+          "path": "{out}/Board.zip",
+          "noEmptyEntries": true,
+          "entries": [
+            { "nameRe": "-F_Cu[.]gtl$" },
+            { "nameRe": "-In1_Cu[.]g2$" },
+            { "nameRe": "-In2_Cu[.]g3$" },
+            { "nameRe": "-B_Cu[.]gbl$" },
+            { "nameRe": "^board-stackup[.]txt$" },
+            { "nameRe": "^validation-report[.]txt$" }
+          ]
+        }
+      ]
+    }
+  ]
+}
