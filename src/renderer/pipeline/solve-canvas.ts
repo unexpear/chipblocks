@@ -963,7 +963,7 @@ export function solveCanvasDispatch(
 
 /** The logic high/low threshold (≈ Vcc/2) for the tri-state enable check — half the largest power
  *  source voltage. Undefined when there's no supply (then enable levels can't be judged → caution). */
-function logicThreshold(world: World): number | undefined {
+export function logicThreshold(world: World): number | undefined {
   let vcc = 0
   for (const inst of world.instances.values()) {
     if (inst.definition !== 'power_source') continue
