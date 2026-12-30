@@ -1,6 +1,6 @@
 # ChipBlocks — Project Status
 
-> Local verification on 2026-12-20 with Linux. All four code checks passed on Node.js 24.24.0 and 22.13.0.
+> Local verification on 2026-12-30 with Linux. All four code checks passed on Node.js 24.24.0 and 22.13.0.
 
 ## Verification gates
 
@@ -10,16 +10,20 @@ separately to exercise the editor and desktop integrations.
 | Gate | Command | Local result |
 |---|---|---|
 | TypeScript | `npm run typecheck` | Passed |
-| Biome | `npm run lint` | Passed across the repository |
-| Vitest | `npm test -- --maxWorkers=4` | 6,442 passed in 461 files |
+| Biome | `npm run lint` | 963 files checked |
+| Vitest | `npm test -- --maxWorkers=4` | 6,475 passed in 462 files |
 | Production build | `npm run build` | Main process, preload and renderer built |
 | Chromium | `npm run ui-checks` | 183 steps passed, 6 desktop-only steps skipped |
-| Electron | `npm run ui-checks:electron` | 172 steps passed, none skipped |
+| Electron | `npm run ui-checks:electron` | 174 steps passed, none skipped |
 | Dependencies | `npm ci`, `npm ls --all`, `npm audit`, `npm audit --omit=dev` | Clean install and dependency tree passed, both audits reported zero vulnerabilities |
 
-The desktop suite covered the six browser skips. Two checks that require OS storage failed in
-the original desktop session. The complete rerun passed using a temporary GNOME keyring and
-an isolated session bus. The HTTPS registry workflow passed with its local test certificate.
+The desktop suite covered the six browser skips. It used a temporary GNOME keyring and
+an isolated session bus for the OS storage checks. The HTTPS registry workflow passed with
+its local test certificate. The [UI runner](ui-checks/README.md#how-it-drives) allows time
+for the initial solve during project creation and protects against duplicate clicks.
+
+The dependency audit initially flagged nine entries in the development tree. Updating five
+existing development packages cleared those findings. The production audit was clean throughout.
 
 We built the Linux x64 AppImage and unsigned Windows x64 NSIS installer with publishing disabled.
 Both extracted archives matched their unpacked builds. They included the tested application,
@@ -27,6 +31,26 @@ the five expected notice files and the list of 37 bundled packages. The three
 [build-only dependencies](THIRD-PARTY-LICENSES.md#desktop-packaging-dependencies) stayed out
 of both archives. The extracted Linux app opened the LED project. Windows execution and
 macOS packaging remain untested.
+
+## Phase 0–5 audit follow-up
+
+- **Phase 0** retained its baseline. The transformer, coupling and gate-capacitance regressions
+  passed on both Node versions.
+- **Phase 1** keeps digital connections digital and records voltage transitions in volts.
+  See the [net inspector](tests/net-inspector.test.ts) and [timeline](tests/causal-replay.test.ts) tests.
+- **Phase 2** explains a working resistor divider as a passive connection. An incompatible
+  connection identifies the first failed step. The [timing panel](tests/timing-graph.test.ts)
+  reports unavailable hold timing at 1 V and a finite estimate in the 5 V control.
+- **Phase 3** uses the live conflict findings for [network warnings](tests/network-overview.test.ts)
+  on built-in, custom and tri-state outputs. Measured zero current counts toward coverage.
+- **Phase 4** checks [wire paths](tests/simulation-preflight-wiring.test.ts) for shorted sources.
+  A resistor breaks the direct path. Valid junctions and net labels pass the terminal checks.
+- **Phase 5** preserves pin units across grouping and enforces pin directions in saved checks.
+  The [desktop library workflow](ui-checks/workflows/46-electron-library-recovery.json) verifies
+  that saving a new part leaves a damaged library intact and reports the affected part.
+
+The separate board routing issue remains open. An inverter output maps to pad 3, but the
+router misses its connection to a resistor. These software checks did not use physical hardware.
 
 ## Editor and project reliability
 
@@ -120,10 +144,9 @@ debugging patterns only; they are not authorities for electrical behavior.
 
 ## Phase 0 outcome
 
-The baseline is established, stale test counts are reconciled to 5,719, current app/editor claims
-are documented, and the identified transformer, coupling, and AC gate-capacitance risks have
-regression coverage. The remaining lint failure is a separate cleanup task and is not hidden by
-this phase.
+The original baseline recorded 5,719 tests, documented the editor and added regression coverage
+for transformer, coupling and AC gate-capacitance risks. The lint failure recorded at that
+checkpoint has since been cleared.
 
 ## Phase 1 outcome
 

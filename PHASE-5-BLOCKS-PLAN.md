@@ -1,6 +1,6 @@
 # Phase 5 — Reliable reusable circuit blocks
 
-**Completed on 2026-12-20.** The [verification gates](PROJECT-STATUS.md#verification-gates)
+**Initial completion on 2026-12-20, audit follow-up on 2026-12-30.** The [verification gates](PROJECT-STATUS.md#verification-gates)
 cover the full application. The [test guide](SIMULATION-TESTS.md) includes a reproducible filter example.
 
 ## Scope and order
@@ -11,6 +11,16 @@ cover the full application. The [test guide](SIMULATION-TESTS.md) includes a rep
 4. Connect hierarchy context, analysis support, and honest timing/power coverage to inspection.
 5. Make reusable test cases survive block reuse, with versioned serialization and reload validation.
 6. Verify targeted tests, typecheck, scoped lint, the full suite, build, and interactive workflows.
+
+## Audit follow-up on 2026-12-30
+
+- [Grouping regressions](tests/block-semantics.test.ts) check pin compatibility across nested
+  boundaries. Voltage and current pins that conflict before grouping must still conflict afterward.
+- [Trace](tests/trace-inspector.test.ts), [imported checks](tests/simulation-test-import.test.ts)
+  and [electrical checks](tests/block-electrical-test.test.ts) respect declared pin directions.
+- [File tests](tests/block-persistence.test.ts) and a [desktop save attempt](ui-checks/workflows/46-electron-library-recovery.json)
+  cover damaged nested pins and wire data. A rejected library update preserves the file.
+  The desktop app reports the problem so the user can recover the original part.
 
 ## Completion review — 2026-12-20
 

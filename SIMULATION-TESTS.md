@@ -44,7 +44,8 @@ model. A physical measurement may differ.
 
 Each check uses an isolated copy, an ideal source, a load from output to ground and the
 ambient temperature at the time of saving. Three distinct electrical pins are required.
-All other external pins stay open. Use the whole-project checks for separate power rails
+The driven pin must allow input and the measured pin must allow output. Reversing
+their declared directions prevents the check from running. All other external pins stay open. Use the whole-project checks for separate power rails
 or external circuitry. A block can carry up to 256 electrical checks.
 
 | Analysis | Measurement |
@@ -111,7 +112,10 @@ quadrature, with an explicit tolerance for the chosen sampling and solver step.
   registers low before clocking. Missing held inputs default to zero, as in Trace.
   Power-up-dependence and settlement warnings remain visible.
 - Preflight checks reference nets, terminal membership, identities, connectivity,
-  and direct source shorts. A structural connection is not proof of conduction or
+  and direct source shorts. Paths through wires, junctions, shared ground and matching net
+  labels count as wiring. A path through a resistor does not count as a direct short.
+  Grouping parts preserves the checks on connected pin units and domains.
+  A structural connection is not proof of conduction or
   electrical safety. Solver/support checks are still required.
 - Unsupported or incomplete analyses cannot pass. AC reports ignored declared
   values, including source internal resistance. The transient capacitor model does
