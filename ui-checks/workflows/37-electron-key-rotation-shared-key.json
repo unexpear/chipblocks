@@ -97,12 +97,30 @@
           "click": "contentManager.install"
         },
         {
+          "waitFor": {
+            "type": "attr",
+            "sel": "contentManager.trustStateFor",
+            "with": { "pack": "keep_pack" },
+            "name": "data-trust",
+            "matches": "^valid-untrusted$"
+          }
+        },
+        {
           "dialog": {
             "open": "{files}/move_v1.json"
           }
         },
         {
           "click": "contentManager.install"
+        },
+        {
+          "waitFor": {
+            "type": "attr",
+            "sel": "contentManager.trustStateFor",
+            "with": { "pack": "move_pack" },
+            "name": "data-trust",
+            "matches": "^valid-untrusted$"
+          }
         },
         {
           "click": "contentManager.trustToggleFor",
