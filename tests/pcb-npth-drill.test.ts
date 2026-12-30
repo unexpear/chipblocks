@@ -7,7 +7,7 @@
  */
 import { afterAll, describe, expect, test } from 'vitest'
 import { BUILTIN_FOOTPRINTS, type Footprint } from '../src/renderer/footprint.ts'
-import type { Board } from '../src/renderer/pcb-board.ts'
+import { type Board, computeRatsnest } from '../src/renderer/pcb-board.ts'
 import { runDrc } from '../src/renderer/pcb-drc.ts'
 import { buildManufacturingZip, FAB_FILE_NAMES, type FabInputs } from '../src/renderer/pcb-fab.ts'
 import { boardHasNonPlatedHoles, excellonDrill } from '../src/renderer/pcb-gerber.ts'
@@ -80,11 +80,16 @@ const boardOf = (footprintId: string): Board => ({
 
 const fabInputs = (board: Board): FabInputs => ({
   board,
-  ratsnest: { airwires: [], padBoxes: [] },
+  ratsnest: computeRatsnest({ instances: new Map(), nets: new Map() }, board),
   routing: NO_ROUTING,
   drc: [],
   offBoardPins: 0,
-  bomRows: [],
+  bomRows: board.placements.map(({ partId, footprintId }) => ({
+    reference: partId,
+    definition: 'connector',
+    value: 'connector',
+    footprintId,
+  })),
   netlistText: '* test netlist\n.end\n',
   when: WHEN,
 })

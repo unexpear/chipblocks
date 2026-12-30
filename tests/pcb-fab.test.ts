@@ -26,6 +26,8 @@ import {
   type FabInputs,
   formatUnplacedPart,
   innerCopperFileName,
+  manufacturingFileTexts,
+  manufacturingProblems,
 } from '../src/renderer/pcb-fab.ts'
 import { excellonDrill, gerberTopCopper } from '../src/renderer/pcb-gerber.ts'
 import { routeBoard } from '../src/renderer/pcb-route.ts'
@@ -80,6 +82,213 @@ function cleanInputs(): FabInputs {
     when: WHEN,
   }
 }
+
+describe('The board panel and manufacturing archive agree', () => {
+  function refused(input: FabInputs, reason: RegExp) {
+    const problems = manufacturingProblems(input)
+    expect(problems.join(' ')).toMatch(reason)
+    const result = buildManufacturingZip(input)
+    expect(result.validation.status).toBe('fail')
+    expect(result.validation.problems).toEqual(problems)
+    expect(result.bytes.byteLength).toBe(0)
+    expect(result.entries).toEqual([])
+    expect(manufacturingFileTexts(input).validation).toEqual(result.validation)
+  }
+
+  test('the LED template has three copper connections and produces a real ZIP', () => {
+    const defs: [string, string][] = [
+      ['V1', 'power_source'],
+      ['R1', 'resistor'],
+      ['D1', 'led'],
+      ['G', 'ground'],
+    ]
+    const board = deriveBoard(parts(defs))
+    const ratsnest = computeRatsnest(
+      world(defs, [
+        ['V1', 'terminal_positive', 'R1', 'terminal_a'],
+        ['R1', 'terminal_b', 'D1', 'anode'],
+        ['D1', 'cathode', 'G', 'reference_terminal'],
+        ['V1', 'terminal_negative', 'G', 'reference_terminal'],
+      ]),
+      board,
+    )
+    const inputs = {
+      ...cleanInputs(),
+      board,
+      parts: parts(defs),
+      ratsnest,
+      routing: routeBoard(ratsnest),
+      bomRows: board.placements.map((p) => ({
+        reference: p.designator ?? p.partId,
+        footprintId: p.footprintId,
+        definition: defs.find(([id]) => id === p.partId)?.[1] ?? '',
+        value: p.partId,
+      })),
+    }
+    expect(manufacturingProblems(inputs)).toEqual([])
+    const result = buildManufacturingZip(inputs)
+    expect(result.validation.reportText).toContain('3 owed, 3 routed, 0 unrouted')
+    expect(result.bytes.byteLength).toBeGreaterThan(0)
+  })
+
+  test('a missing copper trace cannot pass on empty cached violations and unrouted lists', () => {
+    const inputs = { ...cleanInputs(), routing: { traces: [], vias: [], unrouted: [] } }
+    refused(inputs, /not fully connected/)
+    expect(buildValidationReport(inputs).reportText).toContain('1 owed, 0 routed, 1 unrouted')
+  })
+  test('missing, duplicated and stale pad locations need a fresh board calculation', () => {
+    const inputs = cleanInputs()
+    const boxes = inputs.ratsnest.padBoxes
+    const first = boxes[0]
+    if (!first) throw new Error('Missing pad')
+    for (const padBoxes of [
+      boxes.slice(1),
+      [...boxes, first],
+      [{ ...first, x: first.x + 3 }, ...boxes.slice(1)],
+    ]) {
+      refused(
+        { ...inputs, ratsnest: { ...inputs.ratsnest, padBoxes } },
+        /Duplicate pad|missing or no longer matches/,
+      )
+    }
+  })
+  test('a stale pin map, duplicate BOM reference and a changed package cannot reach the archive', () => {
+    const inputs = cleanInputs()
+    const row = inputs.bomRows[0]
+    if (!row) throw new Error('Missing row')
+    refused({ ...inputs, bomRows: [row, ...inputs.bomRows] }, /Duplicate BOM/)
+    refused(
+      { ...inputs, bomRows: [{ ...row, footprintId: 'LED_D5.0mm' }, ...inputs.bomRows.slice(1)] },
+      /disagree on the footprint/,
+    )
+    const placement = inputs.board.placements[0]
+    if (!placement) throw new Error('Missing placement')
+    placement.padMap = new Map([
+      ['terminal_a', '1'],
+      ['terminal_b', '1'],
+    ])
+    refused(inputs, /unique electrical pad/)
+  })
+  test('swapped pins cannot pass when the board and ratsnest agree with each other', () => {
+    const inputs = cleanInputs()
+    const defs: [string, string][] = [
+      ['R1', 'resistor'],
+      ['R2', 'resistor'],
+    ]
+    const placement = inputs.board.placements[0]
+    if (!placement) throw new Error('Missing placement')
+    placement.padMap = new Map([
+      ['terminal_a', '2'],
+      ['terminal_b', '1'],
+    ])
+    const ratsnest = computeRatsnest(
+      world(defs, [['R1', 'terminal_b', 'R2', 'terminal_a']]),
+      inputs.board,
+    )
+    refused(
+      { ...inputs, parts: parts(defs), ratsnest, routing: routeBoard(ratsnest) },
+      /complete pin map/,
+    )
+  })
+  test('unwired pins still need valid package rows and connected pads need pin identities', () => {
+    const inputs = cleanInputs()
+    const connected = inputs.ratsnest.padBoxes.find((box) => box.pin)
+    if (!connected) throw new Error('Missing connected pad')
+    delete connected.pin
+    refused(inputs, /missing its schematic pin/)
+
+    const probe: UserPart = {
+      id: 'probe',
+      name: 'Probe',
+      designatorPrefix: 'U',
+      footprintId: 'R_0603_1608Metric',
+      pins: [
+        { id: 'a', name: 'A', side: 'left', electrical: 'passive', pad: '1' },
+        { id: 'b', name: 'B', side: 'right', electrical: 'passive', pad: '9' },
+      ],
+    }
+    registerUserPart(probe)
+    try {
+      const defs: [string, string][] = [['U1', 'probe']]
+      const board = deriveBoard(parts(defs))
+      const ratsnest = computeRatsnest(world(defs, []), board)
+      const footprintId = board.placements[0]?.footprintId
+      if (!footprintId) throw new Error('Missing probe placement')
+      refused(
+        {
+          ...inputs,
+          board,
+          parts: parts(defs),
+          ratsnest,
+          routing: routeBoard(ratsnest),
+          bomRows: [{ reference: 'U1', definition: 'probe', value: 'probe', footprintId }],
+        },
+        /complete pin map/,
+      )
+    } finally {
+      setUserParts([])
+    }
+  })
+  test('a stale package selection, missing placement and inconsistent stack-up need review', () => {
+    const inputs = cleanInputs()
+    const defs = parts([
+      ['R1', 'resistor'],
+      ['R2', 'resistor'],
+    ])
+    const missing = { id: 'R3', definition: 'resistor' }
+    refused({ ...inputs, parts: [...defs, missing] }, /R3 is missing from the board/)
+    refused(
+      { ...inputs, parts: defs.map((p) => ({ ...p, footprintId: 'missing-package' })) },
+      /footprint assigned/,
+    )
+    refused({ ...inputs, stackup: { ...buildStackup(), copperLayers: 4 } }, /exactly 2, 4 or 6/)
+    const profile = {
+      points: [
+        { x: 0, y: 0 },
+        { x: 20, y: 0 },
+        { x: 20, y: 20 },
+      ],
+    }
+    refused({ ...inputs, board: { ...inputs.board, profile } }, /custom edge profile/)
+  })
+  test('two different part IDs must stay distinct after Gerber attribute escaping', () => {
+    const inputs = cleanInputs()
+    const defs: [string, string][] = [
+      ['R,1', 'resistor'],
+      ['R_1', 'resistor'],
+    ]
+    const board = deriveBoard(parts(defs))
+    const ratsnest = computeRatsnest(world(defs, []), board)
+    const bomRows = board.placements.map((p) => ({
+      reference: p.designator ?? p.partId,
+      definition: 'resistor',
+      value: '470 Ω',
+      footprintId: p.footprintId,
+    }))
+    refused(
+      { ...inputs, board, ratsnest, routing: routeBoard(ratsnest), bomRows },
+      /Gerber part identifiers/,
+    )
+  })
+  test('geometry is rechecked and removed layers, pending solves and stale routes are refused', () => {
+    const inputs = cleanInputs()
+    const trace = inputs.routing.traces[0]
+    if (!trace) throw new Error('Missing trace')
+    refused(
+      { ...inputs, routing: { ...inputs.routing, traces: [{ ...trace, widthMm: 0.01 }] } },
+      /design-rule violation/,
+    )
+    refused(
+      { ...inputs, routing: { ...inputs.routing, traces: [{ ...trace, layer: 'inner1' }] } },
+      /no copper layer/,
+    )
+    refused(
+      { ...inputs, electricalCheckPending: 'Solve the new circuit.' },
+      /Solve the new circuit/,
+    )
+    refused({ ...inputs, connectionProblems: ['Hand route has stale pads.'] }, /stale pads/)
+  })
+})
 
 describe('assembly files', () => {
   test('the BOM groups same-value same-footprint parts onto one line with a quantity and part type', () => {
@@ -667,7 +876,7 @@ describe('provisional lands', () => {
     const bom = buildBomCsv(bomRows)
     expect(bom).toContain('provisional_2pad')
     expect(bom).toContain('provisional land, not a manufacturer package.')
-    const report = buildValidationReport({
+    const inputs = {
       board,
       ratsnest,
       routing,
@@ -676,7 +885,12 @@ describe('provisional lands', () => {
       bomRows,
       netlistText: '* probe\n.end\n',
       when: WHEN,
-    }).reportText
+    }
+    const { validation, bytes } = buildManufacturingZip(inputs)
+    expect(validation.status).toBe('fail')
+    expect(validation.problems.join(' ')).toContain('uses a provisional footprint')
+    expect(bytes.byteLength).toBe(0)
+    const report = validation.reportText
     expect(report).toContain('PROVISIONAL PACKAGES')
     expect(report).toContain('U1 (probe_1, provisional_2pad)')
     expect(report).toContain('provisional land, not a manufacturer package.')

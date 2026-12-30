@@ -1,15 +1,22 @@
 import { buildZip, type ZipEntry } from '../zip-store.ts'
 import { PROVISIONAL_LAND_NOTE, parseProvisionalFootprintId } from './footprint.ts'
+import { terminalHandlesFor } from './footprint-assignment.ts'
 import {
   type Board,
+  type BoardPart,
+  boardPackage,
+  boardPadBox,
   footprintByPlacement,
   outlineRing,
+  type PadBox,
   placePoint,
+  profileBBox,
   type Ratsnest,
   type Recess,
   type UnplacedPart,
   unresolvedFootprintProblem,
 } from './pcb-board.ts'
+import { inspectBoardCopper } from './pcb-connectivity.ts'
 import type { DrcViolation } from './pcb-drc.ts'
 import {
   BOARD_OUTLINE_PROVENANCE,
@@ -32,8 +39,10 @@ import {
   MIN_DRILL_HARD_MM,
   MIN_DRILL_PROVENANCE,
   MIN_SILK_CHAR_HEIGHT_MM,
+  minCopperFeatureMm,
   PTH_PAD_ANNULAR_MM,
   PTH_PAD_ANNULAR_PROVENANCE,
+  runDrc,
   V_CUT_EDGE_CLEARANCE_MM,
   V_CUT_PROVENANCE,
   VOLTAGE_CLEARANCE_PROVENANCE,
@@ -43,6 +52,7 @@ import {
   boardHasNonPlatedHoles,
   excellonDrill,
   GERBER_CONVENTIONS,
+  gerberAttributeField,
   gerberBottomCopper,
   gerberEdgeCuts,
   gerberFabrication,
@@ -196,6 +206,8 @@ export function buildPlacementCsv(board: Board, problems?: string[]): string {
 
 export type FabInputs = {
   board: Board
+  /** Original schematic parts, including the declared pin order for chip and block packages. */
+  parts?: readonly BoardPart[]
   ratsnest: Ratsnest
   routing: BoardRouting
   drc: readonly DrcViolation[]
@@ -219,8 +231,13 @@ export type FabInputs = {
    *  purely-digital / logic board), so the report discloses the check was NOT run rather than imply a
    *  pass. Absent ⇒ treated as evaluated (an analog board, the common case). */
   overCurrentEvaluated?: boolean
+  voltageEvaluated?: boolean
+  electricalCheckPending?: string
+  connectionProblems?: readonly string[]
   when: Date
 }
+
+export type FabReadinessInputs = Omit<FabInputs, 'when' | 'netlistText' | 'netlistUnsupported'>
 
 /** A copper weight as an ounce label (the trade unit) with its µm thickness in parentheses. */
 const copperWeightLabel = (w: Stackup['copperWeight']): string => {
@@ -310,16 +327,159 @@ export type FabValidation = {
   reportText: string
 }
 
-/**
- * The validation report: what was checked, against which cited limit, and what the answer was.
- * FAIL means the fab would manufacture a broken board — the app refuses to export until it passes,
- * and the report says why in plain terms.
- */
-export function buildValidationReport(inputs: FabInputs): FabValidation {
-  const { board, ratsnest, routing, drc, offBoardPins, when } = inputs
+function padMatchesPlacement(actual: PadBox, expected: PadBox): boolean {
+  return (
+    actual.x === expected.x &&
+    actual.y === expected.y &&
+    actual.w === expected.w &&
+    actual.h === expected.h &&
+    actual.shape === expected.shape &&
+    actual.throughHole === expected.throughHole &&
+    actual.holeMm === expected.holeMm &&
+    actual.plated === expected.plated &&
+    actual.castellated === expected.castellated
+  )
+}
+
+function assemblyProblems({ board, parts, ratsnest, bomRows }: FabReadinessInputs): string[] {
+  const problems: string[] = []
+  // A substitution in X2 attributes (for example, a comma becomes '_') must never merge two
+  // distinct pins, components or nets in the files a fabricator reads.
+  const attributes = new Map<string, string>()
+  function checkAttribute(kind: string, id: string) {
+    const key = `${kind}:${gerberAttributeField(id)}`
+    const previous = attributes.get(key)
+    if (previous !== undefined && previous !== id)
+      problems.push(`Gerber ${kind} identifiers ${previous} and ${id} would be identical.`)
+    attributes.set(key, id)
+  }
+  const schematic = new Map(parts?.map((part) => [part.id, part]))
+  if (parts && schematic.size !== parts.length) problems.push('Duplicate schematic part IDs.')
+  const pads = new Map<string, PadBox>()
+  for (const box of ratsnest.padBoxes) {
+    checkAttribute('net', box.net)
+    if (pads.has(box.pad)) problems.push(`Duplicate pad ${box.pad} in the routing data.`)
+    pads.set(box.pad, box)
+  }
+  const references = new Map<string, BomRow>()
+  for (const row of bomRows) {
+    if (references.has(row.reference)) problems.push(`Duplicate BOM reference ${row.reference}.`)
+    references.set(row.reference, row)
+  }
+  const placed = new Set<string>()
+  const partIds = new Set<string>()
+  for (const placement of board.placements) {
+    checkAttribute('part', placement.partId)
+    const ref = placement.designator ?? placement.partId
+    if (placed.has(ref)) problems.push(`Duplicate placement reference ${ref}.`)
+    if (partIds.has(placement.partId))
+      problems.push(`Part ${placement.partId} is placed more than once.`)
+    placed.add(ref)
+    partIds.add(placement.partId)
+    const row = references.get(ref)
+    if (!row) problems.push(`On the board but missing from the BOM: ${ref}.`)
+    else if (row.footprintId !== placement.footprintId)
+      problems.push(`The BOM and board disagree on the footprint for ${ref}.`)
+    const footprint = footprintByPlacement(placement)
+    if (!footprint) {
+      problems.push(unresolvedFootprintProblem(placement))
+      continue
+    }
+    if (footprint.provisional)
+      problems.push(
+        `${ref} uses a provisional footprint. Choose or author a matching package before export.`,
+      )
+    // Derive the expected map independently. Comparing only the placed map to its own ratsnest
+    // misses a swapped pair and silently accepts a missing pad for a currently unwired terminal.
+    const source = schematic.get(placement.partId)
+    if (parts && !source) problems.push(`${ref} is missing from the schematic.`)
+    if (source && row && row.definition !== source.definition)
+      problems.push(`The BOM and schematic disagree on the part for ${ref}.`)
+    const part = source ?? (row && { id: placement.partId, definition: row.definition })
+    const handles = source?.chipPins ?? (part && terminalHandlesFor(part.definition))
+    if (source && !handles) problems.push(`The schematic has no package pinout for ${ref}.`)
+    if (part && handles) {
+      const expected = boardPackage(part, source ? source.footprintId : placement.footprintId)
+      if (
+        !expected ||
+        expected.footprint.id !== placement.footprintId ||
+        (source?.footprintId !== undefined && source.footprintId !== placement.footprintId)
+      )
+        problems.push(`Check the footprint assigned to ${ref} in the schematic.`)
+      else if (
+        expected.padMap.size !== handles.length ||
+        placement.padMap?.size !== handles.length ||
+        [...expected.padMap].some(([pin, pad]) => placement.padMap?.get(pin) !== pad)
+      )
+        problems.push(
+          `${ref} needs a complete pin map matching its package, including unwired pins.`,
+        )
+    }
+    if (
+      !Number.isFinite(placement.x) ||
+      !Number.isFinite(placement.y) ||
+      ![0, 90, 180, 270].includes(placement.rotation)
+    ) {
+      problems.push(`Invalid placement for ${ref}.`)
+      continue
+    }
+    const assigned = new Set<string>()
+    for (const [terminal, pad] of placement.padMap ?? []) {
+      if (assigned.has(pad) || !footprint.pads.some((p) => p.id === pad && p.plated !== false))
+        problems.push(`${ref} pin ${terminal} needs a unique electrical pad. Check pad ${pad}.`)
+      assigned.add(pad)
+    }
+    for (const pad of footprint.pads) {
+      const key = `${placement.partId}/${pad.id}`
+      checkAttribute(`pad on ${placement.partId}`, pad.id)
+      if (
+        pad.type === 'through_hole'
+          ? !Number.isFinite(pad.holeDiameter) || (pad.holeDiameter ?? 0) <= 0
+          : pad.holeDiameter !== undefined
+      )
+        problems.push(`Check the drill size and pad type for ${key}.`)
+      const box = pads.get(key)
+      if (!box || !padMatchesPlacement(box, boardPadBox(placement, pad, box.net)))
+        problems.push(
+          `The routed pad ${key} is missing or no longer matches its footprint. Update the routing.`,
+        )
+      else if (box.net.startsWith('unconnected:') && box.net !== `unconnected:${key}`)
+        problems.push(`The unconnected pad ${key} has an incorrect net identity.`)
+      else if (!box.pin && !box.net.startsWith('unconnected:'))
+        problems.push(`The routed pad ${key} is missing its schematic pin.`)
+      else if (
+        box.pin &&
+        (box.pin.partId !== placement.partId ||
+          box.net.startsWith('unconnected:') ||
+          (placement.padMap && placement.padMap.get(box.pin.terminal) !== pad.id))
+      )
+        problems.push(`The connection to ${key} no longer matches pin ${box.pin.terminal}.`)
+      pads.delete(key)
+    }
+  }
+  for (const key of pads.keys()) problems.push(`Routed pad ${key} is missing from the board.`)
+  for (const part of schematic.values())
+    if (!partIds.has(part.id) && (part.footprintId || boardPackage(part)))
+      problems.push(`Schematic part ${part.id} is missing from the board.`)
+  for (const id of references.keys())
+    if (!placed.has(id)) problems.push(`In the BOM but not placed on the board: ${id}.`)
+  return problems
+}
+
+function assessManufacturing(inputs: FabReadinessInputs) {
+  const { board, ratsnest, routing, offBoardPins } = inputs
   const stackup = inputs.stackup ?? defaultStackup()
   const problems: string[] = []
   if (board.placements.length === 0) problems.push('No parts are placed on the board.')
+  const { x, y, w, h } = board.outline
+  if (![x, y, w, h].every(Number.isFinite)) problems.push('Invalid board outline dimensions.')
+  if (board.profile) {
+    const bounds = profileBBox(board.profile)
+    if (bounds.x !== x || bounds.y !== y || bounds.w !== w || bounds.h !== h)
+      problems.push('The board outline no longer matches the custom edge profile.')
+  }
+  if (inputs.electricalCheckPending) problems.push(inputs.electricalCheckPending)
+  problems.push(...(inputs.connectionProblems ?? []))
   // (4-/6-layer boards now export: the inner-copper Gerbers are generated below, so a fab has real
   // artwork for every copper layer the stack-up declares.)
   // Cavity / stepped guard: a controlled-depth recess needs a depth-routing (mechanical) program the
@@ -336,36 +496,53 @@ export function buildValidationReport(inputs: FabInputs): FabValidation {
     const count = offBoardPins > 0 ? offBoardPins : namedSkips.length
     problems.push(wiredPinsProblem(count, namedSkips))
   }
-  // A placement whose footprint id did not resolve is still on the board. The writers omit its
-  // pads and holes rather than invent them — that omission is a failure, not a quiet continue.
-  for (const placement of board.placements) {
-    if (footprintByPlacement(placement) === undefined) {
-      problems.push(unresolvedFootprintProblem(placement))
-    }
+  problems.push(...assemblyProblems(inputs))
+  if (
+    ![2, 4, 6].includes(stackup.copperLayers) ||
+    stackup.layers.filter((layer) => layer.type === 'copper').length !== stackup.copperLayers
+  )
+    problems.push('The stack-up must describe exactly 2, 4 or 6 copper layers.')
+  const layers = routableCopperLayers(stackup.copperLayers)
+  for (const trace of routing.traces) {
+    if (!layers.includes(trace.layer))
+      problems.push(
+        `The ${trace.layer} trace on net ${trace.net} has no copper layer in the selected stack-up.`,
+      )
   }
+  const copper = inspectBoardCopper(ratsnest, routing)
+  problems.push(...copper.problems)
   if (routing.unrouted.length > 0) {
     problems.push(
       `${routing.unrouted.length} connection${routing.unrouted.length === 1 ? '' : 's'} could not be routed — the board still owes copper.`,
     )
   }
+  // A stale, empty list cannot certify a changed layout. Retain all electrical findings
+  // supplied by the live solve and recheck geometry before allowing a clean export.
+  const drc =
+    inputs.drc.length || problems.length
+      ? inputs.drc
+      : runDrc(board, ratsnest, routing, DEFAULT_ROUTE_CLASS, {
+          copperWeight: stackup.copperWeight,
+          boardThicknessMm: stackup.thicknessMm,
+        })
   if (drc.length > 0) {
     problems.push(
-      `${drc.length} design-rule violation${drc.length === 1 ? '' : 's'} — see the DRC section.`,
+      `${drc.length} design-rule violation${drc.length === 1 ? '' : 's'} — ${drc[0]?.message}`,
     )
   }
-  // The archive must agree with itself: every placed part in the BOM, every BOM line on the
-  // board. The app builds both from the same schematic, so a mismatch means a caller bug — the
-  // engine refuses rather than shipping an assembly pair that contradicts the copper.
-  const bomRefs = new Set(inputs.bomRows.map((r) => r.reference))
-  const placedIds = new Set(board.placements.map((p) => p.designator ?? p.partId))
-  const missingFromBom = [...placedIds].filter((id) => !bomRefs.has(id))
-  const missingFromBoard = [...bomRefs].filter((id) => !placedIds.has(id))
-  if (missingFromBom.length > 0) {
-    problems.push(`On the board but missing from the BOM: ${missingFromBom.join(', ')}.`)
-  }
-  if (missingFromBoard.length > 0) {
-    problems.push(`In the BOM but not placed on the board: ${missingFromBoard.join(', ')}.`)
-  }
+  return { problems, drc, copper }
+}
+
+/** The export button and the archive writer use the same gate. */
+export function manufacturingProblems(inputs: FabReadinessInputs): string[] {
+  return assessManufacturing(inputs).problems
+}
+
+export function buildValidationReport(inputs: FabInputs): FabValidation {
+  const { board, ratsnest, routing, when } = inputs
+  const stackup = inputs.stackup ?? defaultStackup()
+  const { problems, drc, copper } = assessManufacturing(inputs)
+  const routed = ratsnest.airwires.filter(copper.connected).length
   const status = problems.length === 0 ? 'pass' : 'fail'
   const finish = SURFACE_FINISHES[stackup.surfaceFinish]
 
@@ -387,7 +564,7 @@ export function buildValidationReport(inputs: FabInputs): FabValidation {
       : []),
     `  parts placed: ${board.placements.length}`,
     // routed CONNECTIONS, not trace count — one via'd connection is three copper traces
-    `  connections: ${ratsnest.airwires.length} owed, ${ratsnest.airwires.length - routing.unrouted.length} routed, ${routing.unrouted.length} unrouted${routing.vias.length > 0 ? ` (${routing.vias.length} via${routing.vias.length === 1 ? '' : 's'})` : ''}`,
+    `  connections: ${ratsnest.airwires.length} owed, ${routed} routed, ${ratsnest.airwires.length - routed} unrouted${routing.vias.length > 0 ? ` (${routing.vias.length} via${routing.vias.length === 1 ? '' : 's'})` : ''}`,
     '',
     ...provisionalPackageLines(board),
     'RULES CHECKED (each limit cited — ask the file where a number came from and it answers)',
@@ -395,11 +572,13 @@ export function buildValidationReport(inputs: FabInputs): FabValidation {
     `  copper-to-edge ≥ ${num(DRC_RULES['edge-clearance'].limitMm)} mm routed / ≥ ${num(V_CUT_EDGE_CLEARANCE_MM)} mm on a V-scored edge — ${DRC_RULES['edge-clearance'].provenance.title}; ${V_CUT_PROVENANCE.title}`,
     `  board size ${num(MIN_BOARD_MM)}–${num(MAX_BOARD_MM)} mm per side — ${BOARD_SIZE_PROVENANCE.title}`,
     `  board outline (a custom shape must be one simple, non-self-intersecting, non-collapsed loop) — ${BOARD_OUTLINE_PROVENANCE.title}`,
-    `  voltage clearance + creepage (net spacing = max(air clearance, surface creepage), scaled to their ΔV) — ${VOLTAGE_CLEARANCE_PROVENANCE.title}; ${CREEPAGE_PROVENANCE.title}`,
+    inputs.voltageEvaluated === false
+      ? '  voltage clearance + creepage — NOT CHECKED for every net. Some voltage readings are unavailable.'
+      : `  voltage clearance + creepage (net spacing = max(air clearance, surface creepage), scaled to their ΔV) — ${VOLTAGE_CLEARANCE_PROVENANCE.title}; ${CREEPAGE_PROVENANCE.title}`,
     `  component-to-edge keepout ≥ ${num(COMPONENT_EDGE_KEEPOUT_MM)} mm — ${COMPONENT_EDGE_KEEPOUT_PROVENANCE.title}`,
     `  silkscreen stroke ≥ ${num(DRC_RULES['silk-stroke'].limitMm)} mm, character height ≥ ${num(MIN_SILK_CHAR_HEIGHT_MM)} mm — ${DRC_RULES['silk-stroke'].provenance.title}`,
     `  courtyard overlap — ${DRC_RULES['courtyard-overlap'].provenance.title}`,
-    `  minimum track width ${num(DRC_RULES['track-width'].limitMm)} mm — ${DRC_RULES['track-width'].provenance.title}`,
+    `  minimum track width ${num(minCopperFeatureMm(stackup.copperWeight))} mm — ${DRC_RULES['track-width'].provenance.title}`,
     `  minimum plated drill = max(${num(MIN_DRILL_HARD_MM)} mm, thickness ÷ ${DRILL_ASPECT_RATIO}) — ${MIN_DRILL_PROVENANCE.title}`,
     `  via annular ring ≥ ${num(VIA_RULES.min_annular.limitMm)} mm — ${VIA_RULES.min_annular.provenance.title}`,
     `  plated-pad annular ring ≥ ${num(PTH_PAD_ANNULAR_MM)} mm — ${PTH_PAD_ANNULAR_PROVENANCE.title}`,
@@ -408,15 +587,17 @@ export function buildValidationReport(inputs: FabInputs): FabValidation {
     `  castellated half-hole ≥ ${num(CASTELLATED_MIN_DRILL_MM)} mm drill, ≥ ${num(CASTELLATED_RING_MM)} mm ring, ≥ ${num(CASTELLATED_EDGE_TO_EDGE_MM)} mm edge-to-edge — ${CASTELLATED_PROVENANCE.title}`,
     `  via-in-pad — ${DRC_RULES['via-in-pad'].provenance.title}`,
     inputs.overCurrentEvaluated === false
-      ? '  trace over-current — NOT CHECKED: this board has no solved currents (a digital / logic board), so trace widths were not verified against current. Check on a current-solving (analog) build.'
+      ? '  trace over-current — NOT CHECKED for every net. Some or all traces have no solved currents. Verify trace widths and via ratings before ordering.'
       : `  trace over-current (each trace vs its ampacity at the solved net current) — ${IPC2221.provenance.title}`,
     ...(inputs.overCurrentEvaluated === false
       ? []
       : [
           `  via over-current (each via's plated barrel vs its net current) — ${VIA_PLATING_PROVENANCE.title}`,
-          `  rail IR-drop ≤ ${num(IR_DROP_BUDGET_FRACTION * 100)}% of the rail voltage — ${IR_DROP_PROVENANCE.title}`,
+          inputs.voltageEvaluated === false
+            ? '  rail IR-drop — NOT CHECKED for every net. Some voltage readings are unavailable.'
+            : `  rail IR-drop ≤ ${num(IR_DROP_BUDGET_FRACTION * 100)}% of the rail voltage — ${IR_DROP_PROVENANCE.title}`,
         ]),
-    '  net continuity (every net whole — each net verified joined by its OWN copper, no opens)',
+    '  net continuity checks pad contact, copper layers and plated connections separately for each net.',
     '',
     'DESIGN-RULE CHECK',
     ...(drc.length === 0
@@ -547,9 +728,13 @@ export function manufacturingFileTexts(inputs: FabInputs): {
   files: ManufacturingFile[]
   validation: FabValidation
 } {
+  const validation = buildValidationReport(inputs)
+  return { files: renderFileTexts(inputs, validation), validation }
+}
+
+function renderFileTexts(inputs: FabInputs, validation: FabValidation): ManufacturingFile[] {
   const { board, ratsnest, routing, when } = inputs
   const stackup = inputs.stackup ?? defaultStackup()
-  const validation = buildValidationReport(inputs)
   const copper = routableCopperLayers(stackup.copperLayers)
   const copperFiles: ManufacturingFile[] = copper.map((cl, idx) => {
     const layerNumber = idx + 1
@@ -637,13 +822,14 @@ export function manufacturingFileTexts(inputs: FabInputs): {
     { name: FAB_FILE_NAMES.report, text: validation.reportText },
     { name: FAB_FILE_NAMES.readme, text: buildReadme(inputs) },
   ]
-  return { files, validation }
+  return files
 }
 
-/** Assemble the full manufacturing ZIP. Callers gate on validation.status — the app never offers
- *  a failing board's ZIP — but the builder always builds, so tests can inspect failing reports. */
+/** Keep the failure report available without producing a sendable archive. */
 export function buildManufacturingZip(inputs: FabInputs): FabZip {
-  const { files, validation } = manufacturingFileTexts(inputs)
+  const validation = buildValidationReport(inputs)
+  if (validation.status === 'fail') return { bytes: new Uint8Array(), entries: [], validation }
+  const files = renderFileTexts(inputs, validation)
   const encoder = new TextEncoder()
   const entries: ZipEntry[] = files.map((file) => ({
     name: file.name,

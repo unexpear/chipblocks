@@ -54,6 +54,7 @@ import { overcurrentFuseIds } from '../failure-detector.ts'
 import { readScalarParam } from '../instance-params.ts'
 import { LIGHT_SENSOR_DEFINITIONS, worldWithCastLight } from '../light.ts'
 import { solveWithRelays } from '../relay.ts'
+import { simulationPreflight } from '../simulation-preflight.ts'
 import { CANVAS_SOLVE_BUDGET_MS, refusalHeadline, solveDeadline } from '../solver-budget.ts'
 import { analyzeTiming } from '../static-timing.ts'
 import { STANDARD_AMBIENT_C } from '../thermal-model.ts'
@@ -82,8 +83,11 @@ import {
   withoutOffsets,
 } from './blocks.ts'
 import { boardRmsTerminalCurrents } from './board-ac-current.ts'
+import { BoardConnections } from './board-connections.tsx'
+import { boardCopper } from './board-copper.ts'
 import { boardFabStateFromFile, placementsFromSaved } from './board-fab-seed.ts'
 import { BoardPackagePicker } from './board-package-picker.tsx'
+import { boardReadings } from './board-readings.ts'
 import { BodePanel } from './bode-panel.tsx'
 import { BUILTIN_BLOCKS, buildFrameBuffer, CALCULATOR, CHAR_GEN } from './builtin-blocks.ts'
 import {
@@ -132,7 +136,6 @@ import {
   applyUserOwnedFootprintEdit,
   BOM_VALUE_PARAMS,
   footprintForPart,
-  terminalForPad,
 } from './footprint-assignment.ts'
 import { FootprintEditor } from './footprint-editor.tsx'
 import { chipdbTextOf, compileToIce40, ICE40_ONE_TILE_POOL } from './fpga-compile.ts'
@@ -227,7 +230,6 @@ import {
   computeRatsnest,
   deriveBoard,
   footprintByPlacement,
-  netThroughCurrents,
   offBoardPins,
   outlineRing,
   type PadBox,
@@ -242,9 +244,11 @@ import {
   type BomRow,
   buildManufacturingZip,
   type FabInputs,
+  type FabReadinessInputs,
   formatUnplacedPart,
   type ManufacturingFile,
   manufacturingFileTexts,
+  manufacturingProblems,
 } from './pcb-fab.ts'
 import { GerberCheck } from './pcb-gerber-view.tsx'
 import { type BoardLayerId, boardLayers, copperLayerOf } from './pcb-layers.ts'
@@ -253,8 +257,6 @@ import {
   type CopperLayer,
   type CopperTrace,
   DEFAULT_ROUTE_CLASS,
-  mergeUserCopper,
-  routableCopperLayers,
   routeBoard,
   type Via,
 } from './pcb-route.ts'
@@ -4574,39 +4576,24 @@ function Canvas({
     setPcbStackupOptions((current) => ({ ...current, ...patch }))
   }
   const pcbStackup = useMemo(() => buildStackup(pcbStackupOptions), [pcbStackupOptions])
-  // The ratsnest: the unrouted pad-to-pad connections the board owes, read from the SAME
-  // canvas→world nets the solver uses (grounds + named rails merge exactly like they solve).
-  // Only derived while the panel is open — the world walk isn't free on big canvases.
+  const pcbWorld = useMemo(
+    () => (pcbActive ? canvasWorld(nodes, edges).world : null),
+    [pcbActive, nodes, edges],
+  )
   const pcbRatsnest = useMemo(
-    () =>
-      pcbActive
-        ? computeRatsnest(canvasWorld(nodes, edges).world, pcbBoard)
-        : { airwires: [], padBoxes: [] },
-    [pcbActive, nodes, edges, pcbBoard],
+    () => (pcbWorld ? computeRatsnest(pcbWorld, pcbBoard) : { airwires: [], padBoxes: [] }),
+    [pcbWorld, pcbBoard],
   )
-  // The copper: every airwire the router could turn into a real trace, across all the board's copper
-  // layers; what it couldn't stays an airwire, honestly counted. Re-routes live as parts move.
-  const pcbRouting = useMemo(
-    () =>
-      pcbActive
-        ? routeBoard(pcbRatsnest, DEFAULT_ROUTE_CLASS, pcbStackup.copperLayers)
-        : { traces: [], vias: [], unrouted: [] },
-    [pcbActive, pcbRatsnest, pcbStackup.copperLayers],
+  const handCopper = useMemo(
+    () => boardCopper(pcbRatsnest.padBoxes, userTraces, userVias, pcbStackup.copperLayers),
+    [pcbRatsnest, userTraces, userVias, pcbStackup.copperLayers],
   )
-  // The auto-router's copper unioned with the user's hand-drawn traces/vias — the SINGLE routing every
-  // downstream reader uses (views, DRC, export). Merging also recomputes the owed list, so hand-routing
-  // a connection the auto-router couldn't take marks it done and lets the board export. The board's
-  // actual copper layers gate the hand copper: a trace on a layer the stack-up no longer has (an inner
-  // trace after reducing the layer count) ships in no Gerber, so it must NOT count as routed here.
   const pcbMergedRouting = useMemo(
     () =>
-      mergeUserCopper(
-        pcbRouting,
-        userTraces,
-        userVias,
-        new Set(routableCopperLayers(pcbStackup.copperLayers)),
-      ),
-    [pcbRouting, userTraces, userVias, pcbStackup.copperLayers],
+      pcbActive
+        ? routeBoard(pcbRatsnest, DEFAULT_ROUTE_CLASS, pcbStackup.copperLayers, handCopper)
+        : { traces: [], vias: [], unrouted: [] },
+    [pcbActive, pcbRatsnest, pcbStackup.copperLayers, handCopper],
   )
   // Controlled impedance of a default-width outer trace on this stack-up (IPC-2141A microstrip), plus
   // the width that would hit 50 Ω — a live readout as the stack-up knobs change.
@@ -4619,81 +4606,20 @@ function Canvas({
   // source) can't see. undefined for a DC circuit; then the DC per-terminal currents are used.
   // Paused edits must not lend old current or voltage readings to a new board.
   const boardReadingsPending = pendingSolve || drawing
-  const pcbAcRms = useMemo(
+  const pcbAcRms = useMemo(() => {
+    if (!pcbActive || boardReadingsPending || fastestSourceHz(solvedWorld) <= 0) return undefined
+    return boardRmsTerminalCurrents(solvedWorld, solvedTemperatures, pcbRatsnest.padBoxes) ?? null
+  }, [pcbActive, boardReadingsPending, solvedWorld, solvedTemperatures, pcbRatsnest])
+  const pcbReadings = useMemo(
     () =>
-      pcbActive && !boardReadingsPending
-        ? boardRmsTerminalCurrents(solvedWorld, solvedTemperatures)
-        : undefined,
-    [pcbActive, boardReadingsPending, solvedWorld, solvedTemperatures],
+      boardReadings(pcbRatsnest.padBoxes, solution, terminalVolts, boardReadingsPending, pcbAcRms),
+    [pcbRatsnest, solution, terminalVolts, boardReadingsPending, pcbAcRms],
   )
-  // The current on each net — what the over-current DRC checks each trace's IPC-2221 ampacity
-  // against. Each pad reports its OWN terminal's current: for an AC circuit the RMS current through
-  // that terminal; otherwise the DC solve's per-terminal current — a two-terminal part's
-  // through-current, or a transistor pin's own (base pin = the tiny base current, emitter pin =
-  // iC + iB, collector pin = iC; a MOSFET gate = ~0). So a transistor's collector current is never
-  // charged to its base/gate trace, and an AC-driven trace is checked against its real RMS current.
-  const pcbPadCurrentOf = useCallback(
-    (partId: string, padId: string): number | undefined => {
-      if (boardReadingsPending) return undefined
-      const definition = solvedWorld.instances.get(partId)?.definition
-      // The pad→terminal mapping is package-specific (a TO-92's pins order differently from a SOT-23's),
-      // so resolve it against the part's chosen footprint — else a transistor's per-pin current is
-      // mis-attributed on a non-default package.
-      const footprintId = pcbBoard.placements.find((p) => p.partId === partId)?.footprintId
-      const terminal =
-        definition !== undefined ? terminalForPad(definition, padId, footprintId) : undefined
-      if (pcbAcRms !== undefined) {
-        return terminal !== undefined ? pcbAcRms.get(`${partId}/${terminal}`) : undefined
-      }
-      const perTerminal = solution.terminalCurrents?.get(partId)
-      if (perTerminal !== undefined) {
-        return terminal !== undefined ? perTerminal.get(terminal) : undefined
-      }
-      return readings.get(partId)?.current
-    },
-    [boardReadingsPending, solvedWorld, solution, readings, pcbAcRms, pcbBoard],
-  )
-  const pcbNetCurrents = useMemo(
-    () =>
-      pcbActive
-        ? netThroughCurrents(pcbRatsnest.padBoxes, pcbPadCurrentOf)
-        : new Map<string, number>(),
-    [pcbActive, pcbRatsnest, pcbPadCurrentOf],
-  )
-  // Per-pad current, keyed `partId/padId` — feeds the over-current DRC's per-segment (multi-drop)
-  // check so a thin branch trace is checked against ITS load, not the whole net's trunk current.
-  const pcbPadCurrents = useMemo(() => {
-    const m = new Map<string, number>()
-    if (!pcbActive) return m
-    for (const pb of pcbRatsnest.padBoxes) {
-      const slash = pb.pad.indexOf('/')
-      const partId = slash >= 0 ? pb.pad.slice(0, slash) : pb.pad
-      const padId = slash >= 0 ? pb.pad.slice(slash + 1) : ''
-      const current = pcbPadCurrentOf(partId, padId)
-      if (current !== undefined) m.set(pb.pad, Math.abs(current))
-    }
-    return m
-  }, [pcbActive, pcbRatsnest, pcbPadCurrentOf])
-  // Per-net SIGNED node voltage (V) from the DC solve — feeds the voltage-clearance DRC (two nets far apart
-  // in potential need extra spacing so they don't arc). A board net is one solved node, so every pad on it
-  // shares the voltage; take the first found. Signed so a +HV/−HV pair reads the full difference.
-  const pcbNetVolts = useMemo(() => {
-    const m = new Map<string, number>()
-    if (!pcbActive || boardReadingsPending) return m
-    for (const pb of pcbRatsnest.padBoxes) {
-      if (m.has(pb.net)) continue
-      const slash = pb.pad.indexOf('/')
-      const partId = slash >= 0 ? pb.pad.slice(0, slash) : pb.pad
-      const padId = slash >= 0 ? pb.pad.slice(slash + 1) : ''
-      const definition = solvedWorld.instances.get(partId)?.definition
-      const footprintId = pcbBoard.placements.find((p) => p.partId === partId)?.footprintId
-      const terminal =
-        definition !== undefined ? terminalForPad(definition, padId, footprintId) : undefined
-      const v = terminal !== undefined ? terminalVolts.get(`${partId}/${terminal}`) : undefined
-      if (v !== undefined) m.set(pb.net, v)
-    }
-    return m
-  }, [pcbActive, boardReadingsPending, pcbRatsnest, solvedWorld, pcbBoard, terminalVolts])
+  const {
+    netCurrents: pcbNetCurrents,
+    padCurrents: pcbPadCurrents,
+    netVolts: pcbNetVolts,
+  } = pcbReadings
   // Design-rule check — the board's failure-mode pass (cited limits), re-run live like the routing.
   // The solved net currents + copper weight enable the over-current check (trace vs IPC-2221 ampacity).
   const pcbDrc = useMemo(
@@ -4719,92 +4645,106 @@ function Canvas({
       pcbPadCurrents,
     ],
   )
-  // The over-current check needs solved currents. A purely-digital (logic-fidelity) board is resolved
-  // as 0/1 with NO currents (empty branches), and an unsolved board has none either — so the check
-  // silently contributes nothing. Rather than let such a board read "over-current clean" for a test
-  // that never ran (faking a pass), we detect it: routed copper exists, but no current was solved.
-  const pcbOverCurrentUnevaluated = useMemo(
-    () =>
-      pcbActive &&
-      pcbMergedRouting.traces.length > 0 &&
-      (boardReadingsPending || (solution.branches.size === 0 && pcbAcRms === undefined)),
-    [pcbActive, boardReadingsPending, pcbMergedRouting, solution, pcbAcRms],
-  )
-  // The header's "wired pins not on the board" count reads the UN-flattened schematic — the pins the
-  // user actually drew — never the expanded world (whose pack/block internals a user can't point at).
+  // Partial current coverage must be disclosed even if some nets have valid readings.
+  const pcbOverCurrentUnevaluated = pcbReadings.missingCurrent.size > 0
   const pcbOffBoard = useMemo(
-    () =>
-      pcbActive
-        ? offBoardPins(
-            nodes.map((n) => ({ id: n.id, definition: (n.data as DeviceNodeData).definition })),
-            edges,
-            pcbBoard,
-          )
-        : 0,
-    [pcbActive, nodes, edges, pcbBoard],
+    () => (pcbActive ? offBoardPins(pcbParts, edges, pcbBoard) : 0),
+    [pcbActive, pcbParts, edges, pcbBoard],
   )
-  // The parts behind that count — named, with why each one failed the pad-mapping test.
   const pcbUnplaced = useMemo(
-    () =>
-      pcbActive
-        ? unplacedParts(
-            nodes.map((n) => ({ id: n.id, definition: (n.data as DeviceNodeData).definition })),
-            edges,
-            pcbBoard,
-          )
-        : [],
-    [pcbActive, nodes, edges, pcbBoard],
+    () => (pcbActive ? unplacedParts(pcbParts, edges, pcbBoard) : []),
+    [pcbActive, pcbParts, edges, pcbBoard],
   )
-  // Why the manufacturing ZIP can't be exported yet — empty exactly when the board is complete
-  // (parts placed, everything routed, DRC clean, no wired pin missing its footprint, no recess
-  // the ZIP cannot mill). The export button reads this: the ZIP is never offered for a board a
-  // fab would manufacture into garbage. Recesses are included so the button matches the report.
-  const pcbFabProblems = useMemo(() => {
-    const problems: string[] = []
-    if (pcbBoard.placements.length === 0) problems.push('no parts on the board')
-    if (pcbOffBoard > 0) {
-      const names = pcbUnplaced.map(formatUnplacedPart).join(', ')
-      problems.push(
-        names.length > 0
-          ? `${pcbOffBoard} wired pin${pcbOffBoard === 1 ? '' : 's'} not on the board: ${names}`
-          : `${pcbOffBoard} wired pin${pcbOffBoard === 1 ? '' : 's'} not on the board`,
-      )
-    }
-    if (boardRecesses.length > 0) {
-      problems.push(
-        `${boardRecesses.length} controlled-depth recess${boardRecesses.length === 1 ? '' : 'es'}`,
-      )
-    }
-    if (pcbMergedRouting.unrouted.length > 0) {
-      problems.push(
-        `${pcbMergedRouting.unrouted.length} unrouted connection${pcbMergedRouting.unrouted.length === 1 ? '' : 's'}`,
-      )
-    }
-    if (pcbDrc.length > 0) {
-      problems.push(`${pcbDrc.length} DRC violation${pcbDrc.length === 1 ? '' : 's'}`)
-    }
-    if (boardReadingsPending) {
-      problems.push(
-        alwaysOn || drawing
-          ? 'updating electrical checks'
-          : 'press Solve to update electrical checks',
-      )
-    }
+  const bomRows = useMemo<BomRow[]>(() => {
+    if (!pcbActive) return []
+    // BOM rows come FROM the board's placements, so the reference is the same deduped short
+    // designator (R1, C2) the silkscreen prints and placement.csv keys on — one naming, three files.
+    const dataById = new Map(nodes.map((n) => [n.id, n.data as DeviceNodeData]))
+    return pcbBoard.placements.flatMap((pl) => {
+      const data = dataById.get(pl.partId)
+      if (data === undefined) return []
+      const valueSpec = BOM_VALUE_PARAMS[data.definition]
+      const raw = valueSpec === undefined ? undefined : data.parameters?.[valueSpec.param]?.value
+      const v =
+        raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined
+      const amount = v?.kind === 'scalar' && typeof v.amount === 'number' ? v.amount : undefined
+      return [
+        {
+          reference: pl.designator ?? pl.partId,
+          definition: data.definition,
+          value:
+            amount !== undefined && valueSpec !== undefined
+              ? formatEng(amount, valueSpec.unit)
+              : data.definition === 'block'
+                ? ((data as { block?: BlockData }).block?.name ?? data.definition)
+                : data.definition,
+          footprintId: pl.footprintId,
+        },
+      ]
+    })
+  }, [pcbActive, nodes, pcbBoard])
+  const boardProblems = useMemo(() => {
+    if (!pcbWorld) return []
+    const wiring = simulationPreflight(pcbWorld).filter((f) => f.code === 'source-shorted')
+    const problems = [
+      ...handCopper.problems,
+      ...wiring.map((f) => f.message),
+      ...contentionFindings.map((f) => f.message),
+    ]
+    if (!boardReadingsPending && solution.status === 'invalid-circuit')
+      problems.push('Correct the invalid circuit before export.')
     return problems
-  }, [
-    pcbBoard,
-    pcbOffBoard,
-    pcbUnplaced,
-    boardRecesses,
-    pcbMergedRouting,
-    pcbDrc,
-    boardReadingsPending,
-    alwaysOn,
-    drawing,
-  ])
+  }, [pcbWorld, handCopper, contentionFindings, boardReadingsPending, solution.status])
+  const fabBoard = useMemo<FabReadinessInputs>(
+    () => ({
+      board: pcbBoard,
+      parts: pcbParts,
+      ratsnest: pcbRatsnest,
+      routing: pcbMergedRouting,
+      drc: pcbDrc,
+      offBoardPins: pcbOffBoard,
+      unplacedParts: pcbUnplaced,
+      bomRows,
+      stackup: pcbStackup,
+      recesses: boardRecesses,
+      overCurrentEvaluated: !pcbOverCurrentUnevaluated,
+      voltageEvaluated: pcbReadings.missingVoltage.size === 0,
+      connectionProblems: boardProblems,
+      ...(boardReadingsPending
+        ? {
+            electricalCheckPending:
+              alwaysOn || drawing
+                ? 'updating electrical checks'
+                : 'press Solve to update electrical checks',
+          }
+        : {}),
+    }),
+    [
+      pcbBoard,
+      pcbParts,
+      pcbRatsnest,
+      pcbMergedRouting,
+      pcbDrc,
+      pcbOffBoard,
+      pcbUnplaced,
+      bomRows,
+      pcbStackup,
+      boardRecesses,
+      pcbOverCurrentUnevaluated,
+      pcbReadings,
+      boardProblems,
+      boardReadingsPending,
+      alwaysOn,
+      drawing,
+    ],
+  )
+  const pcbFabProblems = useMemo(
+    () => (pcbActive ? manufacturingProblems(fabBoard) : []),
+    [pcbActive, fabBoard],
+  )
   const exportZipReason =
     pcbFabProblems.length > 0
-      ? `The board isn't manufacturable yet: ${pcbFabProblems.join(', ')}`
+      ? `The board isn't manufacturable yet: ${pcbFabProblems.join(' ')}`
       : 'Export the manufacturing ZIP — Gerbers, drill, BOM, placement, validation report'
   // The PCB view mode: the full flat layout; the LAMINATION as a stack of paper (one sheet at a
   // time, paged up/down); or the 3-D exploded view (the sheets pulled apart in space, vias bridging
@@ -4813,6 +4753,9 @@ function Canvas({
   const [pcbActiveLayerId, setPcbActiveLayerId] = useState<BoardLayerId>('f_cu')
   const pcbLayers = useMemo(() => boardLayers(pcbStackup), [pcbStackup])
   const pcbActiveLayerIndex = pcbLayers.findIndex((l) => l.id === pcbActiveLayerId)
+  useEffect(() => {
+    if (pcbActiveLayerIndex < 0) setPcbActiveLayerId('f_cu')
+  }, [pcbActiveLayerIndex])
   const stepPcbLayer = useCallback(
     (delta: number) => {
       setPcbActiveLayerId((cur) => {
@@ -4830,6 +4773,12 @@ function Canvas({
   // The ROUTE tool state machine (click-based, like the wire tool): start on a pad (net inferred),
   // click open board to drop orthogonal (H-then-V) corners, click a same-net pad to finish → a real
   // CopperTrace on the active layer. It joins pcbMergedRouting, so it draws, DRCs, and ships in the ZIP.
+  // A partial path belongs to one set of pad locations and one layer.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changes to the physical board invalidate the preview
+  useEffect(() => {
+    setPendingRoute(null)
+    setRouteCursor(null)
+  }, [pcbBoard, pcbActiveLayerId, pcbStackup.copperLayers, edges])
   const onBoardRouteClick = useCallback(
     (mm: { x: number; y: number }, pad: PadBox | null) => {
       if (boardTool !== 'route') return
@@ -4849,17 +4798,30 @@ function Canvas({
         return out
       }
       if (pendingRoute === null) {
-        if (pad === null) return // a trace must start on a pad
+        if (
+          !pad ||
+          !handCopper.byNet.has(pad.net) ||
+          (!pad.throughHole && activeCopperLayer !== 'top')
+        )
+          return
         setPendingRoute({ net: pad.net, layer: activeCopperLayer, points: [center(pad)] })
         return
       }
       if (pad !== null) {
-        if (pad.net !== pendingRoute.net) return // can't join a different net
+        if (pad.net !== pendingRoute.net || (!pad.throughHole && pendingRoute.layer !== 'top'))
+          return
+        const netPads = handCopper.byNet.get(pad.net)
+        if (!netPads) return
+        const start = pendingRoute.points[0]
+        const end = center(pad)
+        if (start && start.x === end.x && start.y === end.y) return
         const points = appendOrtho(pendingRoute.points, center(pad))
+        checkpointAction('board-trace')
         setUserTraces((cur) => [
           ...cur,
           {
             net: pendingRoute.net,
+            netPads,
             widthMm: DEFAULT_ROUTE_CLASS.traceWidthMm,
             layer: pendingRoute.layer,
             points,
@@ -4870,7 +4832,7 @@ function Canvas({
       }
       setPendingRoute({ ...pendingRoute, points: appendOrtho(pendingRoute.points, mm) })
     },
-    [boardTool, pendingRoute, activeCopperLayer],
+    [boardTool, pendingRoute, activeCopperLayer, checkpointAction, handCopper],
   )
   const onBoardRouteMove = useCallback(
     (mm: { x: number; y: number }) => {
@@ -4883,18 +4845,21 @@ function Canvas({
   // between the two copper layers. Merges into userVias → renders (3-D barrel / 2-D ring), DRCs, ships.
   const onBoardViaClick = useCallback(
     (at: { x: number; y: number }, net: string) => {
-      if (boardTool !== 'via') return
+      const netPads = handCopper.byNet.get(net)
+      if (boardTool !== 'via' || !netPads) return
+      checkpointAction('board-via')
       setUserVias((cur) => [
         ...cur,
         {
           net,
+          netPads,
           at,
           diameterMm: DEFAULT_ROUTE_CLASS.viaDiameterMm,
           drillMm: DEFAULT_ROUTE_CLASS.viaDrillMm,
         },
       ])
     },
-    [boardTool],
+    [boardTool, checkpointAction, handCopper],
   )
   // The MEASURE / ruler tool: click a first board point, then a second — that places a measurement
   // (real millimetres). The first click drops point A; the next completes an A→B measurement.
@@ -4968,23 +4933,12 @@ function Canvas({
   }, [workspaceMode, boardTool])
   const [pcbExportNote, setPcbExportNote] = useState<string | null>(null)
   const [gerberCheck, setGerberCheck] = useState<ManufacturingFile[] | null>(null)
-  // A "manufacturing ZIP saved" note is only true for the board it was exported from — any edit
-  // to the parts, wires or placements (or loading another file, which replaces all three) makes
-  // it stale, and a stale success note is exactly the trust failure the export gating prevents.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the deps ARE the trigger — any board-defining change invalidates the note
-  useEffect(() => {
+  const latestBoard = useRef(fabBoard)
+  useLayoutEffect(() => {
+    latestBoard.current = fabBoard
     setPcbExportNote(null)
     setGerberCheck(null)
-  }, [
-    nodes,
-    edges,
-    pcbPlacements,
-    userTraces,
-    userVias,
-    pcbStackup,
-    projectAmbientC,
-    boardReadingsPending,
-  ])
+  }, [fabBoard])
   const assembleFabInputs = useCallback((): FabInputs => {
     // The archive is assembled by the deterministic engine (Gerbers, drill, BOM, placement,
     // validation report) from the same derived board state the panel shows.
@@ -4994,57 +4948,8 @@ function Canvas({
       projectAmbientRef.current,
     )
     const { netlist, unsupported } = serializeSpiceNetlist(file)
-    // BOM rows come FROM the board's placements, so the reference is the same deduped short
-    // designator (R1, C2) the silkscreen prints and placement.csv keys on — one naming, three files.
-    const dataById = new Map(nodes.map((n) => [n.id, n.data as DeviceNodeData]))
-    const bomRows: BomRow[] = pcbBoard.placements.flatMap((pl) => {
-      const data = dataById.get(pl.partId)
-      if (data === undefined) return []
-      const valueSpec = BOM_VALUE_PARAMS[data.definition]
-      const raw = valueSpec === undefined ? undefined : data.parameters?.[valueSpec.param]?.value
-      const v =
-        raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined
-      const amount = v?.kind === 'scalar' && typeof v.amount === 'number' ? v.amount : undefined
-      return [
-        {
-          reference: pl.designator ?? pl.partId,
-          definition: data.definition,
-          value:
-            amount !== undefined && valueSpec !== undefined
-              ? formatEng(amount, valueSpec.unit)
-              : data.definition,
-          footprintId: pl.footprintId,
-        },
-      ]
-    })
-    return {
-      board: pcbBoard,
-      ratsnest: pcbRatsnest,
-      routing: pcbMergedRouting,
-      drc: pcbDrc,
-      offBoardPins: pcbOffBoard,
-      unplacedParts: pcbUnplaced,
-      bomRows,
-      netlistText: netlist,
-      netlistUnsupported: unsupported,
-      stackup: pcbStackup,
-      recesses: boardRecesses,
-      overCurrentEvaluated: !pcbOverCurrentUnevaluated,
-      when: new Date(),
-    }
-  }, [
-    nodes,
-    edges,
-    pcbBoard,
-    pcbRatsnest,
-    pcbMergedRouting,
-    pcbDrc,
-    pcbOffBoard,
-    pcbUnplaced,
-    pcbStackup,
-    boardRecesses,
-    pcbOverCurrentUnevaluated,
-  ])
+    return { ...fabBoard, netlistText: netlist, netlistUnsupported: unsupported, when: new Date() }
+  }, [nodes, edges, fabBoard])
   const onExportFabZip = useCallback(() => {
     if (!canvasReady() || pcbFabProblems.length) return
     const fab = buildManufacturingZip(assembleFabInputs())
@@ -5055,13 +4960,16 @@ function Canvas({
     const save = window.chipblocks?.saveFabZip
     if (save === undefined) return
     void save(fab.bytes).then(
-      (result) => setPcbExportNote(manufacturingZipNote(result)),
+      (result) => {
+        if (latestBoard.current === fabBoard) setPcbExportNote(manufacturingZipNote(result))
+      },
       (error: unknown) => {
+        if (latestBoard.current !== fabBoard) return
         const message = error instanceof Error ? error.message : String(error)
         setPcbExportNote(`not exported — ${message}`)
       },
     )
-  }, [assembleFabInputs, pcbFabProblems, canvasReady])
+  }, [assembleFabInputs, pcbFabProblems, canvasReady, fabBoard])
   // Each wired terminal's net — what the Ω probes hand to the powered-off
   // solve. Block PORTS, multi-lead source LEADS, and user-part PINS (a module's
   // pin, a behaves-as pin) all alias to the real terminal they stand for
@@ -8510,11 +8418,22 @@ function Canvas({
       // CopperTrace on a layer / a real Via — merged into the routing exactly like the tools will do,
       // so this exercises the whole reaches-DRC-and-Gerber path.
       pcbAddTrace(net: string, layer: CopperLayer, points: { x: number; y: number }[]) {
-        setUserTraces((cur) => [...cur, { net, widthMm: 0.25, layer, points }])
+        setUserTraces((cur) => [
+          ...cur,
+          { net, widthMm: DEFAULT_ROUTE_CLASS.traceWidthMm, layer, points },
+        ])
         return userTraces.length + 1
       },
       pcbAddVia(net: string, at: { x: number; y: number }) {
-        setUserVias((cur) => [...cur, { net, at, diameterMm: 0.6, drillMm: 0.4 }])
+        setUserVias((cur) => [
+          ...cur,
+          {
+            net,
+            at,
+            diameterMm: DEFAULT_ROUTE_CLASS.viaDiameterMm,
+            drillMm: DEFAULT_ROUTE_CLASS.viaDrillMm,
+          },
+        ])
         return userVias.length + 1
       },
       pcbClearUserCopper() {
@@ -12307,7 +12226,7 @@ function Canvas({
                       <HelpTip helpId="pcb.overCurrent">
                         <span style={{ color: THEME.statusWarn }}>
                           {' '}
-                          · over-current not checked (no solved currents)
+                          · incomplete current readings
                         </span>
                       </HelpTip>
                     )}
@@ -12381,6 +12300,23 @@ function Canvas({
                     </HelpTip>
                   </span>
                 </div>
+                <BoardConnections
+                  board={pcbBoard}
+                  ratsnest={pcbRatsnest}
+                  routing={pcbMergedRouting}
+                  readings={pcbReadings}
+                  problems={pcbFabProblems}
+                  manual={handCopper}
+                  onInspect={selectNodeById}
+                  onRemoveTrace={(index) => {
+                    checkpointAction('remove-trace')
+                    setUserTraces((old) => old.filter((_, i) => i !== index))
+                  }}
+                  onRemoveVia={(index) => {
+                    checkpointAction('remove-via')
+                    setUserVias((old) => old.filter((_, i) => i !== index))
+                  }}
+                />
                 {pcbExportNote !== null && (
                   <span
                     data-testid="pcb-export-note"
