@@ -662,7 +662,7 @@ function registerUserLibraryHandlers(): void {
       const path = userLibraryPath()
       try {
         await mkdir(dirname(path), { recursive: true })
-        await writeFile(path, text, 'utf8')
+        await writeFileAtomic(path, text)
         return { ok: true, path }
       } catch (error) {
         dialog.showErrorBox('Could not save your parts library', `Writing failed: ${String(error)}`)

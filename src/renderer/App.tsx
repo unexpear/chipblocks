@@ -975,19 +975,26 @@ export function App() {
     return () => window.removeEventListener('beforeunload', warn)
   }, [hasEdits])
 
+  const [libraryProblem, setLibraryProblem] = useState<string | null>(null)
   // Load the personal parts library (~/.chipblocks/user-parts.json) ONCE at app start, before any
   // project opens, so your authored parts are in every tab's palette + draw on any project that uses
   // them. A merge (existing wins), so it can't clobber a part a project later brings in.
   useEffect(() => {
     const bridge = window.chipblocks
     if (bridge?.readUserLibrary === undefined) return
-    void bridge.readUserLibrary().then((text) => {
-      if (text === null) return
-      const result = deserializeUserLibrary(text)
-      if (!result.ok) return
-      mergeUserParts(result.parts)
-      mergeUserFootprints(result.footprints)
-    })
+    void bridge
+      .readUserLibrary()
+      .then((text) => {
+        if (text === null) return
+        const result = deserializeUserLibrary(text)
+        if (!result.ok) {
+          setLibraryProblem(result.reason)
+          return
+        }
+        mergeUserParts(result.parts)
+        mergeUserFootprints(result.footprints)
+      })
+      .catch((error: unknown) => setLibraryProblem(String(error)))
   }, [])
 
   return (
@@ -1001,6 +1008,23 @@ export function App() {
       }}
     >
       <ProjectTabBar tabs={tabs} activeId={activeId} onSelect={setActiveId} onClose={closeTab} />
+      {libraryProblem && (
+        <div
+          role="alert"
+          style={{
+            background: THEME.surfacePanel,
+            color: THEME.textBright,
+            padding: 8,
+            overflowWrap: 'anywhere',
+          }}
+        >
+          Your parts library could not be loaded. {libraryProblem} Check
+          ~/.chipblocks/user-parts.json before saving new parts.{' '}
+          <button type="button" onClick={() => setLibraryProblem(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
       <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
         <div
           style={{
@@ -2566,39 +2590,33 @@ type PersonalLibrary = { parts: UserPart[]; footprints: Footprint[] }
  * Read the personal library (~/.chipblocks/user-parts.json), fold the newly-authored thing in, write it
  * back. Both authoring paths go through here so that neither can forget the other's half: the file holds
  * parts AND footprints, and a save that wrote only its own kind would quietly delete the other.
- *
- * The read-modify-write isn't internally serialized; it's safe because each caller fires from a single
- * modal's Save (no two open at once). If a second author path is ever added (import, batch), serialize
- * the writes — otherwise a later read could lose the earlier one.
  */
-async function updateUserLibrary(
+let libraryWrite = Promise.resolve()
+function updateUserLibrary(
   what: string,
   fold: (library: PersonalLibrary) => PersonalLibrary,
-): Promise<void> {
+): Promise<string | null> {
   const bridge = window.chipblocks
-  if (bridge?.readUserLibrary === undefined || bridge.writeUserLibrary === undefined) return
-  let text: string | null
-  try {
-    text = await bridge.readUserLibrary()
-  } catch (error) {
-    // A locked or unreadable file is not an empty library. Writing now would replace it.
-    console.warn(
-      `[user-library] not persisting "${what}": library could not be read (${String(error)})`,
-    )
-    return
-  }
-  // No library yet → start an empty one and let the caller put the first thing in it.
-  const existing =
-    text === null ? { ok: true as const, parts: [], footprints: [] } : deserializeUserLibrary(text)
-  if (!existing.ok) {
-    // The library is there but unreadable (corrupt, or a newer format from a future build). Do NOT
-    // overwrite it — that would clobber it — just skip persisting; the authored thing still works this
-    // session and can be re-authored once the library is sorted out.
-    console.warn(`[user-library] not persisting "${what}": library unreadable (${existing.reason})`)
-    return
-  }
-  const next = fold({ parts: existing.parts, footprints: existing.footprints })
-  await bridge.writeUserLibrary(serializeUserLibrary(next.parts, next.footprints))
+  if (!bridge?.readUserLibrary || !bridge.writeUserLibrary) return Promise.resolve(null)
+  const { readUserLibrary, writeUserLibrary } = bridge
+  // Wait for any previous update in this window before reading the shared file.
+  const update = libraryWrite
+    .then(async () => {
+      const text = await readUserLibrary()
+      const existing =
+        text === null
+          ? { ok: true as const, parts: [], footprints: [] }
+          : deserializeUserLibrary(text, 'rewrite')
+      if (!existing.ok) return `Library left unchanged. ${existing.reason}`
+      const next = fold(existing)
+      const result = await writeUserLibrary(serializeUserLibrary(next.parts, next.footprints))
+      return result.ok ? null : 'Could not write the parts library.'
+    })
+    .catch((error: unknown) => `Could not update the parts library. ${String(error)}`)
+  libraryWrite = update.then((problem) => {
+    if (problem) console.warn(`[user-library] Could not save “${what}”. ${problem}`)
+  })
+  return update
 }
 
 /**
@@ -2606,11 +2624,11 @@ async function updateUserLibrary(
  * ONLY by authoring, so a part that merely passed through the session from opening someone else's
  * project is never added.
  */
-async function persistAuthoredPart(part: UserPart): Promise<void> {
+async function persistAuthoredPart(part: UserPart): Promise<string | null> {
   // A module built around OTHER custom parts needs those sub-parts wherever it goes — persist the
   // whole transitive set, not just the authored part (else the module is silently dead elsewhere).
   const closure = withInternalParts(part, allUserParts())
-  await updateUserLibrary(part.id, (library) => {
+  return updateUserLibrary(part.id, (library) => {
     let parts = library.parts
     for (const p of closure) parts = withPart(parts, p)
     return { parts, footprints: library.footprints }
@@ -11628,7 +11646,7 @@ function Canvas({
                       onReorderBlockPort(selectedNode.id, portId, dir)
                     }
                     onRemovePort={(portId) => onRemoveBlockPort(selectedNode.id, portId)}
-                    onSaveAsPart={(partName) => {
+                    onSaveAsPart={async (partName) => {
                       // Turn this block's REAL circuit into a reusable custom part (pins = the block's
                       // pins; simulates as the circuit inside), register it, and persist it to the
                       // personal library so it follows the user across projects.
@@ -11643,8 +11661,7 @@ function Canvas({
                       if (!registerUserPart(result.part)) {
                         return 'That name is a built-in part’s id — pick another.'
                       }
-                      void persistAuthoredPart(result.part)
-                      return null
+                      return persistAuthoredPart(result.part)
                     }}
                   />
                 ) : !selectedPart ? (

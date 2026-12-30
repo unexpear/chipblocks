@@ -1,0 +1,61 @@
+{
+  "name": "electron-library-recovery",
+  "targets": ["electron"],
+  "title": "Protect an unreadable custom part when another part is saved",
+  "covers": ["start", "workspace", "partPicker"],
+  "viewport": { "width": 1510, "height": 970 },
+  "steps": [
+    {
+      "id": "save-gate",
+      "title": "Save a reusable AND gate in the isolated library",
+      "screen": "workspace",
+      "do": [
+        {
+          "macro": "newProject",
+          "with": { "category": "start.circuit", "template": "start.tplBlankCircuit" }
+        },
+        { "macro": "placePart", "with": { "query": "AND" } },
+        { "fill": { "css": "input[placeholder^='part name']" }, "value": "Guarded AND" },
+        { "click": { "css": "input[placeholder^='part name'] + button" } }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{home}/.chipblocks/user-parts.json",
+          "json": [{ "at": "userParts[0].id", "eq": "guarded_and" }]
+        }
+      ]
+    },
+    {
+      "id": "refuse-rewrite",
+      "title": "Damage a nested wire on disk, save another part and verify the original survives",
+      "screen": "workspace",
+      "do": [
+        {
+          "editFile": {
+            "path": "{home}/.chipblocks/user-parts.json",
+            "replace": ["\"id\": \"series\"", "\"id\": \"series\", \"waypoints\": \"bad\""]
+          }
+        },
+        { "fill": { "css": "input[placeholder^='part name']" }, "value": "Second gate" },
+        { "click": { "css": "input[placeholder^='part name'] + button" } }
+      ],
+      "expect": [
+        {
+          "type": "text",
+          "sel": { "role": "alert" },
+          "matches": "Library left unchanged.*guarded_and/nand.*invalid waypoints"
+        },
+        {
+          "type": "file",
+          "path": "{home}/.chipblocks/user-parts.json",
+          "matches": "waypoints.*bad",
+          "json": [
+            { "at": "userParts.length", "eq": 1 },
+            { "at": "userParts[0].id", "eq": "guarded_and" }
+          ]
+        }
+      ]
+    }
+  ]
+}

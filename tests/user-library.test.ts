@@ -78,6 +78,7 @@ describe('honest rejections + resilient loading', () => {
     const r = deserializeUserLibrary(text)
     expect(r.ok).toBe(true)
     if (r.ok) expect(r.parts).toEqual([sensor, poweredIc])
+    expect(deserializeUserLibrary(text, 'rewrite').ok).toBe(false)
   })
 
   test('an empty / missing userParts list loads as no parts', () => {
@@ -146,6 +147,7 @@ describe('the library also carries the footprints you draw', () => {
     if (!r.ok) return
     expect(r.parts).toEqual([sensor])
     expect(r.footprints).toEqual([])
+    expect(deserializeUserLibrary(text, 'rewrite').ok).toBe(false)
   })
 
   test('withFootprint replaces by id and keeps the others', () => {

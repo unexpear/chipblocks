@@ -118,6 +118,67 @@ describe('versioned reusable block tests', () => {
     }
   })
 
+  test.each([
+    [
+      'port name',
+      { ports: NAND2_BLOCK.ports.map((port) => ({ ...port, name: 123 })) },
+      'invalid name',
+    ],
+    [
+      'wire waypoints',
+      { edges: NAND2_BLOCK.edges.map((edge) => ({ ...edge, waypoints: 'bad' })) },
+      'invalid waypoints',
+    ],
+    [
+      'waypoint coordinates',
+      { edges: NAND2_BLOCK.edges.map((edge) => ({ ...edge, waypoints: [{ id: 'w', x: 1 }] })) },
+      'invalid waypoints',
+    ],
+    [
+      'node metadata',
+      { nodes: NAND2_BLOCK.nodes.map((node) => ({ ...node, fidelity: 'invalid' })) },
+      'embedded circuit',
+    ],
+  ] as const)('a damaged %s cannot silently discard a nested part and its tests', (_, change, reason) => {
+    const draft = userPartFromBlock(
+      'Reusable gate',
+      'U',
+      wrap({ ...NAND2_BLOCK, tests: [example] }),
+    )
+    if (!draft.ok) throw new Error(draft.error)
+    const stage = draft.part.internal?.nodes[0]?.block
+    if (!stage) throw new Error('No nested gate')
+    Object.assign(stage, change)
+    const userParts = [draft.part]
+    const library = deserializeUserLibrary(
+      JSON.stringify({ format: USER_LIBRARY_FORMAT, version: USER_LIBRARY_VERSION, userParts }),
+    )
+    const project = deserializeCircuit(
+      JSON.stringify({
+        format: CIRCUIT_FILE_FORMAT,
+        version: CIRCUIT_FILE_VERSION,
+        userParts,
+        nodes: [{ id: 'U1', definition: draft.part.id, x: 0, y: 0 }],
+        wires: [],
+      }),
+    )
+    for (const result of [library, project]) {
+      if (result.ok) throw new Error('Accepted an unreadable embedded circuit')
+      expect(result.reason).toContain(draft.part.id)
+      expect(result.reason).toContain(reason)
+    }
+  })
+
+  test('wrong pin ids cannot drop a structurally valid block from the library', () => {
+    const draft = userPartFromBlock('Reusable gate', 'U', NAND2_BLOCK)
+    if (!draft.ok) throw new Error(draft.error)
+    const text = serializeUserLibrary([{ ...draft.part, pins: draft.part.pins.slice(1) }])
+    expect(deserializeUserLibrary(text)).toEqual({
+      ok: false,
+      reason: expect.stringContaining(draft.part.id),
+    })
+  })
+
   test('a reusable part can save and reload at the same hierarchy limit as a circuit block', () => {
     let block = NAND2_BLOCK
     for (let i = 1; i < BLOCK_MAX_DEPTH; i++) block = wrap(block)

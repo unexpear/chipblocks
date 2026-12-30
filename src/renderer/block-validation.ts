@@ -72,6 +72,16 @@ export function readBlockPortContract(raw: Record<string, unknown>): BlockPortCo
   return contract as BlockPortContract
 }
 
+export function validBlockWaypoints(raw: unknown): raw is { id: string; x: number; y: number }[] {
+  return (
+    Array.isArray(raw) &&
+    raw.every(
+      (point) =>
+        isRecord(point) && typeof point.id === 'string' && finite(point.x) && finite(point.y),
+    )
+  )
+}
+
 export function blockStructureError(raw: unknown, path: string, depth = 0): string | null {
   const fail = (message: string) => `Block ${path}: ${message}`
   if (depth >= BLOCK_MAX_DEPTH)
@@ -137,6 +147,8 @@ export function blockStructureError(raw: unknown, path: string, depth = 0): stri
     if (!isRecord(edge) || !nonempty(edge.id) || edgeIds.has(edge.id))
       return fail('internal wire ids must be nonempty and unique.')
     edgeIds.add(edge.id)
+    if (edge.waypoints !== undefined && !validBlockWaypoints(edge.waypoints))
+      return fail(`wire ${edge.id} has invalid waypoints.`)
     if (
       endpointError(edge.source, edge.sourceHandle) ||
       endpointError(edge.target, edge.targetHandle)
@@ -148,6 +160,8 @@ export function blockStructureError(raw: unknown, path: string, depth = 0): stri
     if (!isRecord(port) || !nonempty(port.id) || portIds.has(port.id))
       return fail('port ids must be nonempty and unique.')
     portIds.add(port.id)
+    if (port.name !== undefined && typeof port.name !== 'string')
+      return fail(`port ${port.id} has an invalid name.`)
     if (typeof port.label !== 'string' || typeof port.side !== 'string')
       return fail(`port ${port.id} is missing its label or side.`)
     for (const [key, allowed] of Object.entries(BLOCK_PORT_ENUMS)) {

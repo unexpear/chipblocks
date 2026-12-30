@@ -4,7 +4,11 @@ import {
   readElectricalTests,
   readSavedBlockTests,
 } from './block-persistence.ts'
-import { blockStructureError, readBlockPortContract } from './block-validation.ts'
+import {
+  blockStructureError,
+  readBlockPortContract,
+  validBlockWaypoints,
+} from './block-validation.ts'
 import type { BlockData } from './blocks.ts'
 import { partProperties, wireProperties } from './circuit-properties.ts'
 import type { Parameters } from './part-defaults.ts'
@@ -22,8 +26,8 @@ import { validateDrawnSymbol } from './user-symbol-validate.ts'
  * The UserPart / Pin* imports above are TYPE-ONLY (erased at compile), and the one value import — the
  * drawn-symbol validator — is import-pure by the same rule, so nothing React reaches Node.
  *
- * It is strict on the shape of known fields (a bad id/pin/param → the part is rejected, i.e. dropped on
- * load, never half-loaded) and lenient on UNKNOWN keys (ignored, so a newer file still loads its parts).
+ * It rejects invalid known fields and ignores unknown keys. A rejected embedded circuit prevents
+ * opening the project or rewriting the library, so the original definition stays recoverable.
  *
  * The one exception is the DRAWN SYMBOL: a drawing that breaks a rule is set aside and the part keeps
  * everything else, drawing as its plain labelled box. The drawing is only a picture, so losing it must
@@ -121,13 +125,8 @@ function cleanBlockCore(raw: unknown, depth: number): BlockData | null {
     if (e.targetHandle !== null && typeof e.targetHandle !== 'string') return null
     let waypoints: { id: string; x: number; y: number }[] | undefined
     if (e.waypoints !== undefined) {
-      if (!Array.isArray(e.waypoints)) return null
-      waypoints = []
-      for (const w of e.waypoints) {
-        if (!isObj(w) || typeof w.id !== 'string' || !isFiniteNum(w.x) || !isFiniteNum(w.y))
-          return null
-        waypoints.push({ id: w.id, x: w.x, y: w.y })
-      }
+      if (!validBlockWaypoints(e.waypoints)) return null
+      waypoints = e.waypoints.map(({ id, x, y }) => ({ id, x, y }))
     }
     if (e.netName !== undefined && typeof e.netName !== 'string') return null
     if (e.gaugeAwg !== undefined && !isFiniteNum(e.gaugeAwg)) return null
@@ -254,10 +253,19 @@ export function readPersistedUserParts(
   const parts: UserPart[] = []
   if (!Array.isArray(raw)) return { ok: true, parts }
   for (const [index, candidate] of raw.entries()) {
-    if (isObj(candidate) && isObj(candidate.internal)) {
+    if (isObj(candidate) && candidate.internal !== undefined) {
       const id = typeof candidate.id === 'string' ? candidate.id : `part ${index + 1}`
       const reason = blockStructureError(candidate.internal, id)
       if (reason) return { ok: false, reason }
+      // Full part validation also checks the enclosing pins, parameters and drawing metadata.
+      const part = validateUserPart(candidate)
+      if (!part?.internal)
+        return {
+          ok: false,
+          reason: `Cannot read the embedded circuit for “${id}”. Check the part and its pin definitions.`,
+        }
+      parts.push(part)
+      continue
     }
     const part = validateUserPart(candidate)
     if (part) parts.push(part)
@@ -267,7 +275,7 @@ export function readPersistedUserParts(
 
 /**
  * Validate + sanitise one persisted user part. Returns a clean UserPart (only the known fields) or null
- * if it violates the shape. Null entries are DROPPED on load — the rest of the file still loads.
+ * if it violates the shape. File readers must protect rejected embedded circuits from being lost.
  */
 export function validateUserPart(raw: unknown): UserPart | null {
   if (!isObj(raw)) return null

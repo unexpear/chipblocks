@@ -82,7 +82,7 @@ export function BlockInspector({
   onReorderPort: (portId: string, dir: -1 | 1) => void
   onRemovePort: (portId: string) => void
   /** Save this block's circuit as a reusable custom part — returns an error message, or null on success. */
-  onSaveAsPart?: (name: string) => string | null
+  onSaveAsPart?: (name: string) => Promise<string | null>
 }) {
   // Group the list by edge so the ▲▼ reordering (which moves a pin among its same-side pins) reads
   // naturally; a stable sort keeps each edge's pins in their current order.
@@ -377,8 +377,9 @@ export function BlockInspector({
  * into a reusable custom part — its pins are the block's pins, its physics is the circuit inside. The
  * part joins the palette and your personal library like any authored part.
  */
-function SaveAsPart({ onSave }: { onSave: (name: string) => string | null }) {
+function SaveAsPart({ onSave }: { onSave: (name: string) => Promise<string | null> }) {
   const [name, setName] = useState('')
+  const [saving, setSaving] = useState(false)
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null)
   return (
     <div style={{ borderTop: `1px solid ${THEME.borderSubtle}`, paddingTop: 8, marginTop: 10 }}>
@@ -387,11 +388,12 @@ function SaveAsPart({ onSave }: { onSave: (name: string) => string | null }) {
       </div>
       <div style={{ fontSize: 9, color: THEME.textFaint, marginBottom: 4 }}>
         Makes this block a reusable part: same pins, and it simulates as the real circuit inside.
-        Saved to your parts library.
+        The desktop app also saves it to your parts library.
       </div>
       <div style={{ display: 'flex', gap: 4 }}>
         <input
           value={name}
+          disabled={saving}
           placeholder="part name (e.g. My Amp)"
           onChange={(e) => {
             setName(e.target.value)
@@ -401,14 +403,23 @@ function SaveAsPart({ onSave }: { onSave: (name: string) => string | null }) {
         />
         <button
           type="button"
-          onClick={() => {
-            const error = onSave(name)
-            if (error !== null) {
-              setStatus({ ok: false, text: error })
-              return
+          disabled={saving}
+          onClick={async () => {
+            setSaving(true)
+            setStatus(null)
+            try {
+              const error = await onSave(name)
+              if (error !== null) {
+                setStatus({ ok: false, text: error })
+                return
+              }
+              setStatus({ ok: true, text: 'Added to the palette under “Your parts”.' })
+              setName('')
+            } catch (error) {
+              setStatus({ ok: false, text: String(error) })
+            } finally {
+              setSaving(false)
             }
-            setStatus({ ok: true, text: 'Saved — it’s in the palette under “Your parts”.' })
-            setName('')
           }}
           style={{ ...arrow, fontSize: 10, padding: '3px 8px' }}
         >
@@ -417,6 +428,7 @@ function SaveAsPart({ onSave }: { onSave: (name: string) => string | null }) {
       </div>
       {status ? (
         <div
+          role={status.ok ? 'status' : 'alert'}
           style={{
             fontSize: 9,
             marginTop: 3,

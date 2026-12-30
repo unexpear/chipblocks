@@ -80,7 +80,10 @@ export type LibraryResult =
   | { ok: false; reason: string }
 
 /** Refuse unreadable versions or embedded circuits. Other malformed parts are skipped individually. */
-export function deserializeUserLibrary(text: string): LibraryResult {
+export function deserializeUserLibrary(
+  text: string,
+  intent: 'read' | 'rewrite' = 'read',
+): LibraryResult {
   let raw: unknown
   try {
     raw = JSON.parse(text)
@@ -107,6 +110,16 @@ export function deserializeUserLibrary(text: string): LibraryResult {
   const footprints = footprintList
     .map((f) => validateUserFootprint(f))
     .filter((f): f is Footprint => f !== null)
+  // A partial read is useful for the palette, but replacing the file from it loses entries.
+  if (intent === 'rewrite') {
+    for (const [saved, loaded] of [
+      [file.userParts, parts],
+      [file.userFootprints, footprints],
+    ] as const) {
+      if (saved !== undefined && (!Array.isArray(saved) || saved.length !== loaded.length))
+        return { ok: false, reason: 'Some saved parts or footprints could not be read.' }
+    }
+  }
   return { ok: true, parts, footprints }
 }
 
