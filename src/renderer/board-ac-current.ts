@@ -1,5 +1,7 @@
 import type { World } from '../cross-fk-validator.ts'
 import { solveTransient, transientRan } from '../transient-solver.ts'
+import { pinCurrent } from './board-readings.ts'
+import type { PadBox } from './pcb-board.ts'
 import { fastestSourceHz, scopeWindow } from './scope.tsx'
 
 /**
@@ -24,6 +26,7 @@ import { fastestSourceHz, scopeWindow } from './scope.tsx'
 export function boardRmsTerminalCurrents(
   world: World,
   temperaturesC?: Map<string, number>,
+  pads: readonly PadBox[] = [],
 ): Map<string, number> | undefined {
   const acHz = fastestSourceHz(world)
   if (acHz <= 0) return undefined // a DC circuit — the DC solve's currents already cover it
@@ -45,9 +48,22 @@ export function boardRmsTerminalCurrents(
   const windowStart = tEnd - duration / 3 // the last slowest-source period (duration = 3 periods)
   const sumSquares = new Map<string, number>()
   const samples = new Map<string, number>()
+  const pins = pads.flatMap(({ pin }) => (pin ? [pin] : []))
+  const pinKeys = new Set(pins.map((pin) => `${pin.partId}/${pin.terminal}`))
+  let frames = 0
   for (const point of result.series) {
     if (point.time < windowStart || point.currents === undefined) continue
+    frames++
     for (const [key, amps] of point.currents) {
+      if (pinKeys.has(key)) continue
+      sumSquares.set(key, (sumSquares.get(key) ?? 0) + amps * amps)
+      samples.set(key, (samples.get(key) ?? 0) + 1)
+    }
+    for (const pin of pins) {
+      const key = `${pin.partId}/${pin.terminal}`
+      const amps =
+        pinCurrent(pin, (id) => point.currents?.get(`${id}/terminal_a`)) ?? point.currents.get(key)
+      if (amps === undefined) continue
       sumSquares.set(key, (sumSquares.get(key) ?? 0) + amps * amps)
       samples.set(key, (samples.get(key) ?? 0) + 1)
     }
@@ -56,7 +72,7 @@ export function boardRmsTerminalCurrents(
   const rms = new Map<string, number>()
   for (const [key, total] of sumSquares) {
     const n = samples.get(key) ?? 0
-    if (n > 0) rms.set(key, Math.sqrt(total / n))
+    if (n === frames && n > 0 && Number.isFinite(total)) rms.set(key, Math.sqrt(total / n))
   }
   return rms.size > 0 ? rms : undefined
 }
