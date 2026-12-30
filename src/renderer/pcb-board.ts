@@ -1,6 +1,18 @@
+import { canvasToWorld } from './canvas-to-world.ts'
 import { type ChipFootprintPin, resolveChipFootprint } from './chip-footprint.ts'
 import { type Footprint, fabricationBounds, footprintBounds, type Pad } from './footprint.ts'
-import { boardDesignator, footprintForPart, padForTerminal } from './footprint-assignment.ts'
+import {
+  boardDesignator,
+  footprintForPart,
+  footprintOptions,
+  footprintsForPinCount,
+  isRoleSensitivePart,
+  padForTerminal,
+  terminalForPad,
+  terminalHandlesFor,
+  userPartPadVia,
+} from './footprint-assignment.ts'
+import type { CanvasWorld } from './pipeline/canvas-world.ts'
 import { SILK_TEXT, strokeTextWidthMm } from './stroke-font.ts'
 import { resolveFootprint } from './user-footprints.ts'
 
@@ -34,6 +46,8 @@ export type Placement = {
   /** The short reference designator (R1, C2 — boardDesignator) the silk prints and the assembly
    *  files key on. deriveBoard fills it (deduped); absent (hand-built boards) ⇒ the partId. */
   designator?: string
+  /** The package's pin assignment at placement time, before solver-only transformations. */
+  padMap?: ReadonlyMap<string, string>
 }
 
 /** The board outline's BOUNDING BOX, in mm. Always the axis-aligned extent of the board — for a plain
@@ -128,16 +142,96 @@ export function padForBoardPart(
   handleId: string,
   footprintId?: string,
 ): string | undefined {
-  if (part.chipPins !== undefined) {
-    const authoredId = footprintId ?? part.footprintId
-    const resolved = resolveChipFootprint({
-      pins: part.chipPins,
-      ...(authoredId !== undefined ? { authoredId } : {}),
-      roleSensitive: part.chipRoleSensitive === true,
-    })
-    return resolved.ok ? resolved.padMap.get(handleId) : undefined
+  return boardPackage(part, footprintId)?.padMap.get(handleId)
+}
+
+/** One package resolution shared by placement, the assignment picker and pad inspection. */
+export function boardPackage(part: BoardPart, footprintId = part.footprintId) {
+  const chip =
+    part.chipPins === undefined
+      ? undefined
+      : resolveChipFootprint({
+          pins: part.chipPins,
+          authoredId: footprintId,
+          roleSensitive: part.chipRoleSensitive === true,
+        })
+  if (chip && !chip.ok) return undefined
+  const footprint = chip?.footprint ?? footprintForPart(part.definition, footprintId)
+  if (!footprint) return undefined
+  const { padMap, via } = chip ?? packagePads(part.definition, footprint)
+  // Do not silently move electrical pins to other pads to skip a tooling hole.
+  const holes = new Set(
+    footprint.pads.filter((p) => p.type === 'through_hole' && p.plated === false).map((p) => p.id),
+  )
+  if (holes.size) {
+    for (const [terminal, pad] of padMap) {
+      if (holes.has(pad)) padMap.delete(terminal)
+    }
   }
-  return padForTerminal(part.definition, handleId, footprintId)
+  return { footprint, padMap, via }
+}
+
+/** Real registered packages that can land every pin, including currently unwired pins. */
+export function canAssignBoardFootprint(part: BoardPart, footprint: Footprint): boolean {
+  if (footprint.provisional) return false
+  const resolved = boardPackage(part, footprint.id)
+  if (!resolved || resolved.footprint.provisional || resolved.footprint.id !== footprint.id)
+    return false
+  const count = part.chipPins?.length ?? terminalHandlesFor(part.definition)?.length ?? 0
+  return count > 0 && resolved.padMap.size === count
+}
+
+export function boardFootprintOptions(part: BoardPart): Footprint[] {
+  const candidates = part.chipPins
+    ? footprintsForPinCount(part.chipPins.length)
+    : footprintOptions(part.definition)
+  return candidates.filter((fp) => canAssignBoardFootprint(part, fp))
+}
+
+function packagePads(definition: string, footprint: Footprint) {
+  const padMap = new Map<string, string>()
+  const handles = terminalHandlesFor(definition) ?? []
+  if (new Set(handles).size !== handles.length) return { padMap, via: undefined }
+  const custom = userPartPadVia(definition, footprint)
+  const requireNamed = custom && isRoleSensitivePart(definition)
+  const first = new Map<string, string>()
+  for (const handle of handles) {
+    if (requireNamed && custom.via.get(handle) === 'declaration-order') continue
+    const pad = custom ? custom.map.get(handle) : padForTerminal(definition, handle, footprint.id)
+    if (pad === undefined) continue
+    const previous = first.get(pad)
+    if (previous !== undefined) {
+      // A package with a mix of numbered and named pads can make an ordinal fallback
+      // collide with an explicit pad number. Neither terminal may use that copper.
+      padMap.delete(previous)
+      continue
+    }
+    first.set(pad, handle)
+    padMap.set(handle, pad)
+  }
+  for (const failure of custom?.failures ?? []) {
+    if (failure.reason !== 'pad-claimed' || !failure.pad) continue
+    const previous = first.get(failure.pad)
+    if (previous !== undefined) padMap.delete(previous)
+  }
+  return { padMap, via: custom?.via }
+}
+
+function placedPad(placement: Placement, definition: string, terminal: string): string | undefined {
+  return placement.padMap === undefined
+    ? padForTerminal(definition, terminal, placement.footprintId)
+    : placement.padMap.get(terminal)
+}
+
+export function terminalForBoardPad(
+  placement: Placement,
+  definition: string,
+  padId: string,
+): string | undefined {
+  if (placement.padMap === undefined)
+    return terminalForPad(definition, padId, placement.footprintId)
+  for (const [terminal, pad] of placement.padMap) if (pad === padId) return terminal
+  return undefined
 }
 
 /** Resolve a placement's footprint (it stores the id, not the object). */
@@ -244,37 +338,36 @@ export function deriveBoard(
   margin = 3,
 ): Board {
   const placements: Placement[] = []
-  // Short designators, deduped: two ids can collapse onto one designator ('r1' and 'resistor_1'
-  // both read R1) — the second keeps its raw id, so no two parts ever print the same name.
+  // Reserve hand-named references before shortening generated ids. The silk font folds case.
+  const partIds = new Set(parts.map((part) => part.id.toUpperCase()))
   const takenDesignators = new Set<string>()
   let cursorX = 0
   for (const part of parts) {
-    // Chip-level author-OR-derive when honest pin/pad data is present; else the part catalog path.
-    const chip =
-      part.chipPins !== undefined
-        ? resolveChipFootprint({
-            pins: part.chipPins,
-            ...(part.footprintId !== undefined ? { authoredId: part.footprintId } : {}),
-            roleSensitive: part.chipRoleSensitive === true,
-          })
-        : undefined
-    const fp =
-      chip !== undefined
-        ? chip.ok
-          ? chip.footprint
-          : undefined
-        : footprintForPart(part.definition, part.footprintId)
-    if (fp === undefined) continue
+    const resolved = boardPackage(part)
+    if (!resolved) continue
+    const { footprint: fp, padMap } = resolved
     const b = footprintBounds(fp)
     const override = overrides?.get(part.id)
     const short = boardDesignator(part.id, part.definition)
-    const designator = takenDesignators.has(short) ? part.id : short
-    takenDesignators.add(designator)
+    const reserved =
+      partIds.has(short.toUpperCase()) && short.toUpperCase() !== part.id.toUpperCase()
+    let designator = reserved || takenDesignators.has(short.toUpperCase()) ? part.id : short
+    if (takenDesignators.has(designator.toUpperCase())) {
+      let suffix = 2
+      do {
+        designator = `${part.id}_${suffix++}`
+      } while (
+        partIds.has(designator.toUpperCase()) ||
+        takenDesignators.has(designator.toUpperCase())
+      )
+    }
+    takenDesignators.add(designator.toUpperCase())
     // Auto spot: the footprint's LEFT edge lands at cursorX, centred on y = 0. The auto row
     // advances even for hand-placed parts, so the others' seeds never reflow under them.
     placements.push({
       partId: part.id,
       footprintId: fp.id,
+      padMap,
       x: override?.x ?? cursorX - b.minX,
       y: override?.y ?? -(b.minY + b.maxY) / 2,
       rotation: override?.rotation ?? 0,
@@ -391,6 +484,14 @@ export type Airwire = {
 export type PadBox = {
   net: string
   pad: string
+  shape?: Pad['shape']
+  plated?: boolean
+  /** Top-level pin and the drawn wire ends landing on it. Solver internals never become pads. */
+  pin?: {
+    partId: string
+    terminal: string
+    wires: { instance: string; terminal: 'terminal_a' | 'terminal_b' }[]
+  }
   throughHole: boolean
   /** The plated hole's drill diameter (mm), for through-hole pads — the router's via placement
    *  must keep the hole-to-hole gap from EVERY drill, same net or not (the drill breaks out). */
@@ -434,12 +535,14 @@ export function netThroughCurrents(
   return byNet
 }
 
-/** The World slice the ratsnest reads — structurally the cross-fk World, so the board's connectivity
- *  is EXACTLY what the solver solves (blocks flattened, junctions merged, same-named net labels and
- *  all grounds teleported into one net), never a parallel re-derivation that could drift. */
+/** A canvas world may retain the package-level drawing alongside the flattened solver circuit. */
 export type RatsnestWorld = {
-  instances: ReadonlyMap<string, { definition: string }>
+  instances: ReadonlyMap<
+    string,
+    { definition: string; connects?: readonly { net: string; terminal: string }[] }
+  >
   nets: ReadonlyMap<string, { members: readonly { instance: string; terminal: string }[] }>
+  schematic?: CanvasWorld['schematic']
 }
 
 /** Net members that aren't solderable pins: drawn wires are the connections themselves, and a ground
@@ -459,60 +562,98 @@ const NOT_A_PIN = new Set(['wire', 'ground'])
  * can't contribute a point — the user-facing count of those lives in offBoardPins, which reads the
  * UN-flattened schematic (this world contains expansion internals a user can't point at).
  */
-export function computeRatsnest(world: RatsnestWorld, board: Board): Ratsnest {
+export function computeRatsnest(solved: RatsnestWorld, board: Board): Ratsnest {
+  const world = solved.schematic
+    ? canvasToWorld(solved.schematic.nodes, solved.schematic.edges)
+    : solved
   const placementOf = new Map(board.placements.map((p) => [p.partId, p]))
 
   // Union-find over net ids; every wire instance unites the nets it touches.
   const parent = new Map<string, string>()
   const find = (id: string): string => {
-    const p = parent.get(id)
-    if (p === undefined || p === id) return id
-    const root = find(p)
-    parent.set(id, root)
+    let root = id
+    while (parent.has(root)) root = parent.get(root) ?? root
+    while (id !== root) {
+      const next = parent.get(id) ?? root
+      parent.set(id, root)
+      id = next
+    }
     return root
   }
+  type Pin = NonNullable<PadBox['pin']>
+  const wiresAt = new Map<string, Pin['wires']>()
+  const solvedNetAt = new Map<string, string>()
   const netsOfWire = new Map<string, string[]>()
   for (const [netId, net] of world.nets) {
+    const wires: Pin['wires'] = []
     for (const member of net.members) {
       if (world.instances.get(member.instance)?.definition !== 'wire') continue
       const list = netsOfWire.get(member.instance)
       if (list) list.push(netId)
       else netsOfWire.set(member.instance, [netId])
+      const { instance, terminal } = member
+      if (terminal === 'terminal_a' || terminal === 'terminal_b') wires.push({ instance, terminal })
+      if (solved.schematic && !solvedNetAt.has(netId)) {
+        const wire = solved.instances.get(instance)
+        const net = wire?.connects?.find((end) => end.terminal === terminal)?.net
+        if (net !== undefined) solvedNetAt.set(netId, net)
+      }
     }
+    wiresAt.set(netId, wires)
   }
   for (const netIds of netsOfWire.values()) {
     const first = netIds[0]
     if (first === undefined) continue
-    for (const other of netIds.slice(1)) parent.set(find(other), find(first))
+    for (const other of netIds.slice(1)) {
+      const a = find(first)
+      const b = find(other)
+      if (a !== b) parent.set(b, a)
+    }
   }
-  const united = new Map<string, { instance: string; terminal: string }[]>()
+  const united = new Map<string, { pins: Pin[]; aliases: string[] }>()
   for (const [netId, net] of world.nets) {
     const root = find(netId)
-    const members = united.get(root)
-    if (members) members.push(...net.members)
-    else united.set(root, [...net.members])
+    const group = united.get(root) ?? { pins: [], aliases: [] }
+    const alias = solvedNetAt.get(netId)
+    if (alias !== undefined) {
+      if (root === netId) group.aliases.unshift(alias)
+      else group.aliases.push(alias)
+    }
+    for (const { instance, terminal } of net.members) {
+      const definition = world.instances.get(instance)?.definition
+      if (definition === undefined || NOT_A_PIN.has(definition)) continue
+      group.pins.push({ partId: instance, terminal, wires: wiresAt.get(netId) ?? [] })
+    }
+    united.set(root, group)
   }
 
   const airwires: Airwire[] = []
   // Which net each placed pad belongs to — filled in during the net walk, then used to tag the
   // FULL pad-copper inventory below.
-  const netOfPad = new Map<string, string>()
-  for (const [netKey, netMembers] of united) {
+  const netOfPad = new Map<string, { net: string; pin: Pin }>()
+  const assignedNets = new Set<string>()
+  for (const [root, { pins, aliases }] of united) {
+    // Prefer the root's solver id, then another solved wire end on this same copper if the
+    // first wire was omitted or two separate package pins alias one inner terminal.
+    const netKey = solved.schematic
+      ? (aliases.find((id) => !assignedNets.has(id)) ?? `schematic:${root}`)
+      : root
+    assignedNets.add(netKey)
     // Every pin on this net → its pad's board position (pins with no placement/pad have no point).
     const points: { x: number; y: number }[] = []
     const seenPads = new Set<string>()
-    for (const member of netMembers) {
-      const definition = world.instances.get(member.instance)?.definition
-      if (definition === undefined || NOT_A_PIN.has(definition)) continue
-      const placement = placementOf.get(member.instance)
-      const padId = padForTerminal(definition, member.terminal, placement?.footprintId)
-      const fp = placement !== undefined ? footprintByPlacement(placement) : undefined
+    for (const member of pins) {
+      const definition = world.instances.get(member.partId)?.definition
+      const placement = placementOf.get(member.partId)
+      if (!placement || !definition) continue
+      const padId = placedPad(placement, definition, member.terminal)
+      const fp = footprintByPlacement(placement)
       const pad = padId !== undefined ? fp?.pads.find((p) => p.id === padId) : undefined
-      if (placement === undefined || pad === undefined) continue
-      const padKey = `${member.instance}/${pad.id}`
+      if (pad === undefined) continue
+      const padKey = `${member.partId}/${pad.id}`
       if (seenPads.has(padKey)) continue
       seenPads.add(padKey)
-      netOfPad.set(padKey, netKey)
+      netOfPad.set(padKey, { net: netKey, pin: member })
       points.push(placePoint(placement, pad.center))
     }
     if (points.length < 2) continue
@@ -552,43 +693,34 @@ export function computeRatsnest(world: RatsnestWorld, board: Board): Ratsnest {
     const fp = footprintByPlacement(placement)
     if (fp === undefined) continue
     for (const pad of fp.pads) {
-      const corners = [
-        placePoint(placement, {
-          x: pad.center.x - pad.size.w / 2,
-          y: pad.center.y - pad.size.h / 2,
-        }),
-        placePoint(placement, {
-          x: pad.center.x + pad.size.w / 2,
-          y: pad.center.y - pad.size.h / 2,
-        }),
-        placePoint(placement, {
-          x: pad.center.x + pad.size.w / 2,
-          y: pad.center.y + pad.size.h / 2,
-        }),
-        placePoint(placement, {
-          x: pad.center.x - pad.size.w / 2,
-          y: pad.center.y + pad.size.h / 2,
-        }),
-      ]
-      const xs = corners.map((c) => c.x)
-      const ys = corners.map((c) => c.y)
-      const x0 = Math.min(...xs)
-      const y0 = Math.min(...ys)
       const padKey = `${placement.partId}/${pad.id}`
-      padBoxes.push({
-        net: netOfPad.get(padKey) ?? `unconnected:${padKey}`,
-        pad: padKey,
-        throughHole: pad.type === 'through_hole',
-        ...(pad.holeDiameter !== undefined ? { holeMm: pad.holeDiameter } : {}),
-        ...(pad.castellated ? { castellated: true } : {}),
-        x: x0,
-        y: y0,
-        w: Math.max(...xs) - x0,
-        h: Math.max(...ys) - y0,
-      })
+      const connection = netOfPad.get(padKey)
+      const box = boardPadBox(placement, pad, connection?.net ?? `unconnected:${padKey}`)
+      if (connection) box.pin = connection.pin
+      padBoxes.push(box)
     }
   }
   return { airwires, padBoxes }
+}
+
+export function boardPadBox(placement: Placement, pad: Pad, net: string): PadBox {
+  const center = placePoint(placement, pad.center)
+  const swapped = placement.rotation === 90 || placement.rotation === 270
+  const w = swapped ? pad.size.h : pad.size.w
+  const h = swapped ? pad.size.w : pad.size.h
+  return {
+    net,
+    pad: `${placement.partId}/${pad.id}`,
+    throughHole: pad.type === 'through_hole',
+    shape: pad.shape,
+    ...(pad.plated !== undefined ? { plated: pad.plated } : {}),
+    ...(pad.holeDiameter !== undefined ? { holeMm: pad.holeDiameter } : {}),
+    ...(pad.castellated ? { castellated: true } : {}),
+    x: center.x - w / 2,
+    y: center.y - h / 2,
+    w,
+    h,
+  }
 }
 
 /** The minimal wire shape offBoardPins reads (a schematic edge, straight off the canvas). */
@@ -635,20 +767,21 @@ function offBoardHits(
   const hits: OffBoardHit[] = []
   const seenPins = new Set<string>()
   const consider = (nodeId: string, handleId: string | null | undefined) => {
-    if (handleId === null || handleId === undefined) return
     const part = partOf.get(nodeId)
-    if (part === undefined || NOT_A_PART.has(part.definition)) return
-    const pinKey = `${nodeId}/${handleId}`
+    if (part && NOT_A_PART.has(part.definition)) return
+    const terminal = handleId || '(missing terminal)'
+    const pinKey = `${nodeId}/${terminal}`
     if (seenPins.has(pinKey)) return
     const placement = placementOf.get(nodeId)
-    const padId = padForBoardPart(part, handleId, placement?.footprintId)
+    const padId =
+      placement && part && handleId ? placedPad(placement, part.definition, handleId) : undefined
     const fp = placement !== undefined ? footprintByPlacement(placement) : undefined
     const onBoard = padId !== undefined && fp?.pads.some((pad) => pad.id === padId) === true
     if (onBoard) return
     seenPins.add(pinKey)
     const reason: UnplacedReason =
       placement === undefined || fp === undefined ? 'no-footprint' : 'terminal-unmapped'
-    hits.push({ partId: nodeId, definition: part.definition, reason, terminal: handleId })
+    hits.push({ partId: nodeId, definition: part?.definition ?? 'missing part', reason, terminal })
   }
   for (const edge of edges) {
     consider(edge.source, edge.sourceHandle)

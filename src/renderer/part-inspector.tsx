@@ -1,5 +1,6 @@
 import { type CSSProperties, useEffect, useRef, useState } from 'react'
 import { acLossParameters } from '../ac-analysis.ts'
+import { BoardPackagePicker } from './board-package-picker.tsx'
 import { footprintForPart, footprintOptions } from './footprint-assignment.ts'
 import { FootprintView } from './footprint-view.tsx'
 import {
@@ -16,6 +17,7 @@ import { THEME } from './theme.ts'
 import { HelpTip } from './tooltip.tsx'
 import { formatEng } from './units.ts'
 import { isUserFootprint } from './user-footprints.ts'
+import { getUserPart } from './user-parts.ts'
 import { ratingFor } from './worst-case.ts'
 
 /**
@@ -336,8 +338,9 @@ export type PartInspectorProps = {
   /** Set a scalar value; pass `unit` to allow CREATING the parameter when absent. */
   onParam: (key: string, amount: number, unit?: string) => void
   onEnum: (key: string, value: string) => void
-  /** Choose this part's board PACKAGE (footprint id) from its options — the footprint picker. */
-  onFootprint: (footprintId: string) => void
+  /** Choose a board package, or restore this part's default by clearing its assignment. */
+  onFootprint: (footprintId: string | undefined) => void
+  onNewFootprint?: () => void
   /**
    * Edit the footprint this part is already placing, when that footprint is user-owned.
    * Absent, or a built-in / provisional land, ⇒ no edit button (those are not rewritten from here).
@@ -600,7 +603,8 @@ function PadFields({
         </HelpTip>
       </div>
       <div style={sourceNote}>
-        Board mm. Saved into this part's user-owned footprint, labeled board-derived.
+        Board mm. Pad edits update the shared library footprint immediately. Project Undo does not
+        reverse library edits.
       </div>
     </>
   )
@@ -614,6 +618,7 @@ export function PartInspector({
   onParam,
   onEnum,
   onFootprint,
+  onNewFootprint,
   onEditOwnedFootprint,
   onFootprintFromPlacement,
   placementFootprintNote,
@@ -737,31 +742,38 @@ export function PartInspector({
       {/* The physical package this part lands on — the schematic → board join (footprint-assignment.ts),
           with the PICKER to choose among the part's options (0402/0603/0805, SOT-23/TO-92). */}
       {(() => {
-        const options = footprintOptions(selected.definition)
+        // A custom part with no available land still needs a way to create its first one.
+        const picker = getUserPart(selected.definition) ? (
+          <BoardPackagePicker part={selected} onAssign={onFootprint} onNew={onNewFootprint} />
+        ) : null
         const fp = footprintForPart(selected.definition, selected.footprintId)
-        if (fp === undefined) return null
+        if (fp === undefined) return picker
+        const options = picker ? [] : footprintOptions(selected.definition)
         return (
           <>
             <div style={sectionLabel}>Footprint</div>
-            {options.length > 1 ? (
-              <HelpTip helpId="inspector.package">
-                <select
-                  value={fp.id}
-                  onChange={(e) => onFootprint(e.target.value)}
-                  className="nodrag"
-                  aria-label="Board package"
-                  style={{ ...field, width: '100%', marginBottom: 4 }}
-                >
-                  {options.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.name}
-                    </option>
-                  ))}
-                </select>
-              </HelpTip>
-            ) : (
-              <div style={{ fontSize: 11, color: THEME.textSoft, marginBottom: 4 }}>{fp.name}</div>
-            )}
+            {picker ??
+              (options.length > 1 ? (
+                <HelpTip helpId="inspector.package">
+                  <select
+                    value={fp.id}
+                    onChange={(e) => onFootprint(e.target.value)}
+                    className="nodrag"
+                    aria-label="Board package"
+                    style={{ ...field, width: '100%', marginBottom: 4 }}
+                  >
+                    {options.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.name}
+                      </option>
+                    ))}
+                  </select>
+                </HelpTip>
+              ) : (
+                <div style={{ fontSize: 11, color: THEME.textSoft, marginBottom: 4 }}>
+                  {fp.name}
+                </div>
+              ))}
             {onEditOwnedFootprint !== undefined && isUserFootprint(fp.id) ? (
               <HelpTip helpId="inspector.editFootprint">
                 <button

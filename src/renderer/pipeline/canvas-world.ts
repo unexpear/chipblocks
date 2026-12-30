@@ -288,6 +288,11 @@ function applyUserPartBehaviours(
   return { nodes: loweredNodes, edges: loweredEdges }
 }
 
+/** The board needs external package pins even when the solver expands or renames them. */
+export type CanvasWorld = World & {
+  schematic?: { nodes: CanvasNode[]; edges: CanvasEdge[] }
+}
+
 /**
  * The World for the current canvas (nodes + drawn wires carrying their real
  * resistance), plus each wire's drawn length/resistance for the readouts. Shared
@@ -299,7 +304,7 @@ export function canvasWorld(
   edgeList: Edge[],
   routedGeoms?: Map<string, Point[]>,
 ): {
-  world: World
+  world: CanvasWorld
   drawn: Map<string, { lengthM: number; ohms: number }>
   leadAliases: { outer: string; inner: string }[]
 } {
@@ -339,8 +344,28 @@ export function canvasWorld(
   }))
   // Give behaviour-carrying user parts their real device physics before lowering.
   const lowered = applyUserPartBehaviours(flatNodes.map(toCanvasNode), canvasEdges)
+  const world: CanvasWorld = canvasToWorld(lowered.nodes, lowered.edges)
+  if (
+    flat.portTarget.size ||
+    expanded.aliases.length ||
+    flatEdges.length !== edgeList.length ||
+    lowered.edges !== canvasEdges
+  ) {
+    // Keep only the drawing's electrical endpoints. Lower them with the same net rules on
+    // demand at the board boundary, without adding package pins to the solver's equations.
+    world.schematic = {
+      nodes: nodeList.map(toCanvasNode),
+      edges: edgeList.map(({ id, source, sourceHandle, target, targetHandle }) => ({
+        id,
+        source,
+        sourceHandle: sourceHandle ?? null,
+        target,
+        targetHandle: targetHandle ?? null,
+      })),
+    }
+  }
   return {
-    world: canvasToWorld(lowered.nodes, lowered.edges),
+    world,
     drawn,
     leadAliases: expanded.aliases,
   }

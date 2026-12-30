@@ -83,6 +83,7 @@ import {
 } from './blocks.ts'
 import { boardRmsTerminalCurrents } from './board-ac-current.ts'
 import { boardFabStateFromFile, placementsFromSaved } from './board-fab-seed.ts'
+import { BoardPackagePicker } from './board-package-picker.tsx'
 import { BodePanel } from './bode-panel.tsx'
 import { BUILTIN_BLOCKS, buildFrameBuffer, CALCULATOR, CHAR_GEN } from './builtin-blocks.ts'
 import {
@@ -222,6 +223,7 @@ import {
   type BoardPoint,
   type BoardProfile,
   type BoardSide,
+  canAssignBoardFootprint,
   computeRatsnest,
   deriveBoard,
   footprintByPlacement,
@@ -2942,6 +2944,7 @@ function Canvas({
   const [pickerOpen, setPickerOpen] = useState(false)
   const [newPartOpen, setNewPartOpen] = useState(false)
   const [newFootprintOpen, setNewFootprintOpen] = useState(false)
+  const newFootprintFor = useRef<string | null>(null)
   // A board-side edit of the footprint a selected part is already placing. Only user-owned
   // footprints open this; saving writes the id back onto that part (applyUserOwnedFootprintEdit).
   const [ownedFootprintEdit, setOwnedFootprintEdit] = useState<{
@@ -9838,10 +9841,16 @@ function Canvas({
   // Pick a part's board PACKAGE (footprint) → stored on the node so it saves + undoes with the part;
   // the board re-derives (new placement/pads) but the schematic solve is unaffected (same electrical part).
   const onEditFootprint = useCallback(
-    (nodeId: string, footprintId: string) => {
+    (nodeId: string, footprintId: string | undefined) => {
       checkpointAction(`footprint:${nodeId}`)
       setNodes((current) =>
-        current.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, footprintId } } : n)),
+        current.map((n) => {
+          if (n.id !== nodeId) return n
+          const data = { ...n.data }
+          if (footprintId) data.footprintId = footprintId
+          else delete data.footprintId
+          return { ...n, data }
+        }),
       )
     },
     [setNodes, checkpointAction],
@@ -10993,8 +11002,25 @@ function Canvas({
         ) : null}
         {newFootprintOpen ? (
           <FootprintEditor
-            onClose={() => setNewFootprintOpen(false)}
-            onSaved={(footprint) => void persistAuthoredFootprint(footprint)}
+            onClose={() => {
+              newFootprintFor.current = null
+              setNewFootprintOpen(false)
+            }}
+            onSaved={(footprint) => {
+              void persistAuthoredFootprint(footprint)
+              const node = nodesRef.current.find((n) => n.id === newFootprintFor.current)
+              if (!node) return
+              if (!canAssignBoardFootprint(boardPartOfNode(node), footprint)) {
+                setNetlistReport({
+                  kind: 'refused',
+                  title: 'Package not assigned',
+                  reason:
+                    'The new footprint is in your library. Assign a package with one distinct electrical pad for each pin.',
+                })
+                return
+              }
+              onEditFootprint(node.id, footprint.id)
+            }}
           />
         ) : null}
         {ownedFootprintEdit !== null ? (
@@ -11554,6 +11580,7 @@ function Canvas({
                 onAddPart={() => setPickerOpen(true)}
                 onNewPart={() => setNewPartOpen(true)}
                 onNewFootprint={() => {
+                  newFootprintFor.current = null
                   setOwnedFootprintEdit(null)
                   setNewFootprintOpen(true)
                 }}
@@ -11639,38 +11666,50 @@ function Canvas({
                     />
                   </div>
                 ) : selectedBlock && selectedNode ? (
-                  <BlockInspector
-                    ports={selectedBlock.ports}
-                    block={selectedBlock}
-                    available={availableTerminals}
-                    fidelity={(selectedNode.data as DeviceNodeData).fidelity ?? 'transistor'}
-                    onFidelity={(f) => onSetFidelity(selectedNode.id, f)}
-                    onEditPort={(portId, patch) => onEditBlockPort(selectedNode.id, portId, patch)}
-                    onAddPort={(nodeId, handleId) =>
-                      onAddBlockPort(selectedNode.id, nodeId, handleId)
-                    }
-                    onReorderPort={(portId, dir) =>
-                      onReorderBlockPort(selectedNode.id, portId, dir)
-                    }
-                    onRemovePort={(portId) => onRemoveBlockPort(selectedNode.id, portId)}
-                    onSaveAsPart={async (partName) => {
-                      // Turn this block's REAL circuit into a reusable custom part (pins = the block's
-                      // pins; simulates as the circuit inside), register it, and persist it to the
-                      // personal library so it follows the user across projects.
-                      const result = userPartFromBlock(partName, 'U', selectedBlock)
-                      if (!result.ok) return result.error
-                      // Refuse at SAVE time anything the load-time validator would drop (e.g. a block that
-                      // arrived malformed from a hand-edited file) — otherwise the part works all session,
-                      // persists, then silently vanishes on the next launch.
-                      if (validateUserPart(result.part) === null) {
-                        return 'This block can’t be saved as a part — its internal circuit didn’t pass validation.'
+                  <>
+                    <BlockInspector
+                      ports={selectedBlock.ports}
+                      block={selectedBlock}
+                      available={availableTerminals}
+                      fidelity={(selectedNode.data as DeviceNodeData).fidelity ?? 'transistor'}
+                      onFidelity={(f) => onSetFidelity(selectedNode.id, f)}
+                      onEditPort={(portId, patch) =>
+                        onEditBlockPort(selectedNode.id, portId, patch)
                       }
-                      if (!registerUserPart(result.part)) {
-                        return 'That name is a built-in part’s id — pick another.'
+                      onAddPort={(nodeId, handleId) =>
+                        onAddBlockPort(selectedNode.id, nodeId, handleId)
                       }
-                      return persistAuthoredPart(result.part)
-                    }}
-                  />
+                      onReorderPort={(portId, dir) =>
+                        onReorderBlockPort(selectedNode.id, portId, dir)
+                      }
+                      onRemovePort={(portId) => onRemoveBlockPort(selectedNode.id, portId)}
+                      onSaveAsPart={async (partName) => {
+                        // Turn this block's REAL circuit into a reusable custom part (pins = the block's
+                        // pins; simulates as the circuit inside), register it, and persist it to the
+                        // personal library so it follows the user across projects.
+                        const result = userPartFromBlock(partName, 'U', selectedBlock)
+                        if (!result.ok) return result.error
+                        // Refuse at SAVE time anything the load-time validator would drop (e.g. a block that
+                        // arrived malformed from a hand-edited file) — otherwise the part works all session,
+                        // persists, then silently vanishes on the next launch.
+                        if (validateUserPart(result.part) === null) {
+                          return 'This block can’t be saved as a part — its internal circuit didn’t pass validation.'
+                        }
+                        if (!registerUserPart(result.part)) {
+                          return 'That name is a built-in part’s id — pick another.'
+                        }
+                        return persistAuthoredPart(result.part)
+                      }}
+                    />
+                    <BoardPackagePicker
+                      part={boardPartOfNode(selectedNode)}
+                      onAssign={(id) => onEditFootprint(selectedNode.id, id)}
+                      onNew={() => {
+                        newFootprintFor.current = selectedNode.id
+                        setNewFootprintOpen(true)
+                      }}
+                    />
+                  </>
                 ) : !selectedPart ? (
                   <NetworkOverview
                     nodes={nodes as NetInspectorNode[]}
@@ -11731,8 +11770,10 @@ function Canvas({
                     onEnum={(key, value) => {
                       if (selectedPart) onEditEnum(selectedPart.id, key, value)
                     }}
-                    onFootprint={(footprintId) => {
-                      if (selectedPart) onEditFootprint(selectedPart.id, footprintId)
+                    onFootprint={(footprintId) => onEditFootprint(selectedPart.id, footprintId)}
+                    onNewFootprint={() => {
+                      newFootprintFor.current = selectedPart.id
+                      setNewFootprintOpen(true)
                     }}
                     onEditOwnedFootprint={() => {
                       if (!selectedPart) return
