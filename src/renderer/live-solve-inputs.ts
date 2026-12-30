@@ -44,6 +44,19 @@ function sameWire(a: Edge, b: Edge | undefined, equivalent?: EquivalentFields): 
   )
 }
 
+/** A deferred solve can finish after Undo or an edit queued a newer wire list.
+ * Apply its readings only to the wiring it solved. A staged draw may assemble
+ * those wires in batches, and changing the selection does not require a solve. */
+export function applySolvedWires(current: Edge[], input: Edge[], solved: Edge[]): Edge[] {
+  if (current === input) return solved
+  if (current.length !== input.length || current.some((wire, i) => !sameWire(wire, input[i])))
+    return current
+  return solved.map((wire, i) => {
+    const selected = current[i]?.selected ?? false
+    return (wire.selected ?? false) === selected ? wire : { ...wire, selected }
+  })
+}
+
 export function simulationStatus(
   solution: Pick<Solution, 'status' | 'converged' | 'warnings'>,
   state: {

@@ -277,7 +277,7 @@
         {
           "type": "text",
           "region": "workspace.status",
-          "matches": "— 8 components",
+          "matches": "— 8 components, 8 wires",
           "id": "status-8c"
         }
       ]
@@ -310,7 +310,7 @@
           "waitFor": {
             "type": "text",
             "region": "workspace.status",
-            "matches": "— 8 components",
+            "matches": "— 8 components, 8 wires",
             "id": "redo-8c"
           }
         },

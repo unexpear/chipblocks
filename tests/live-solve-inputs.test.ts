@@ -1,6 +1,7 @@
 import type { Edge, Node } from '@xyflow/react'
 import { describe, expect, test } from 'vitest'
 import {
+  applySolvedWires,
   type LiveSolveInputs,
   needsLiveSolve,
   simulationStatus,
@@ -34,6 +35,30 @@ describe('live circuit updates', () => {
         edges: [{ ...wire, selected: true, data: { amps: 0.1, ohms: 0.05 } }],
       }),
     ).toBe(false)
+  })
+
+  test('a queued solve cannot paste wires back after Undo or overwrite rewiring', () => {
+    const pasted = [...sheet.edges, { ...wire, id: 'copy' }]
+    const readings = pasted.map((e) => ({ ...e, data: { amps: 0.05 } }))
+    expect(applySolvedWires(sheet.edges, pasted, readings)).toBe(sheet.edges)
+    for (const change of [
+      { target: 'other' },
+      { targetHandle: 'terminal_b' },
+      { data: { gaugeAwg: 16 } },
+      { data: { netName: 'VIN' } },
+    ]) {
+      const edited = [{ ...wire, ...change }]
+      expect(applySolvedWires(edited, sheet.edges, readings.slice(0, 1))).toBe(edited)
+    }
+  })
+
+  test('a staged draw gets its readings while retaining the latest selection', () => {
+    const selected = [{ ...wire, selected: true }]
+    const readings = [{ ...wire, data: { amps: 0.05 } }]
+    expect(applySolvedWires(selected, sheet.edges, readings)).toEqual([
+      { ...readings[0], selected: true },
+    ])
+    expect(applySolvedWires([...sheet.edges], sheet.edges, readings)).toEqual(readings)
   })
 
   test('turning routing off refreshes resistance even with unchanged endpoints', () => {

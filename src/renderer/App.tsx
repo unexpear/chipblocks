@@ -162,7 +162,12 @@ import {
   LensContext,
   type LensMode,
 } from './lens.ts'
-import { type LiveSolveInputs, needsLiveSolve, simulationStatus } from './live-solve-inputs.ts'
+import {
+  applySolvedWires,
+  type LiveSolveInputs,
+  needsLiveSolve,
+  simulationStatus,
+} from './live-solve-inputs.ts'
 import {
   blockIsLogicCompatible,
   type CompiledLogic,
@@ -3668,7 +3673,7 @@ function Canvas({
         ambientC: projectAmbientRef.current,
         userParts: getUserPartsSnapshot(),
       })
-      setEdges(solved.edges)
+      setEdges((current) => applySolvedWires(current, edgeList, solved.edges))
       setHealth(solved.health)
       setReadings(solved.readings)
       setLive(solved.live)
@@ -3696,7 +3701,9 @@ function Canvas({
     return needsLiveSolve(lastSolve, inputs) ? inputs : null
   }, [lastSolve, nodes, edges, liveRoutes, projectAmbientC, userParts])
   const pendingSolve = pendingInputs !== null
-  useEffect(() => {
+  // Cancel the old timer as soon as this edit commits, before a queued solve can
+  // publish stale board readings between paint and passive effect cleanup.
+  useLayoutEffect(() => {
     if (!pendingInputs || !active || !alwaysOn || drawing || drawSessionRef.current.isDrawing)
       return
     return solveAfterTheBurst(() => {
