@@ -247,10 +247,13 @@ describe('an authored package travels with the project', () => {
     expect(saved.userFootprints).toBeUndefined()
   })
 
-  test('a malformed footprint in a file is DROPPED, not placed', () => {
+  test('a legacy file skips damaged footprints, a new board refuses the whole read', () => {
     const broken = { ...qfn4(), pads: [] } // no pads — nothing to solder to
     const file = { ...serializeCircuit(nodeUsing('TEST_QFN4'), []), userFootprints: [broken] }
-    const r = deserializeCircuit(JSON.stringify(file))
+    const strict = deserializeCircuit(JSON.stringify(file))
+    expect(strict.ok).toBe(false)
+    if (!strict.ok) expect(strict.reason).toContain('footprints')
+    const r = deserializeCircuit(JSON.stringify({ ...file, version: 1 }))
     expect(r.ok).toBe(true) // a bad package doesn't sink the whole circuit…
     if (r.ok) expect(r.file.userFootprints).toBeUndefined() // …it just isn't loaded
   })

@@ -19,6 +19,18 @@ function project(): ProjectDraft {
 }
 
 describe('unsaved project edits', () => {
+  test('adding, removing or flipping a milled pocket is a board edit, including during a save', () => {
+    const blank = project()
+    const cut = { x: 1, y: 2, w: 3, h: 4, depthMm: 1, side: 'top' } as const
+    const milled = { ...blank, recesses: [cut] }
+    expect(hasProjectEdits(blank, milled)).toBe(true)
+    expect(hasProjectEdits(milled, blank)).toBe(true)
+    expect(hasProjectEdits(milled, { ...milled, recesses: [{ ...cut, side: 'bottom' }] })).toBe(
+      true,
+    )
+    expect(hasProjectEdits(blank, blank, milled)).toBe(true)
+    expect(hasProjectEdits(milled, structuredClone(milled))).toBe(false)
+  })
   test('a fresh import stays unsaved until a write finishes, even after importing the same design twice', () => {
     const imported = project()
     expect(hasProjectEdits(null, imported)).toBe(true)

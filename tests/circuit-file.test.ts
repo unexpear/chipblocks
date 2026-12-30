@@ -6,7 +6,7 @@
 
 import { describe, expect, test } from 'vitest'
 import {
-  CIRCUIT_WITH_BLOCK_CHECKS_VERSION,
+  CIRCUIT_WITH_BOARD_VERSION,
   deserializeCircuit,
   maxIdSuffix,
   serializeCircuit,
@@ -474,7 +474,7 @@ describe('deserializeCircuit — honest rejections', () => {
     if (!r.ok) expect(r.reason).toContain('format')
   })
   test('a future version is rejected, not guessed at', () => {
-    const file = { ...serializeCircuit([], []), version: CIRCUIT_WITH_BLOCK_CHECKS_VERSION + 1 }
+    const file = { ...serializeCircuit([], []), version: CIRCUIT_WITH_BOARD_VERSION + 1 }
     const r = deserializeCircuit(JSON.stringify(file))
     expect(r.ok).toBe(false)
     if (!r.ok) expect(r.reason).toContain('version')
@@ -620,8 +620,8 @@ describe('hand-laid copper (traces + vias)', () => {
     }
   })
 
-  test('drops malformed traces but keeps the good ones', () => {
-    const r = save([
+  test('a legacy file drops malformed traces but keeps the good ones', () => {
+    const traces = [
       trace, // good
       {
         net: 'X',
@@ -668,19 +668,25 @@ describe('hand-laid copper (traces + vias)', () => {
           { x: Number.NaN, y: 0 },
         ],
       }, // bad point → dropped
-    ])
+    ]
+    const r = deserializeCircuit(
+      JSON.stringify({ ...serializeCircuit(nodes, edges), version: 1, traces }),
+    )
     expect(r.ok).toBe(true)
     if (r.ok) expect(r.file.traces).toEqual([trace])
   })
 
-  test('drops malformed vias but keeps the good ones', () => {
-    const r = save(undefined, [
+  test('a legacy file drops malformed vias but keeps the good ones', () => {
+    const vias = [
       via, // good
       { net: 'X', at: { x: 1, y: 2 }, diameterMm: 0.6, drillMm: Number.NaN }, // NaN drill → dropped
       { net: 'X', at: { x: 1, y: 2 }, diameterMm: 0, drillMm: 0.4 }, // zero diameter → dropped
       { net: 'X', diameterMm: 0.6, drillMm: 0.4 }, // no point → dropped
       { at: { x: 1, y: 2 }, diameterMm: 0.6, drillMm: 0.4 }, // no net → dropped
-    ])
+    ]
+    const r = deserializeCircuit(
+      JSON.stringify({ ...serializeCircuit(nodes, edges), version: 2, vias }),
+    )
     expect(r.ok).toBe(true)
     if (r.ok) expect(r.file.vias).toEqual([via])
   })

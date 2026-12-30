@@ -1520,15 +1520,15 @@ describe('the call sites no test can otherwise reach', () => {
     // parts and 241 wires came back holding 10 parts and the OLD file's 241 wires — a circuit that
     // never existed, in place of the user's (…/repair/before-save-mid-draw.json, reproduced twice).
     // Both serializing doors are held, because either one writes a partial design somewhere.
-    const save = appSection('bridge.onSaveRequest((request) => {', 'const file = projectFile')
-    expect(save).toContain('if (drawSessionRef.current.isDrawing) {')
-    expect(save).toContain('return')
-    const template = appSection(
+    for (const request of [
+      'bridge.onSaveRequest((request) => {',
       'bridge.onSaveTemplateRequest(() => {',
-      'const circuit = projectFile',
-    )
-    expect(template).toContain('if (drawSessionRef.current.isDrawing) {')
-    expect(template).toContain('return')
+    ]) {
+      const beforeWrite = appSection(request, 'projectFile(draft, libraryIds.current)')
+      expect(beforeWrite).toMatch(
+        /if \(drawSessionRef\.current\.isDrawing\) \{[\s\S]*?\n {8}return\n {6}\}/,
+      )
+    }
   })
 
   test('Stop puts the canvas back exactly as it was, and takes its checkpoint with it', () => {

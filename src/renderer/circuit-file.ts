@@ -8,17 +8,17 @@ import {
   type CanvasNodeLike as BlockNode,
   captureWire,
 } from './blocks.ts'
+import { readBoardFields } from './board-persistence.ts'
 import { type ChipLayout, isEmptyChipLayout, sanitizeChipLayout } from './chip-layout.ts'
 import { partProperties } from './circuit-properties.ts'
 import type { Footprint } from './footprint.ts'
 import { networkName } from './network-names.ts'
 import type { Parameters } from './part-defaults.ts'
-import type { BoardProfile, BoardSide } from './pcb-board.ts'
-import { type CopperTrace, sanitizeCopper, type Via } from './pcb-route.ts'
-import { isDefaultStackupOptions, type StackupOptions, sanitizeStackup } from './pcb-stackup.ts'
+import type { BoardProfile, BoardSide, Recess } from './pcb-board.ts'
+import type { CopperTrace, Via } from './pcb-route.ts'
+import { isDefaultStackupOptions, type StackupOptions } from './pcb-stackup.ts'
 import { readSheetSettings, type SheetSettings } from './sheet-settings.ts'
 import { type SavedSimulationTest, validateSimulationTests } from './simulation-test-suite.ts'
-import { validateUserFootprint } from './user-footprint-validate.ts'
 import { readPersistedUserParts } from './user-part-validate.ts'
 import type { UserPart } from './user-parts.ts'
 
@@ -41,6 +41,8 @@ export const CIRCUIT_FILE_FORMAT = 'chipblocks-circuit'
 export const CIRCUIT_FILE_VERSION = 1
 // Only upgrade files that would lose block checks if an older app rewrote their embedded parts.
 export const CIRCUIT_WITH_BLOCK_CHECKS_VERSION = 2
+// Older readers can discard cavities, package edits and hand copper. Upgrade only explicit boards.
+export const CIRCUIT_WITH_BOARD_VERSION = 3
 
 export type CanvasNodeLike = Pick<BlockNode, 'id' | 'data' | 'position'>
 type CanvasEdgeLike = Omit<BlockEdge, 'style' | 'deletable' | 'type'>
@@ -60,7 +62,10 @@ export type SavedPlacement = {
 export type CircuitFile = {
   simulationTests?: SavedSimulationTest[]
   format: typeof CIRCUIT_FILE_FORMAT
-  version: typeof CIRCUIT_FILE_VERSION | typeof CIRCUIT_WITH_BLOCK_CHECKS_VERSION
+  version:
+    | typeof CIRCUIT_FILE_VERSION
+    | typeof CIRCUIT_WITH_BLOCK_CHECKS_VERSION
+    | typeof CIRCUIT_WITH_BOARD_VERSION
   /** The board-wide ambient (°C) parts inherit; absent ⇒ the 25 °C default (older files). */
   projectAmbientC?: number
   /** The drawing sheet — page size + ISO 7200 title-block fields; absent ⇒ the default A4 sheet. */
@@ -73,6 +78,8 @@ export type CircuitFile = {
   /** A hand-drawn board edge (a closed polygon of ≥ 3 vertices, mm). Absent ⇒ the board is the auto-fit
    *  rectangle. Saved so a shaped board reopens as its real outline (the Gerber cut + edge DRC follow it). */
   boardProfile?: BoardProfile
+  /** Controlled-depth cavities and steps, including the face to mill. */
+  recesses?: Recess[]
   /** The chip floorplan's own layer — cell-placement overrides + lens + schematic fingerprint; absent ⇒
    *  the chip layout was never touched (older files), so it re-generates fresh from the design. */
   chipLayout?: ChipLayout
@@ -164,6 +171,44 @@ function closeOverInternals(usedIds: Set<string>, userParts: readonly UserPart[]
   return usedIds
 }
 
+function assignedFootprintIds(nodes: readonly LibraryNode['data'][], parts: readonly UserPart[]) {
+  const ids = new Set<string>()
+  const collect = (node: LibraryNode['data']) => {
+    if (node.footprintId !== undefined) ids.add(node.footprintId)
+    if (node.block) for (const child of node.block.nodes) collect(child)
+  }
+  for (const node of nodes) collect(node)
+  for (const part of parts) {
+    if (part.footprintId !== undefined) ids.add(part.footprintId)
+    if (part.internal) for (const child of part.internal.nodes) collect(child)
+  }
+  return ids
+}
+
+function boardAssignmentProblem(ids: ReadonlySet<string>): string | undefined {
+  for (const id of ids)
+    if (typeof id !== 'string' || !id.trim()) return 'Invalid board footprint assignment.'
+  return undefined
+}
+
+/** Every part in a board project must survive validation. Losing a custom part can
+ * also lose its pad assignment or change the meaning of a hand-routed trace. */
+function readProjectParts(
+  raw: unknown,
+  strict: boolean,
+): ReturnType<typeof readPersistedUserParts> {
+  const result = readPersistedUserParts(raw)
+  if (!result.ok || !strict || raw === undefined) return result
+  const { parts } = result
+  if (
+    !Array.isArray(raw) ||
+    raw.length !== parts.length ||
+    new Set(parts.map((part) => part.id)).size !== parts.length
+  )
+    return { ok: false, reason: 'Invalid or duplicate custom parts in the board project.' }
+  return result
+}
+
 /** The portable project's slice of the shared library, for both Save and unsaved-edit checks. */
 export function referencedLibrary(
   nodes: readonly LibraryNode[],
@@ -174,19 +219,11 @@ export function referencedLibrary(
     ? closeOverInternals(collectDefinitionIds(nodes), userParts)
     : undefined
   const parts = usedIds ? userParts.filter((part) => usedIds.has(part.id)) : []
-  // A package can be chosen on the instance or supplied by a referenced custom part.
-  const footprintIds = new Set<string>()
-  if (userFootprints.length) {
-    const collect = (node: LibraryNode['data']) => {
-      if (node.footprintId) footprintIds.add(node.footprintId)
-      if (node.block) for (const child of node.block.nodes) collect(child)
-    }
-    for (const n of nodes) collect(n.data)
-    for (const p of parts) {
-      if (p.footprintId) footprintIds.add(p.footprintId)
-      if (p.internal) for (const child of p.internal.nodes) collect(child)
-    }
-  }
+  if (!userFootprints.length) return { parts, footprints: [] }
+  const footprintIds = assignedFootprintIds(
+    nodes.map((n) => n.data),
+    parts,
+  )
   return { parts, footprints: userFootprints.filter((f) => footprintIds.has(f.id)) }
 }
 
@@ -222,6 +259,7 @@ export function serializeCircuit(
   boardProfile?: BoardProfile,
   userFootprints?: readonly Footprint[],
   simulationTests?: readonly SavedSimulationTest[],
+  recesses?: readonly Recess[],
 ): CircuitFile {
   const savedTests = validateSimulationTests(simulationTests)
   if (!savedTests.ok) throw new Error(savedTests.reason)
@@ -233,23 +271,46 @@ export function serializeCircuit(
   const checked =
     savedNodes.some((node) => requiresNewBlockReader(node.block)) ||
     referencedUserParts.some((part) => requiresNewBlockReader(part.internal))
+  const board = {
+    ...(placements?.length ? { placements: [...placements] } : {}),
+    ...(vScoredSides?.length ? { vScoredSides: [...vScoredSides] } : {}),
+    ...(boardProfile ? { boardProfile } : {}),
+    ...(recesses?.length ? { recesses } : {}),
+    ...(footprints.length ? { userFootprints: footprints } : {}),
+    ...(stackup && !isDefaultStackupOptions(stackup)
+      ? { stackup: { ...stackup, copperLayers: stackup.copperLayers ?? 2 } }
+      : {}),
+    ...(userTraces?.length ? { traces: [...userTraces] } : {}),
+    ...(userVias?.length ? { vias: [...userVias] } : {}),
+  }
+  const assigned = assignedFootprintIds(
+    nodes.map((n) => n.data),
+    referencedUserParts,
+  )
+  const problem = boardAssignmentProblem(assigned)
+  if (problem) throw new Error(problem)
+  const hasBoard = Object.keys(board).length > 0 || assigned.size > 0
+  if (hasBoard && referencedUserParts.length) {
+    const portable = readProjectParts(referencedUserParts, true)
+    if (!portable.ok) throw new Error(portable.reason)
+  }
+  const savedBoard = hasBoard
+    ? readBoardFields(board, new Set(savedNodes.map((n) => n.id)), true)
+    : undefined
+  if (savedBoard && !savedBoard.ok) throw new Error(savedBoard.reason)
   return {
     format: CIRCUIT_FILE_FORMAT,
-    version: checked ? CIRCUIT_WITH_BLOCK_CHECKS_VERSION : CIRCUIT_FILE_VERSION,
+    version: hasBoard
+      ? CIRCUIT_WITH_BOARD_VERSION
+      : checked
+        ? CIRCUIT_WITH_BLOCK_CHECKS_VERSION
+        : CIRCUIT_FILE_VERSION,
     ...(savedTests.tests.length > 0 ? { simulationTests: savedTests.tests } : {}),
     ...(typeof projectAmbientC === 'number' ? { projectAmbientC } : {}),
     ...(sheet ? { sheet } : {}),
-    ...(placements && placements.length > 0 ? { placements: [...placements] } : {}),
-    ...(vScoredSides && vScoredSides.length > 0 ? { vScoredSides: [...vScoredSides] } : {}),
-    ...(boardProfile && boardProfile.points.length >= 3
-      ? { boardProfile: { points: boardProfile.points.map((p) => ({ x: p.x, y: p.y })) } }
-      : {}),
+    ...savedBoard?.board,
     ...(referencedUserParts.length > 0 ? { userParts: referencedUserParts } : {}),
-    ...(footprints.length > 0 ? { userFootprints: footprints } : {}),
     ...(chipLayout && !isEmptyChipLayout(chipLayout) ? { chipLayout } : {}),
-    ...(stackup && !isDefaultStackupOptions(stackup) ? { stackup } : {}),
-    ...(userTraces && userTraces.length > 0 ? { traces: [...userTraces] } : {}),
-    ...(userVias && userVias.length > 0 ? { vias: [...userVias] } : {}),
     nodes: savedNodes,
     wires: edges.map(serializeWire),
   }
@@ -280,10 +341,14 @@ export function deserializeCircuit(text: string): DeserializeResult {
   if (file.format !== CIRCUIT_FILE_FORMAT) {
     return { ok: false, reason: 'Not a ChipBlocks circuit file (wrong or missing format field).' }
   }
-  if (file.version !== CIRCUIT_FILE_VERSION && file.version !== CIRCUIT_WITH_BLOCK_CHECKS_VERSION) {
+  if (
+    file.version !== CIRCUIT_FILE_VERSION &&
+    file.version !== CIRCUIT_WITH_BLOCK_CHECKS_VERSION &&
+    file.version !== CIRCUIT_WITH_BOARD_VERSION
+  ) {
     return {
       ok: false,
-      reason: `Unsupported circuit-file version ${String(file.version)} (this build reads versions 1 and 2).`,
+      reason: `Unsupported circuit-file version ${String(file.version)} (this build reads versions 1, 2 and 3).`,
     }
   }
   if (!Array.isArray(file.nodes) || !Array.isArray(file.wires)) {
@@ -349,6 +414,7 @@ export function deserializeCircuit(text: string): DeserializeResult {
     placements,
     vScoredSides,
     boardProfile,
+    recesses,
     userParts,
     userFootprints,
     chipLayout,
@@ -369,77 +435,35 @@ export function deserializeCircuit(text: string): DeserializeResult {
       }
     loadedSheet = settings
   }
-  // Hand placements: keep only well-formed entries (id + finite x/y + numeric rotation); a bad one is
-  // dropped, not a reason to reject the circuit — that part just falls back to its auto spot.
-  const cleanPlacements = Array.isArray(placements)
-    ? (placements as unknown[]).filter((p): p is SavedPlacement => {
-        const q = p as Record<string, unknown>
-        return (
-          typeof q?.id === 'string' &&
-          typeof q?.x === 'number' &&
-          Number.isFinite(q.x) &&
-          typeof q?.y === 'number' &&
-          Number.isFinite(q.y) &&
-          typeof q?.rotation === 'number'
-        )
-      })
-    : []
-  // V-scored sides: keep only the four valid edge names (a bad entry is dropped, not a reason to reject);
-  // de-duplicated so a repeated side can't stack up.
-  const validSides: BoardSide[] = ['top', 'bottom', 'left', 'right']
-  const cleanVScoredSides = Array.isArray(vScoredSides)
-    ? validSides.filter((s) => (vScoredSides as unknown[]).includes(s))
-    : []
-  // Board profile: keep only a real closed polygon — {points: [...]} with ≥ 3 vertices, each a finite
-  // {x, y}. Anything malformed is dropped (the board falls back to the auto-fit rectangle), never fatal.
-  const rawProfilePoints = (boardProfile as { points?: unknown })?.points
-  const cleanProfilePoints = Array.isArray(rawProfilePoints)
-    ? rawProfilePoints
-        .filter((p): p is BoardProfile['points'][number] => {
-          const q = p as Record<string, unknown>
-          return (
-            typeof q?.x === 'number' &&
-            Number.isFinite(q.x) &&
-            typeof q?.y === 'number' &&
-            Number.isFinite(q.y)
-          )
-        })
-        .map((p) => ({ x: p.x, y: p.y }))
-    : []
-  const cleanBoardProfile: BoardProfile | undefined =
-    cleanProfilePoints.length >= 3 ? { points: cleanProfilePoints } : undefined
-  const loadedParts = readPersistedUserParts(userParts)
+  const strictBoard = file.version === CIRCUIT_WITH_BOARD_VERSION
+  const board = readBoardFields(
+    { placements, vScoredSides, boardProfile, recesses, userFootprints, stackup, traces, vias },
+    partIds,
+    strictBoard,
+  )
+  if (!board.ok) return board
+  const loadedParts = readProjectParts(userParts, strictBoard)
   if (!loadedParts.ok) return loadedParts
   const cleanUserParts = loadedParts.parts
-  // An authored footprint that doesn't validate is DROPPED rather than placed — a malformed package would
-  // mis-solder a real part. The board then honestly reports that part as having no footprint.
-  const cleanUserFootprints = Array.isArray(userFootprints)
-    ? userFootprints.map((f) => validateUserFootprint(f)).filter((f): f is Footprint => f !== null)
-    : []
+  if (strictBoard) {
+    const assigned = assignedFootprintIds(base.nodes, cleanUserParts)
+    const problem = boardAssignmentProblem(assigned)
+    if (problem) return { ok: false, reason: problem }
+    if (!Object.keys(board.board).length && !assigned.size)
+      return { ok: false, reason: 'The project is missing its saved board data.' }
+  }
   // Chip layout: a malformed layer (or malformed overrides inside it) is dropped, not a reason to reject
   // the circuit — the chip level just re-generates its floorplan fresh, exactly like an older file.
   const cleanChipLayout = sanitizeChipLayout(chipLayout)
-  // Hand-laid copper: keep only well-formed traces + vias; a malformed one is dropped, not a reason to
-  // reject the circuit — that copper just doesn't come back (the auto-router still routes the rest).
-  const cleanCopper = sanitizeCopper(traces, vias)
-  // Board stack-up: a bad field falls to the shipped default rather than rejecting the circuit; a
-  // non-object is dropped entirely (the board loads on the 2-layer default, exactly like an older file).
-  const cleanStackup = sanitizeStackup(stackup)
   return {
     ok: true,
     file: {
       ...base,
       ...(ambientOk ? { projectAmbientC: projectAmbientC as number } : {}),
       ...(loadedSheet ? { sheet: loadedSheet } : {}),
-      ...(cleanPlacements.length > 0 ? { placements: cleanPlacements } : {}),
-      ...(cleanVScoredSides.length > 0 ? { vScoredSides: cleanVScoredSides } : {}),
-      ...(cleanBoardProfile ? { boardProfile: cleanBoardProfile } : {}),
+      ...board.board,
       ...(cleanUserParts.length > 0 ? { userParts: cleanUserParts } : {}),
-      ...(cleanUserFootprints.length > 0 ? { userFootprints: cleanUserFootprints } : {}),
       ...(cleanChipLayout ? { chipLayout: cleanChipLayout } : {}),
-      ...(cleanStackup ? { stackup: cleanStackup } : {}),
-      ...(cleanCopper.traces.length > 0 ? { traces: cleanCopper.traces } : {}),
-      ...(cleanCopper.vias.length > 0 ? { vias: cleanCopper.vias } : {}),
     },
   }
 }

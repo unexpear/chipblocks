@@ -12,7 +12,11 @@
 import { describe, expect, test } from 'vitest'
 import { boardFabStateFromFile, placementsFromSaved } from '../src/renderer/board-fab-seed.ts'
 import { EMPTY_CHIP_LAYOUT } from '../src/renderer/chip-layout.ts'
-import { deserializeCircuit, serializeCircuit } from '../src/renderer/circuit-file.ts'
+import {
+  CIRCUIT_WITH_BOARD_VERSION,
+  deserializeCircuit,
+  serializeCircuit,
+} from '../src/renderer/circuit-file.ts'
 import { DEFAULT_STACKUP_OPTIONS } from '../src/renderer/pcb-stackup.ts'
 import { DEFAULT_SHEET } from '../src/renderer/sheet-frame.tsx'
 import { STANDARD_AMBIENT_C } from '../src/thermal-model.ts'
@@ -57,6 +61,7 @@ describe('boardFabStateFromFile — the browser-Open tab seed', () => {
     expect(seed.vias).toEqual([])
     expect(seed.vScoredSides).toEqual([])
     expect(seed.boardProfile).toBeNull()
+    expect(seed.recesses).toEqual([])
     expect(seed.stackup).toBe(DEFAULT_STACKUP_OPTIONS)
   })
 
@@ -115,6 +120,10 @@ describe('boardFabStateFromFile — the browser-Open tab seed', () => {
       copperLayers: 4,
     }
     const vScoredSides = ['top', 'left'] as const
+    const recesses = [
+      { x: 7, y: 5, w: 1, h: 4, depthMm: 0.3, side: 'top' },
+      { x: 6, y: 0, w: 12, h: 3, depthMm: 1.8, side: 'bottom' },
+    ] as const
     const boardProfile = {
       points: [
         { x: 0, y: 0 },
@@ -136,7 +145,11 @@ describe('boardFabStateFromFile — the browser-Open tab seed', () => {
       stackup as never,
       vScoredSides,
       boardProfile,
+      undefined,
+      undefined,
+      recesses,
     )
+    expect(saved.version).toBe(CIRCUIT_WITH_BOARD_VERSION)
     // JSON round-trip = what actually crosses disk before the browser-Open path deserializes it.
     const result = deserializeCircuit(JSON.stringify(saved))
     expect(result.ok).toBe(true)
@@ -155,6 +168,11 @@ describe('boardFabStateFromFile — the browser-Open tab seed', () => {
     expect(seed.stackup).toEqual(stackup)
     expect(seed.vScoredSides).toEqual(['top', 'left'])
     expect(seed.boardProfile).toEqual(boardProfile)
+    expect(seed.recesses).toEqual(recesses)
+    const firstCut = seed.recesses[0]
+    if (!firstCut) throw new Error('Missing board cavity')
+    firstCut.depthMm = 1.1
+    expect(result.file.recesses).toEqual(recesses)
   })
 
   test('the seed owns fresh copies — a tab mutating them never writes back into the loaded file', () => {

@@ -83,6 +83,7 @@ function differs(saved: ProjectDraft, current: ProjectDraft): boolean {
     !sameValue(saved.stackup, current.stackup) ||
     !sameValue(saved.vScoredSides, current.vScoredSides) ||
     !sameValue(saved.boardProfile, current.boardProfile) ||
+    !sameValue(saved.recesses, current.recesses) ||
     !sameValue(saved.simulationTests, current.simulationTests) ||
     !sameSchematic(saved, current, sameSavedFields) ||
     !sameLibrary(saved, current)

@@ -736,6 +736,7 @@ function projectFile(draft: ProjectDraft, libraryIds: LibraryIds | undefined) {
     draft.boardProfile ?? undefined,
     draft.userFootprints,
     draft.simulationTests,
+    draft.recesses,
   )
   return restoreProjectIds(file, libraryIds)
 }
@@ -2661,6 +2662,16 @@ function boardPartOfNode(n: { id: string; data: unknown }): BoardPart {
   }
 }
 
+function loadedBoard(file: CircuitFile | undefined, flow: { nodes: Node[]; edges: Edge[] }) {
+  return boardFabStateFromFile(file, () => {
+    const board = deriveBoard(
+      flow.nodes.map(boardPartOfNode),
+      placementsFromSaved(file?.placements),
+    )
+    return computeRatsnest(canvasWorld(flow.nodes, flow.edges).world, board).padBoxes
+  })
+}
+
 /** Persist a freshly-drawn footprint, so a package you drew is still there next time you open the app. */
 async function persistAuthoredFootprint(footprint: Footprint): Promise<void> {
   await updateUserLibrary(footprint.id, (library) => ({
@@ -2778,7 +2789,7 @@ function Canvas({
     for (const def of world.definitions.values()) {
       validMaterialsByDef.set(def.id, validMaterialsByRole(def, caps))
     }
-    const boardFab = boardFabStateFromFile(openable)
+    const boardFab = loadedBoard(openable, wholeFlow)
     const solved = solveCanvasDispatch(nodes, baseEdges, boardFab.ambient)
     return {
       nodes,
@@ -2994,24 +3005,21 @@ function Canvas({
   // FIRST — the canvas as it is right before the change goes onto the undo
   // stack. Snapshots are deep copies (later edits can't reach back into
   // history); restoring re-solves, so the physics always matches the canvas.
-  const undoHistory = useRef(
-    emptyHistory<{
-      nodes: Node[]
-      edges: Edge[]
-      placements: SavedPlacement[]
-      chipLayout: ChipLayout
-      boardProfile: BoardProfile | null
-      simulationTests: SavedSimulationTest[]
-    }>(),
-  )
-  const snapshotCanvas = useCallback((): {
+  type CanvasSnapshot = {
     nodes: Node[]
     edges: Edge[]
     placements: SavedPlacement[]
     chipLayout: ChipLayout
     boardProfile: BoardProfile | null
+    traces: CopperTrace[]
+    vias: Via[]
+    stackup: StackupOptions
+    vScoredSides: BoardSide[]
+    recesses: Recess[]
     simulationTests: SavedSimulationTest[]
-  } => {
+  }
+  const undoHistory = useRef(emptyHistory<CanvasSnapshot>())
+  const snapshotCanvas = useCallback((): CanvasSnapshot => {
     const canvas = JSON.parse(
       JSON.stringify({ nodes: nodesRef.current, edges: edgesRef.current }),
     ) as { nodes: Node[]; edges: Edge[] }
@@ -3023,6 +3031,11 @@ function Canvas({
       ...canvas,
       simulationTests: structuredClone(simulationTestsRef.current),
       placements: placementsToSaved(pcbPlacementsRef.current),
+      traces: structuredClone(userTracesRef.current),
+      vias: structuredClone(userViasRef.current),
+      stackup: { ...pcbStackupOptionsRef.current },
+      vScoredSides: [...pcbVScoredSidesRef.current],
+      recesses: structuredClone(boardRecessesRef.current),
       chipLayout: {
         ...chipLayoutRef.current,
         overrides: [...chipLayoutRef.current.overrides],
@@ -3338,6 +3351,12 @@ function Canvas({
       setPcbStackupOptions(DEFAULT_STACKUP_OPTIONS)
       setPcbVScoredSides([])
       setPcbProfile(null)
+      setBoardRecesses([])
+      setPendingRoute(null)
+      setMeasurements([])
+      setPendingMeasureA(null)
+      outlineDragRef.current = null
+      setOutlineDragIndex(null)
       setChipFloorplan(null)
       dropCount.current = maxIdSuffix(circuit.nodes)
     },
@@ -3740,7 +3759,13 @@ function Canvas({
     setPcbPlacements(placementsFromSaved(result.restored.placements))
     setChipLayout(result.restored.chipLayout ?? EMPTY_CHIP_LAYOUT)
     setSimulationTests(structuredClone(result.restored.simulationTests ?? []))
-    setPcbProfile(result.restored.boardProfile ?? null)
+    setPcbProfile(result.restored.boardProfile)
+    setPcbStackupOptions(result.restored.stackup)
+    setPcbVScoredSides(result.restored.vScoredSides)
+    setBoardRecesses(result.restored.recesses)
+    setUserTraces(result.restored.traces)
+    setUserVias(result.restored.vias)
+    setPendingRoute(null)
     reSolve(result.restored.nodes, result.restored.edges)
   }, [snapshotCanvas, setNodes, setEdges, reSolve])
   const doRedo = useCallback(() => {
@@ -3753,7 +3778,13 @@ function Canvas({
     setPcbPlacements(placementsFromSaved(result.restored.placements))
     setChipLayout(result.restored.chipLayout ?? EMPTY_CHIP_LAYOUT)
     setSimulationTests(structuredClone(result.restored.simulationTests ?? []))
-    setPcbProfile(result.restored.boardProfile ?? null)
+    setPcbProfile(result.restored.boardProfile)
+    setPcbStackupOptions(result.restored.stackup)
+    setPcbVScoredSides(result.restored.vScoredSides)
+    setBoardRecesses(result.restored.recesses)
+    setUserTraces(result.restored.traces)
+    setUserVias(result.restored.vias)
+    setPendingRoute(null)
     reSolve(result.restored.nodes, result.restored.edges)
   }, [snapshotCanvas, setNodes, setEdges, reSolve])
   const [crtTraces, setCrtTraces] = useState<
@@ -4204,9 +4235,13 @@ function Canvas({
   const [pendingMeasureA, setPendingMeasureA] = useState<{ x: number; y: number } | null>(null)
   const [measureCursor, setMeasureCursor] = useState<{ x: number; y: number } | null>(null)
   const [measureUnit, setMeasureUnit] = useState<MeasureUnit>('mm')
-  // Which board edges are V-SCORED (separated from a panel by a snap groove, not a routed slot) — those use
-  // the tighter 0.4 mm copper-to-edge DRC. A board fab attribute like the stack-up: saved + loaded, not part
-  // of the undo document (matches how the stack-up is handled).
+  const [boardRecesses, setBoardRecesses] = useState<Recess[]>(() => initial.boardFab.recesses)
+  const boardRecessesRef = useRef(boardRecesses)
+  boardRecessesRef.current = boardRecesses
+  const editRecesses = (edit: (current: Recess[]) => Recess[]) => {
+    checkpointAction('board-recess')
+    setBoardRecesses(edit)
+  }
   const [pcbVScoredSides, setPcbVScoredSides] = useState<BoardSide[]>(
     () => initial.boardFab.vScoredSides,
   )
@@ -4238,11 +4273,12 @@ function Canvas({
     getUserFootprintsSnapshot,
     getUserFootprintsSnapshot,
   )
+  const pcbParts = useMemo(() => nodes.map(boardPartOfNode), [nodes])
   const pcbBoard = useMemo(() => {
     // deriveBoard resolves ids from the footprint registry; it does not take this array.
     // Reading it here is what makes a user-footprint edit recompute the board.
     void authoredFootprints
-    const board = deriveBoard(nodes.map(boardPartOfNode), pcbPlacements)
+    const board = deriveBoard(pcbParts, pcbPlacements)
     const withScore =
       pcbVScoredSides.length > 0 ? { ...board, vScoredSides: pcbVScoredSides } : board
     // A profile overrides the auto-fit edge AND the bbox outline (kept in sync — the invariant every
@@ -4250,19 +4286,21 @@ function Canvas({
     return pcbProfile !== null
       ? { ...withScore, profile: pcbProfile, outline: profileBBox(pcbProfile) }
       : withScore
-  }, [nodes, pcbPlacements, pcbVScoredSides, pcbProfile, authoredFootprints])
+  }, [pcbParts, pcbPlacements, pcbVScoredSides, pcbProfile, authoredFootprints])
   const pcbBoardRef = useRef(pcbBoard)
   pcbBoardRef.current = pcbBoard
+  const initialDrawPending = useRef(initial.stagedFlow !== undefined)
   // Hand-placed spots for parts that leave the schematic are dropped. (File Open/Import clear the
   // whole map separately — id collisions across files are the norm, and this prune can't see them.)
   useEffect(() => {
+    if (initialDrawPending.current || drawing || drawSessionRef.current.isDrawing) return
     setPcbPlacements((cur) => {
       if (cur.size === 0) return cur
       const ids = new Set(nodes.map((n) => n.id))
       if ([...cur.keys()].every((id) => ids.has(id))) return cur
       return new Map([...cur].filter(([id]) => ids.has(id)))
     })
-  }, [nodes])
+  }, [nodes, drawing])
   const onPcbMove = useCallback((partId: string, x: number, y: number) => {
     // A drag can outlive its part (deleted mid-drag) — never re-insert an override for a ghost.
     if (!nodesRef.current.some((n) => n.id === partId)) return
@@ -4336,6 +4374,7 @@ function Canvas({
       stackup: pcbStackupOptions,
       vScoredSides: pcbVScoredSides,
       boardProfile: pcbProfile,
+      recesses: boardRecesses,
     }),
     [
       nodes,
@@ -4352,6 +4391,7 @@ function Canvas({
       pcbStackupOptions,
       pcbVScoredSides,
       pcbProfile,
+      boardRecesses,
     ],
   )
   const [savedDraft, setSavedDraft] = useState<ProjectDraft | null>(() => ({
@@ -4401,7 +4441,13 @@ function Canvas({
         return
       }
       const version = designVersion.current
-      const file = projectFile(draft, libraryIds.current)
+      let file: CircuitFile
+      try {
+        file = projectFile(draft, libraryIds.current)
+      } catch (error) {
+        setNetlistReport({ kind: 'refused', title: 'Not saved', reason: String(error) })
+        return
+      }
       setPendingSave(draft)
       void bridge.saveCircuitData(JSON.stringify(file, null, 2), request).then(
         (r) => {
@@ -4465,7 +4511,17 @@ function Canvas({
         })
         return
       }
-      const circuit = projectFile(draft, libraryIds.current)
+      let circuit: CircuitFile
+      try {
+        circuit = projectFile(draft, libraryIds.current)
+      } catch (error) {
+        setNetlistReport({
+          kind: 'refused',
+          title: 'Not saved as a template',
+          reason: String(error),
+        })
+        return
+      }
       const name = project.name || 'My Template'
       const template: UserTemplate = {
         id: `tpl_${Date.now().toString(36)}`,
@@ -4513,6 +4569,10 @@ function Canvas({
     })
   }, [active, draft, project.name])
 
+  const changeStackup = (patch: Partial<StackupOptions>) => {
+    checkpointAction('board-stackup')
+    setPcbStackupOptions((current) => ({ ...current, ...patch }))
+  }
   const pcbStackup = useMemo(() => buildStackup(pcbStackupOptions), [pcbStackupOptions])
   // The ratsnest: the unrouted pad-to-pad connections the board owes, read from the SAME
   // canvas→world nets the solver uses (grounds + named rails merge exactly like they solve).
@@ -4695,9 +4755,6 @@ function Canvas({
         : [],
     [pcbActive, nodes, edges, pcbBoard],
   )
-  // Controlled-depth recesses (cavity / stepped boards) — rectangular pockets milled into the board.
-  // Design + 3-D visualisation for now; export is gated until the depth-mill output exists.
-  const [boardRecesses, setBoardRecesses] = useState<Recess[]>([])
   // Why the manufacturing ZIP can't be exported yet — empty exactly when the board is complete
   // (parts placed, everything routed, DRC clean, no wired pin missing its footprint, no recess
   // the ZIP cannot mill). The export button reads this: the ZIP is never offered for a board a
@@ -5977,6 +6034,7 @@ function Canvas({
         stackup: pcbStackupOptionsRef.current,
         vScoredSides: pcbVScoredSidesRef.current,
         boardProfile: pcbProfileRef.current,
+        recesses: boardRecessesRef.current,
         traces: userTracesRef.current,
         vias: userViasRef.current,
         dropCount: dropCount.current,
@@ -5996,7 +6054,7 @@ function Canvas({
           libraryIds.current = loaded.ids
           mergeUserParts(loaded.file.userParts ?? [])
           mergeUserFootprints(loaded.file.userFootprints ?? [])
-          const board = boardFabStateFromFile(result.file)
+          const board = loadedBoard(loaded.file, flow)
           setSavedDraft({
             ...board,
             userParts: allUserParts(),
@@ -6016,9 +6074,15 @@ function Canvas({
           setSimulationTests(structuredClone(result.file.simulationTests ?? []))
           setPcbStackupOptions(result.file.stackup ?? DEFAULT_STACKUP_OPTIONS)
           setPcbVScoredSides(result.file.vScoredSides ?? [])
-          setPcbProfile(result.file.boardProfile ?? null)
-          setUserTraces(result.file.traces ?? [])
-          setUserVias(result.file.vias ?? [])
+          setPcbProfile(board.boardProfile)
+          setBoardRecesses(board.recesses)
+          setPendingRoute(null)
+          setMeasurements([])
+          setPendingMeasureA(null)
+          outlineDragRef.current = null
+          setOutlineDragIndex(null)
+          setUserTraces(board.traces)
+          setUserVias(board.vias)
           setChipFloorplan(null) // re-generate the floorplan for the loaded design on next chip entry
           dropCount.current = maxIdSuffix(result.file.nodes)
         },
@@ -6036,6 +6100,7 @@ function Canvas({
           setPcbStackupOptions(previous.stackup)
           setPcbVScoredSides(previous.vScoredSides)
           setPcbProfile(previous.boardProfile)
+          setBoardRecesses(previous.recesses)
           setUserTraces(previous.traces)
           setUserVias(previous.vias)
           setChipFloorplan(null)
@@ -6063,6 +6128,7 @@ function Canvas({
     if (initial.refusedReason !== undefined) forgetPath()
     const staged = initial.stagedFlow
     if (staged === undefined) return
+    initialDrawPending.current = false
     stageDraw({
       what: project.name,
       nodes: staged.nodes,
@@ -6070,7 +6136,20 @@ function Canvas({
       frameWhenDone: true,
       onStop: () => {
         // Stop restores the empty pre-load canvas, with no user edits.
-        setSavedDraft(draft)
+        const blank = boardFabStateFromFile(undefined)
+        setPcbPlacements(blank.placements)
+        setChipLayout(blank.chipLayout)
+        setPcbStackupOptions(blank.stackup)
+        setPcbVScoredSides(blank.vScoredSides)
+        setPcbProfile(blank.boardProfile)
+        setUserTraces(blank.traces)
+        setUserVias(blank.vias)
+        setBoardRecesses(blank.recesses)
+        setSimulationTests([])
+        setSheetSettings(blank.sheet)
+        projectAmbientRef.current = blank.ambient
+        setProjectAmbientC(blank.ambient)
+        setSavedDraft({ ...draft, ...blank, simulationTests: [] })
         forgetPath()
       },
     })
@@ -12375,10 +12454,9 @@ function Canvas({
                           aria-label="Copper layer count"
                           value={pcbStackup.copperLayers}
                           onChange={(e) =>
-                            setPcbStackupOptions((o) => ({
-                              ...o,
+                            changeStackup({
                               copperLayers: Number(e.target.value) as CopperLayerCount,
-                            }))
+                            })
                           }
                           style={{
                             background: THEME.surfaceInput,
@@ -12399,12 +12477,7 @@ function Canvas({
                         <select
                           aria-label="Finished board thickness"
                           value={pcbStackup.thicknessMm}
-                          onChange={(e) =>
-                            setPcbStackupOptions((o) => ({
-                              ...o,
-                              thicknessMm: Number(e.target.value),
-                            }))
-                          }
+                          onChange={(e) => changeStackup({ thicknessMm: Number(e.target.value) })}
                           style={{
                             background: THEME.surfaceInput,
                             color: THEME.textSoft,
@@ -12415,8 +12488,15 @@ function Canvas({
                           }}
                         >
                           {STANDARD_BOARD_THICKNESSES_MM.map((t) => (
-                            <option key={t} value={t}>
+                            <option
+                              key={t}
+                              value={t}
+                              disabled={boardRecesses.some((r) => r.depthMm >= t)}
+                            >
                               {t.toFixed(1)} mm
+                              {boardRecesses.some((r) => r.depthMm >= t)
+                                ? ' (recess too deep)'
+                                : ''}
                             </option>
                           ))}
                         </select>
@@ -12427,10 +12507,7 @@ function Canvas({
                           aria-label="Outer copper weight"
                           value={pcbStackup.copperWeight}
                           onChange={(e) =>
-                            setPcbStackupOptions((o) => ({
-                              ...o,
-                              copperWeight: e.target.value as CopperWeight,
-                            }))
+                            changeStackup({ copperWeight: e.target.value as CopperWeight })
                           }
                           style={{
                             background: THEME.surfaceInput,
@@ -12452,10 +12529,7 @@ function Canvas({
                           aria-label="Surface finish"
                           value={pcbStackup.surfaceFinish}
                           onChange={(e) =>
-                            setPcbStackupOptions((o) => ({
-                              ...o,
-                              surfaceFinish: e.target.value as SurfaceFinishId,
-                            }))
+                            changeStackup({ surfaceFinish: e.target.value as SurfaceFinishId })
                           }
                           style={{
                             background: THEME.surfaceInput,
@@ -12492,13 +12566,14 @@ function Canvas({
                           >
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                checkpointAction('board-scoring')
                                 setPcbVScoredSides((cur) =>
                                   cur.includes(side)
                                     ? cur.filter((s) => s !== side)
                                     : [...cur, side],
                                 )
-                              }
+                              }}
                               style={{
                                 border: `1px solid ${THEME.borderStrong}`,
                                 background: on ? THEME.accentBlue : THEME.surfaceInput,
@@ -12552,7 +12627,7 @@ function Canvas({
                           type="button"
                           onClick={() => {
                             const o = pcbBoard.outline
-                            setBoardRecesses((rs) => [
+                            editRecesses((rs) => [
                               ...rs,
                               {
                                 x: o.x + o.w * 0.3,
@@ -12585,7 +12660,7 @@ function Canvas({
                           type="button"
                           onClick={() => {
                             const o = pcbBoard.outline
-                            setBoardRecesses((rs) => [
+                            editRecesses((rs) => [
                               ...rs,
                               {
                                 x: o.x,
@@ -12622,7 +12697,8 @@ function Canvas({
                           r.y + r.h >= o.y + o.h - 0.01
                         return (
                           <span
-                            key={`recess-${r.side}-${r.x}-${r.y}-${r.w}-${r.h}`}
+                            // biome-ignore lint/suspicious/noArrayIndexKey: saved cuts have no ID and can share a position.
+                            key={`recess-${i}`}
                             style={{
                               display: 'inline-flex',
                               alignItems: 'center',
@@ -12643,7 +12719,7 @@ function Canvas({
                                 step={0.05}
                                 onChange={(e) => {
                                   const d = Number(e.target.value)
-                                  setBoardRecesses((rs) =>
+                                  editRecesses((rs) =>
                                     rs.map((rr, j) =>
                                       j === i
                                         ? {
@@ -12674,7 +12750,7 @@ function Canvas({
                                 aria-label="Which face is milled"
                                 value={r.side}
                                 onChange={(e) => {
-                                  setBoardRecesses((rs) =>
+                                  editRecesses((rs) =>
                                     rs.map((rr, j) =>
                                       j === i
                                         ? { ...rr, side: e.target.value as 'top' | 'bottom' }
@@ -12698,9 +12774,8 @@ function Canvas({
                             <HelpTip helpId="pcb.recessRemove">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setBoardRecesses((rs) => rs.filter((_, j) => j !== i))
-                                }
+                                aria-label={`Remove recess ${i + 1}`}
+                                onClick={() => editRecesses((rs) => rs.filter((_, j) => j !== i))}
                                 style={{
                                   border: 'none',
                                   background: 'transparent',

@@ -1,6 +1,7 @@
 import {
   CIRCUIT_FILE_FORMAT,
   CIRCUIT_WITH_BLOCK_CHECKS_VERSION,
+  CIRCUIT_WITH_BOARD_VERSION,
   type CircuitFile,
   deserializeCircuit,
 } from './circuit-file.ts'
@@ -23,6 +24,7 @@ import type { WorkspaceMode } from './workspace.ts'
 export const USER_TEMPLATES_FORMAT = 'chipblocks-user-templates'
 export const USER_TEMPLATES_VERSION = 1
 const TEMPLATES_WITH_BLOCK_CHECKS_VERSION = 2
+const TEMPLATES_WITH_BOARD_VERSION = 3
 
 export type UserTemplate = {
   id: string
@@ -37,7 +39,10 @@ export type UserTemplate = {
 
 export type UserTemplatesFile = {
   format: typeof USER_TEMPLATES_FORMAT
-  version: typeof USER_TEMPLATES_VERSION | typeof TEMPLATES_WITH_BLOCK_CHECKS_VERSION
+  version:
+    | typeof USER_TEMPLATES_VERSION
+    | typeof TEMPLATES_WITH_BLOCK_CHECKS_VERSION
+    | typeof TEMPLATES_WITH_BOARD_VERSION
   templates: UserTemplate[]
 }
 
@@ -45,9 +50,11 @@ export type UserTemplatesFile = {
 export function serializeUserTemplates(templates: readonly UserTemplate[]): string {
   const file: UserTemplatesFile = {
     format: USER_TEMPLATES_FORMAT,
-    version: templates.some((t) => t.circuit.version === CIRCUIT_WITH_BLOCK_CHECKS_VERSION)
-      ? TEMPLATES_WITH_BLOCK_CHECKS_VERSION
-      : USER_TEMPLATES_VERSION,
+    version: templates.some((t) => t.circuit.version === CIRCUIT_WITH_BOARD_VERSION)
+      ? TEMPLATES_WITH_BOARD_VERSION
+      : templates.some((t) => t.circuit.version === CIRCUIT_WITH_BLOCK_CHECKS_VERSION)
+        ? TEMPLATES_WITH_BLOCK_CHECKS_VERSION
+        : USER_TEMPLATES_VERSION,
     templates: [...templates],
   }
   return JSON.stringify(file, null, 2)
@@ -101,22 +108,34 @@ export function deserializeUserTemplates(
   }
   if (
     file.version !== USER_TEMPLATES_VERSION &&
-    file.version !== TEMPLATES_WITH_BLOCK_CHECKS_VERSION
+    file.version !== TEMPLATES_WITH_BLOCK_CHECKS_VERSION &&
+    file.version !== TEMPLATES_WITH_BOARD_VERSION
   ) {
     return {
       ok: false,
-      reason: `Unsupported templates-library version ${String(file.version)} (this build reads versions 1 and 2).`,
+      reason: `Unsupported templates-library version ${String(file.version)} (this build reads versions 1, 2 and 3).`,
     }
   }
+  const protectBoards = file.version === TEMPLATES_WITH_BOARD_VERSION && intent === 'rewrite'
+  if (protectBoards && !Array.isArray(file.templates))
+    return { ok: false, reason: 'The templates library is missing its list of templates.' }
   const list = Array.isArray(file.templates) ? file.templates : []
   const templates: UserTemplate[] = []
+  const ids = new Set<string>()
   for (const entry of list) {
     const template = validateTemplate(entry)
-    if (!template) continue
+    if (!template) {
+      if (protectBoards)
+        return { ok: false, reason: 'The templates library contains a damaged entry.' }
+      continue
+    }
     if ('reason' in template) {
       if (intent === 'rewrite') return { ok: false, reason: template.reason }
       continue
     }
+    if (protectBoards && ids.has(template.id))
+      return { ok: false, reason: 'The templates library contains duplicate template IDs.' }
+    ids.add(template.id)
     templates.push(template)
   }
   templates.sort((a, b) => b.createdAt - a.createdAt)

@@ -1,7 +1,15 @@
 import { STANDARD_AMBIENT_C } from '../thermal-model.ts'
+import { boardNetPads } from './board-copper.ts'
 import { type ChipLayout, EMPTY_CHIP_LAYOUT } from './chip-layout.ts'
 import type { CircuitFile, SavedPlacement } from './circuit-file.ts'
-import type { BoardProfile, BoardSide, PlacementOverride, Rotation } from './pcb-board.ts'
+import type {
+  BoardProfile,
+  BoardSide,
+  PadBox,
+  PlacementOverride,
+  Recess,
+  Rotation,
+} from './pcb-board.ts'
 import type { CopperTrace, Via } from './pcb-route.ts'
 import { DEFAULT_STACKUP_OPTIONS, type StackupOptions } from './pcb-stackup.ts'
 import { DEFAULT_SHEET, type SheetSettings } from './sheet-frame.tsx'
@@ -36,6 +44,7 @@ export interface BoardFabState {
   vias: Via[]
   vScoredSides: BoardSide[]
   boardProfile: BoardProfile | null
+  recesses: Recess[]
   stackup: StackupOptions
 }
 
@@ -44,7 +53,18 @@ export interface BoardFabState {
  * starts from. Each field mirrors exactly what the File>Open handler restores, so a saved board comes
  * back the same no matter which way it is reopened; a project with a field absent falls to its default.
  */
-export function boardFabStateFromFile(file: CircuitFile | undefined): BoardFabState {
+export function boardFabStateFromFile(
+  file: CircuitFile | undefined,
+  originalPads?: () => readonly PadBox[],
+): BoardFabState {
+  // Older routes only store a net number. Bind once to the complete loaded
+  // drawing, before any editing or staged draw can change its net numbering.
+  let pads: Map<string, string[]> | undefined
+  function anchor<T extends CopperTrace | Via>(item: T): T {
+    if (item.netPads || !originalPads) return item
+    pads ??= boardNetPads(originalPads())
+    return { ...item, netPads: pads.get(item.net) ?? [] }
+  }
   return {
     // An older/partial sheet still fills every field by merging over the default.
     sheet: file?.sheet ? { ...DEFAULT_SHEET, ...file.sheet } : DEFAULT_SHEET,
@@ -55,10 +75,11 @@ export function boardFabStateFromFile(file: CircuitFile | undefined): BoardFabSt
         ? file.projectAmbientC
         : STANDARD_AMBIENT_C,
     // Fresh arrays so the tab's later edits never mutate the loaded file's data.
-    traces: [...(file?.traces ?? [])],
-    vias: [...(file?.vias ?? [])],
+    traces: file?.traces?.map(anchor) ?? [],
+    vias: file?.vias?.map(anchor) ?? [],
     vScoredSides: [...(file?.vScoredSides ?? [])],
     boardProfile: file?.boardProfile ?? null,
+    recesses: file?.recesses?.map((cut) => ({ ...cut })) ?? [],
     stackup: file?.stackup ?? DEFAULT_STACKUP_OPTIONS,
   }
 }
