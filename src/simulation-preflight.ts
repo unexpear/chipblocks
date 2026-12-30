@@ -1,6 +1,7 @@
 import type { World } from './cross-fk-validator.ts'
 import { readScalarParam } from './instance-params.ts'
 import { asBlockId, asNetId, asTerminalId, type RuntimeTarget } from './runtime-contracts.ts'
+import { netComponentOf } from './world-components.ts'
 
 export type PreflightFinding = {
   code: string
@@ -29,6 +30,17 @@ export function transientModelPreflight(world: World): PreflightFinding[] {
       },
     ]
   })
+}
+
+export function isCanvasTiePoint(
+  world: World,
+  net: string,
+  member: { instance: string; terminal: string },
+) {
+  const tie = world.tiePoints?.get(member.instance)
+  return (
+    tie?.net === net && tie.terminal === member.terminal && !world.instances.has(member.instance)
+  )
 }
 
 export function simulationPreflight(world: World): PreflightFinding[] {
@@ -83,7 +95,7 @@ export function simulationPreflight(world: World): PreflightFinding[] {
       grounds.map((net) => ({ netId: asNetId(net.id) })),
       'Use one explicit reference net for a reproducible test.',
     )
-  const adjacent = new Map([...world.nets.keys()].map((id) => [id, new Set<string>()]))
+  const wireGroup = netComponentOf(world, 'wires')
   for (const [key, instance] of world.instances) {
     const target = { blockId: asBlockId(instance.id) }
     if (key !== instance.id)
@@ -152,14 +164,6 @@ export function simulationPreflight(world: World): PreflightFinding[] {
           'Select a terminal declared by this device.',
         )
     }
-    const first = connects[0]?.net
-    if (first && adjacent.has(first)) {
-      for (const connection of connects) {
-        if (!adjacent.has(connection.net)) continue
-        adjacent.get(first)?.add(connection.net)
-        adjacent.get(connection.net)?.add(first)
-      }
-    }
     if (instance.definition === 'power_source') {
       const positive = connects.find((connection) => connection.terminal === 'terminal_positive')
       const negative = connects.find((connection) => connection.terminal === 'terminal_negative')
@@ -170,10 +174,10 @@ export function simulationPreflight(world: World): PreflightFinding[] {
           [target],
           'Connect both positive and negative terminals.',
         )
-      else if (positive.net === negative.net)
+      else if (wireGroup(positive.net) === wireGroup(negative.net))
         add(
           'source-shorted',
-          'Both voltage-source terminals are on the same net.',
+          `Both terminals of voltage source ${instance.id} are joined directly or through wires alone.`,
           [target, { netId: asNetId(positive.net) }],
           'Inspect the source wiring and remove the direct short.',
         )
@@ -199,6 +203,7 @@ export function simulationPreflight(world: World): PreflightFinding[] {
           'Remove duplicate net membership.',
         )
       seen.add(endpoint)
+      if (isCanvasTiePoint(world, net.id, member)) continue
       const instance = world.instances.get(member.instance)
       if (
         !instance?.connects?.some(
@@ -213,17 +218,12 @@ export function simulationPreflight(world: World): PreflightFinding[] {
         )
     }
   }
-  if (grounds.length === 1) {
-    const reachable = new Set<string>()
-    const queue = grounds.map((net) => net.id)
-    for (let index = 0; index < queue.length; index++) {
-      const net = queue[index]
-      if (net === undefined || reachable.has(net)) continue
-      reachable.add(net)
-      for (const next of adjacent.get(net) ?? []) if (!reachable.has(next)) queue.push(next)
-    }
+  const ground = grounds[0]
+  if (ground && grounds.length === 1) {
+    const connectedGroup = netComponentOf(world, 'all')
+    const reference = connectedGroup(ground.id)
     for (const net of world.nets.values()) {
-      if (!reachable.has(net.id) && net.members.length > 0)
+      if (connectedGroup(net.id) !== reference && net.members.length > 0)
         add(
           'unreferenced-island',
           `Net ${net.id} has no structural path to ground.`,

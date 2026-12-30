@@ -89,6 +89,7 @@ export function canvasToWorld(nodes: CanvasNode[], edges: CanvasEdge[]): World {
   const junctions = new Set(nodes.filter((n) => n.definition === 'junction').map((n) => n.id))
 
   const nets = new Map<string, Net>()
+  const tiePoints: NonNullable<World['tiePoints']> = new Map()
   const pointNet = new Map<string, string>()
   let netCount = 0
   // All ground symbols are the SAME node (0 V reference). The first grounded
@@ -140,6 +141,11 @@ export function canvasToWorld(nodes: CanvasNode[], edges: CanvasEdge[]): World {
     if (inst) {
       inst.connects ??= []
       inst.connects.push({ net: id, terminal, of: instance })
+    } else if (
+      (junctions.has(instance) && terminal === 'tie') ||
+      (netLabels.has(instance) && terminal === 'reference_terminal')
+    ) {
+      tiePoints.set(instance, { terminal, net: id })
     }
     return id
   }
@@ -176,6 +182,7 @@ export function canvasToWorld(nodes: CanvasNode[], edges: CanvasEdge[]): World {
   return {
     instances,
     nets,
+    ...(tiePoints.size ? { tiePoints } : {}),
     definitions: new Map(),
     behaviors: new Map(),
     activeVariables: new Map(),

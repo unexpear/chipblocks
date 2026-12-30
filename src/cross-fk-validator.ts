@@ -132,6 +132,8 @@ export type World = {
   behaviors: Map<string, BehaviorEntry>
   activeVariables: Map<string, ActiveVariableEntry>
   nets: Map<string, Net>
+  /** Canvas-only endpoints without a device stamp. Retain their reciprocal net membership. */
+  tiePoints?: Map<string, { terminal: 'tie' | 'reference_terminal'; net: string }>
 }
 
 // ---------------------------------------------------------------------------

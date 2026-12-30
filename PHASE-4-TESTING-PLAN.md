@@ -3,6 +3,13 @@
 Status: complete, verified 2026-09-19. Phase 3 was rechecked with 75 passing focused tests
 and a passing typecheck before starting this phase. Phase 3 changes remain uncommitted.
 
+## Preflight follow-up on 2026-12-30
+
+[Canvas wiring regressions](tests/simulation-preflight-wiring.test.ts) exercise the actual
+solver representation. Preflight follows wire connections to detect a source short before
+running assertions. It recognizes the recorded terminal and net of each junction or label,
+and still rejects orphaned terminals. See [current verification](PROJECT-STATUS.md#verification-gates).
+
 ## Findings and design constraints
 
 - Saved digital tests already live on `BlockData.tests`, persist through circuit files,

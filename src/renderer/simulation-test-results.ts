@@ -3,6 +3,7 @@ import type { World } from '../cross-fk-validator.ts'
 import type { Solution } from '../dc-solver.ts'
 import { asBlockId, asNetId, asTerminalId, type RuntimeTarget } from '../runtime-contracts.ts'
 import type { TestSeries, TestUnit } from '../simulation-assertions.ts'
+import { isCanvasTiePoint } from '../simulation-preflight.ts'
 import type { TransientPoint, TransientResult } from '../transient-solver.ts'
 import { buildMathView } from './math-view.ts'
 import type { TraceResult } from './run-trace.ts'
@@ -203,7 +204,9 @@ export function transientTestSignals(
       (point) => {
         let residual = 0
         const members = net.members.filter(
-          (member) => world.instances.get(member.instance)?.definition !== 'ground',
+          (member) =>
+            !isCanvasTiePoint(world, net.id, member) &&
+            world.instances.get(member.instance)?.definition !== 'ground',
         )
         if (members.length === 0) return null
         for (const member of members) {

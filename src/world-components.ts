@@ -1,21 +1,7 @@
 import type { Instance, World } from './cross-fk-validator.ts'
 
-/**
- * Multi-circuit support: a canvas can hold several independent circuits at once, and one of them
- * being unfinished must not kill the others. Electrically, a sub-circuit with no path to the ground
- * reference has no defined node voltages — in matrix terms it makes the WHOLE solve singular, so
- * before this pass a single floating resistor anywhere took down every healthy circuit on the
- * canvas. The fix is honest partitioning, not guessing: connected components are found over the
- * instance↔net graph (drawn wires are instances, so wired connectivity counts; every ground symbol
- * already shares one net, so separately-grounded circuits legitimately solve together as one
- * matrix, the EDA node-0 convention); components with no path to the identified ground are REMOVED
- * from the world the solver sees, each with a note naming its parts — never silently, never given
- * made-up voltages. Ground the floating circuit (or wire it to a grounded one) and it solves again.
- */
-export function pruneFloatingCircuits(
-  world: World,
-  groundNetId: string,
-): { world: World; notes: string[] } {
+/** Compare structural connectivity without merging the nets used for voltage and current. */
+export function netComponentOf(world: World, through: 'wires' | 'all') {
   // Union-find over net ids; every instance unites the nets its terminals touch. `find` is
   // iterative (walk to the root, then re-walk to compress) — a long series chain of nets builds an
   // O(N)-deep parent chain in drawing order, and a recursive find would blow the call stack at
@@ -39,6 +25,7 @@ export function pruneFloatingCircuits(
   }
   for (const netId of world.nets.keys()) if (!parent.has(netId)) parent.set(netId, netId)
   for (const inst of world.instances.values()) {
+    if (through === 'wires' && inst.definition !== 'wire') continue
     const nets = (inst.connects ?? []).map((c) => c.net)
     for (let i = 1; i < nets.length; i++) {
       const a = nets[0]
@@ -47,6 +34,26 @@ export function pruneFloatingCircuits(
     }
   }
 
+  return find
+}
+
+/**
+ * Multi-circuit support: a canvas can hold several independent circuits at once, and one of them
+ * being unfinished must not kill the others. Electrically, a sub-circuit with no path to the ground
+ * reference has no defined node voltages — in matrix terms it makes the WHOLE solve singular, so
+ * before this pass a single floating resistor anywhere took down every healthy circuit on the
+ * canvas. The fix is honest partitioning, not guessing: connected components are found over the
+ * instance↔net graph (drawn wires are instances, so wired connectivity counts; every ground symbol
+ * already shares one net, so separately-grounded circuits legitimately solve together as one
+ * matrix, the EDA node-0 convention); components with no path to the identified ground are REMOVED
+ * from the world the solver sees, each with a note naming its parts — never silently, never given
+ * made-up voltages. Ground the floating circuit (or wire it to a grounded one) and it solves again.
+ */
+export function pruneFloatingCircuits(
+  world: World,
+  groundNetId: string,
+): { world: World; notes: string[] } {
+  const find = netComponentOf(world, 'all')
   const groundRoot = find(groundNetId)
   const keptNets = new Map([...world.nets].filter(([id]) => find(id) === groundRoot))
   if (keptNets.size === world.nets.size) return { world, notes: [] }
@@ -82,10 +89,8 @@ export function pruneFloatingCircuits(
   }
   return {
     world: {
-      definitions: world.definitions,
+      ...world,
       instances: keptInstances,
-      behaviors: world.behaviors,
-      activeVariables: world.activeVariables,
       nets: keptNets,
     },
     notes,
