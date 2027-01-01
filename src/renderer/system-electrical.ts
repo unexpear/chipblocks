@@ -8,7 +8,7 @@ import { canvasToWorld } from './canvas-to-world.ts'
 import { circuitFileToFlow } from './circuit-flow.ts'
 import { sourceTerminalCount } from './part-defaults.ts'
 import { type CanvasWorld, canvasWorld } from './pipeline/canvas-world.ts'
-import { lightCastInputs } from './pipeline/solve-canvas.ts'
+import { checkedBlockCanvas, lightCastInputs } from './pipeline/solve-canvas.ts'
 import {
   type Endpoint,
   endpointKey,
@@ -64,6 +64,18 @@ function lowerBoard(
         boardId,
         message: `${board.name} · ${node.id} needs a two-terminal source to use a power header. Check the source lead count.`,
       })
+  }
+  // Validate the saved drawing before adding temporary probe edges to it.
+  const { problems, wireProblems } = checkedBlockCanvas(flow.nodes, flow.edges)
+  if (problems.length) {
+    for (const problem of problems)
+      diagnostics.push({
+        severity: 'error',
+        boardId,
+        code: wireProblems.includes(problem) ? 'unmodeled-wire' : 'invalid-board-model',
+        message: `${board.name} · ${problem}`,
+      })
+    return
   }
   const used = new Set([...flow.edges.map((e) => e.id), ...flow.nodes.map((n) => n.id)])
   const probes = new Map<string, { endpoint: Endpoint; pin: SystemPin }>()

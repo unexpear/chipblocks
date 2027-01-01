@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { VDIVIDER_BLOCK } from '../src/renderer/builtin-blocks.ts'
+import { deserializeCircuit, systemFile } from '../src/renderer/circuit-file.ts'
 import { availablePins } from '../src/renderer/system-boards.ts'
 import { demoSystem } from '../src/renderer/system-demo.ts'
 import { buildSystemZip } from '../src/renderer/system-export.ts'
+import { systemBoardFab } from '../src/renderer/system-fab.ts'
 import { endpointKey } from '../src/renderer/system-model.ts'
 import { solveSystem, systemOperatingPoint } from '../src/renderer/system-solve.ts'
 import { awgAreaM2, COPPER_RESISTIVITY_OHM_M } from '../src/renderer/wire-length.ts'
@@ -48,6 +50,30 @@ function example() {
   }
 }
 const scalar = (amount: number, unit: string) => ({ value: { kind: 'scalar', amount, unit } })
+
+function resistorLoad(ohms: number) {
+  const demo = example()
+  const { indicator, resistor, load, negative } = demo
+  resistor.parameters = { resistance: scalar(ohms, 'ohm') }
+  indicator.circuit.nodes = [resistor]
+  indicator.circuit.wires = []
+  const pins = availablePins(indicator)
+  Object.assign(
+    load,
+    pins.find((p) => p.terminal === 'terminal_a'),
+  )
+  Object.assign(
+    negative,
+    pins.find((p) => p.terminal === 'terminal_b'),
+  )
+  return demo
+}
+
+function reload(design: ReturnType<typeof demoSystem>) {
+  const loaded = deserializeCircuit(JSON.stringify(systemFile(design)))
+  if (!loaded.ok || !loaded.file.system) throw new Error('Could not reload system')
+  return loaded.file.system
+}
 
 describe('System DC', () => {
   it('uses one physical supply and the entire LED circuit with local IDs and a resistive return', () => {
@@ -96,19 +122,7 @@ describe('System DC', () => {
   })
 
   it('solves bare resistor pads directly, including long cable resistance at different gauges', () => {
-    const { design, indicator, resistor, load, negative, feed, ground } = example()
-    resistor.parameters = { resistance: scalar(250, 'ohm') }
-    indicator.circuit.nodes = [resistor]
-    indicator.circuit.wires = []
-    const pins = availablePins(indicator)
-    Object.assign(
-      load,
-      pins.find((p) => p.terminal === 'terminal_a'),
-    )
-    Object.assign(
-      negative,
-      pins.find((p) => p.terminal === 'terminal_b'),
-    )
+    const { design, feed, ground } = resistorLoad(250)
     feed.lengthM = 400
     feed.gaugeAwg = 30
     ground.lengthM = 30
@@ -117,6 +131,121 @@ describe('System DC', () => {
     expect(solved.diagnostics).toEqual([])
     const wireR = COPPER_RESISTIVITY_OHM_M * (400 / awgAreaM2(30) + 30 / awgAreaM2(16))
     expect(solved.cables.get('feed')?.currentA).toBeCloseTo(5 / (250 + 1.7 + wireR), 10)
+  })
+
+  it.each([5, 100])('checks voltage clearance on cable-only pads after reload at %i V', (volts) => {
+    const { design, source, positive, load } = resistorLoad(1e6)
+    source.parameters = { ...source.parameters, nominal_voltage: scalar(volts, 'volt') }
+    positive.voltageV = load.voltageV = volts
+    const saved = reload(design)
+    const point = systemOperatingPoint(saved)
+    expect(point.analysis.diagnostics).toEqual([])
+    for (const board of saved.boards) {
+      const readings = point.boards.get(board.id)
+      if (!readings) throw new Error('Missing board solution')
+      const inputs = systemBoardFab(board.circuit, readings)
+      expect(inputs.routing.traces).toEqual([])
+      expect(inputs.voltageEvaluated).toBe(true)
+      expect(inputs.drc.some((f) => f.code === 'voltage-clearance')).toBe(volts === 100)
+      const pin = readings.cablePads.get(board.id === 'supply' ? 'V1/1' : 'R1/1')
+      if (!pin) throw new Error('Missing cable reading')
+      expect(pin.voltageV).toBeCloseTo(volts, 3)
+      pin.voltageV = undefined
+      const incomplete = systemBoardFab(board.circuit, readings)
+      expect(incomplete.voltageEvaluated).toBe(false)
+      expect(incomplete.connectionProblems?.join(' ')).toMatch(/cover every wired pad/)
+    }
+    const archive = buildSystemZip(saved, new Date())
+    expect(archive.bytes.length > 0).toBe(volts === 5)
+    if (volts === 100) {
+      expect(archive.problems.some((p) => p.startsWith('B1 '))).toBe(true)
+      expect(archive.problems.some((p) => p.startsWith('B2 '))).toBe(true)
+    }
+  })
+
+  it('requires a real source on a power rail even through a passive terminal', () => {
+    const { design, supply, positive, load } = resistorLoad(1000)
+    supply.circuit = example().indicator.circuit
+    load.role = 'passive'
+    expect(buildSystemZip(design, new Date()).problems).toEqual([])
+    positive.role = 'load'
+    expect(solveSystem(design).diagnostics.map((d) => d.code)).toContain('missing-supply')
+    expect(buildSystemZip(design, new Date()).bytes.length).toBe(0)
+    // A passive terminal physically wired to a real source on the same rail works.
+    const extra = example().supply
+    extra.id = 'extra'
+    design.boards.push(extra)
+    const socket = design.boards[1]?.connectors[0]
+    if (!socket) throw new Error('Missing connector')
+    socket.kind = 'terminal'
+    design.cables.push(
+      ...design.cables.map((c) => ({
+        ...c,
+        id: `${c.id}-extra`,
+        from: { ...c.from, boardId: extra.id },
+      })),
+    )
+    expect(solveSystem(design).diagnostics).toEqual([])
+    expect(buildSystemZip(design, new Date()).bytes.length).toBeGreaterThan(0)
+  })
+
+  it('follows a series resistor to the source without following the shared return', () => {
+    const { design, supply, positive } = example()
+    supply.circuit.nodes.push({
+      id: 'Rs',
+      definition: 'resistor',
+      x: 300,
+      y: 220,
+      parameters: { resistance: scalar(1, 'ohm') },
+    })
+    const series = {
+      id: 'series',
+      source: 'V1',
+      sourceHandle: 'terminal_positive',
+      target: 'Rs',
+      targetHandle: 'terminal_a',
+    }
+    supply.circuit.wires.push(series)
+    Object.assign(
+      positive,
+      availablePins(supply).find((p) => p.terminal === 'terminal_b'),
+    )
+    expect(solveSystem(design).diagnostics).toEqual([])
+    series.source = 'G'
+    series.sourceHandle = 'reference_terminal'
+    expect(solveSystem(design).diagnostics.map((d) => d.code)).toContain('missing-supply')
+  })
+
+  it.each(['ohm', 'volt'])('validates embedded block parameter units on reload (%s)', (unit) => {
+    const { design, indicator, resistor } = example()
+    const inner = { ...resistor, id: 'R', parameters: { resistance: scalar(150, unit) } }
+    delete resistor.parameters
+    resistor.definition = 'block'
+    resistor.footprintId = 'R_0805_2012Metric'
+    resistor.block = {
+      origin: { x: 0, y: 0 },
+      name: 'Group',
+      nodes: [inner],
+      edges: [],
+      ports: ['terminal_a', 'terminal_b'].map((id, index) => ({
+        id,
+        label: id,
+        side: index ? 'right' : 'left',
+        inner: { nodeId: 'R', handleId: id },
+      })),
+    }
+    indicator.circuit.version = 3
+    const saved = reload(design)
+    const result = solveSystem(saved)
+    expect(result.status).toBe(unit === 'ohm' ? 'solved' : 'invalid')
+    if (unit === 'volt')
+      expect(result.diagnostics).toContainEqual(
+        expect.objectContaining({
+          boardId: indicator.id,
+          message: expect.stringMatching(/R1\/R.*ohm/),
+        }),
+      )
+    expect(buildSystemZip(saved, new Date()).bytes.length > 0).toBe(unit === 'ohm')
   })
 
   it('counts parallel boards sharing a terminal against the total supply rating', () => {
@@ -252,6 +381,12 @@ describe('System DC', () => {
     expect(solveSystem(design).diagnostics.map((d) => d.code)).toContain('unsupported-ac')
     source.parameters = { ...original }
     resistor.definition = 'missing_model'
+    const invalid = solveSystem(design)
+    expect(invalid.status).toBe('invalid')
+    expect(invalid.diagnostics.map((d) => d.code)).toContain('unmodeled-wire')
+    expect(invalid.pinVolts.size).toBe(0)
+    resistor.definition = 'resistor'
+    resistor.parameters = {}
     const result = solveSystem(design)
     expect(result.status).toBe('incomplete')
     expect(result.diagnostics.map((d) => d.code)).toContain('partial-model')
@@ -266,7 +401,14 @@ describe('System DC', () => {
     load.role = 'load'
     const original = resistor.definition
     resistor.definition = 'transistor_bjt_npn'
+    expect(solveSystem(design).diagnostics.map((d) => d.code)).toContain('unmodeled-wire')
+    const [first, second] = indicator.circuit.wires
+    if (!first || !second) throw new Error('Missing resistor wires')
+    first.targetHandle = 'collector'
+    second.sourceHandle = 'emitter'
     expect(solveSystem(design).diagnostics.map((d) => d.code)).toContain('partial-model')
+    first.targetHandle = 'terminal_a'
+    second.sourceHandle = 'terminal_b'
     resistor.definition = original
     indicator.circuit.wires.push({
       id: 'broken',

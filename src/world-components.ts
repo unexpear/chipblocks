@@ -1,7 +1,11 @@
 import type { Instance, World } from './cross-fk-validator.ts'
 
 /** Compare structural connectivity without merging the nets used for voltage and current. */
-export function netComponentOf(world: World, through: 'wires' | 'all') {
+export function netComponentOf(
+  world: World,
+  through: 'wires' | 'all',
+  includeNet?: (net: string) => boolean,
+) {
   // Union-find over net ids; every instance unites the nets its terminals touch. `find` is
   // iterative (walk to the root, then re-walk to compress) — a long series chain of nets builds an
   // O(N)-deep parent chain in drawing order, and a recursive find would blow the call stack at
@@ -26,7 +30,8 @@ export function netComponentOf(world: World, through: 'wires' | 'all') {
   for (const netId of world.nets.keys()) if (!parent.has(netId)) parent.set(netId, netId)
   for (const inst of world.instances.values()) {
     if (through === 'wires' && inst.definition !== 'wire') continue
-    const nets = (inst.connects ?? []).map((c) => c.net)
+    const connected = (inst.connects ?? []).map((c) => c.net)
+    const nets = includeNet ? connected.filter(includeNet) : connected
     for (let i = 1; i < nets.length; i++) {
       const a = nets[0]
       const b = nets[i]

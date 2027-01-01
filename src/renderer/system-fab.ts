@@ -1,5 +1,3 @@
-import type { World } from '../cross-fk-validator.ts'
-import type { Solution } from '../dc-solver.ts'
 import { simulationPreflight } from '../simulation-preflight.ts'
 import { boardCopper } from './board-copper.ts'
 import { boardFabStateFromFile, placementsFromSaved } from './board-fab-seed.ts'
@@ -22,8 +20,8 @@ import { buildStackup } from './pcb-stackup.ts'
 import { attachInternalCircuits, canvasWorld } from './pipeline/canvas-world.ts'
 import { logicThreshold } from './pipeline/solve-canvas.ts'
 import type { SystemBoard } from './system-model.ts'
+import type { BoardOperatingPoint } from './system-solve.ts'
 
-export type BoardOperatingPoint = { world: World; solution: Solution }
 export type AssemblyBoard = { ref: string; source: SystemBoard; inputs: FabReadinessInputs }
 
 /**
@@ -55,7 +53,14 @@ export function systemBoardFab(
   const volts = terminalVoltages(point.world, point.solution)
   const threshold = logicThreshold(point.world)
   const live = threshold === undefined ? undefined : { terminalVoltages: volts, threshold }
-  const readings = boardReadings(ratsnest.padBoxes, point.solution, volts, false, undefined)
+  const readings = boardReadings(
+    ratsnest.padBoxes,
+    point.solution,
+    volts,
+    false,
+    undefined,
+    point.cablePads,
+  )
   const drc = runDrc(board, ratsnest, routing, DEFAULT_ROUTE_CLASS, {
     netCurrents: readings.netCurrents,
     netVolts: readings.netVolts,

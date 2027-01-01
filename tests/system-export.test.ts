@@ -1,9 +1,17 @@
 import { describe, expect, test } from 'vitest'
 import { deserializeCircuit, systemFile } from '../src/renderer/circuit-file.ts'
-import { FAB_FILE_NAMES, innerCopperFileName } from '../src/renderer/pcb-fab.ts'
+import { circuitFileToFlow } from '../src/renderer/circuit-flow.ts'
+import {
+  buildManufacturingZip,
+  FAB_FILE_NAMES,
+  innerCopperFileName,
+} from '../src/renderer/pcb-fab.ts'
 import { DEFAULT_STACKUP_OPTIONS } from '../src/renderer/pcb-stackup.ts'
+import { solveCanvasDispatch } from '../src/renderer/pipeline/solve-canvas.ts'
+import { serializeSpiceNetlist } from '../src/renderer/spice-netlist.ts'
 import { demoSystem } from '../src/renderer/system-demo.ts'
 import { buildSystemZip, systemExportProblems } from '../src/renderer/system-export.ts'
+import { systemBoardFab } from '../src/renderer/system-fab.ts'
 import { systemOperatingPoint } from '../src/renderer/system-solve.ts'
 import { crc32 } from '../src/zip-store.ts'
 
@@ -40,6 +48,50 @@ function unpack(bytes: Uint8Array) {
     },
   }
 }
+
+describe('Physical return on the standalone LED board', () => {
+  function indicator(count: number, grounded = true) {
+    const file = demoSystem().boards[1]?.circuit
+    const supply = file?.nodes.find((n) => n.id === 'V1')
+    if (!file || !supply) throw new Error('Missing supply')
+    supply.parameters = {
+      ...supply.parameters,
+      terminal_count: { value: { kind: 'scalar', amount: count, unit: 'count' } },
+    }
+    if (count === 1) file.wires = file.wires.filter((w) => w.sourceHandle !== 'terminal_negative')
+    if (!grounded) file.wires = file.wires.filter((w) => w.target !== 'G')
+    const flow = circuitFileToFlow(file)
+    if (!flow.ok) throw new Error(flow.reason)
+    const solved = solveCanvasDispatch(flow.nodes, flow.edges)
+    const inputs = systemBoardFab(file, { ...solved, cablePads: new Map() })
+    const exported = buildManufacturingZip({
+      ...inputs,
+      when: WHEN,
+      netlistText: serializeSpiceNetlist(file).netlist,
+    })
+    return { inputs, solved, exported }
+  }
+
+  test.each([1, 2])('exports the return trace and grounded SPICE source with %i leads', (count) => {
+    const { inputs, solved, exported } = indicator(count)
+    expect(solved.solution.branches.get('D1')).toBeCloseTo(0.02, 4)
+    const net = inputs.ratsnest.padBoxes.find((p) => p.pad === 'V1/2')?.net
+    expect(net).toBeDefined()
+    expect(inputs.routing.traces.some((trace) => trace.net === net)).toBe(true)
+    expect(exported.validation.problems).toEqual([])
+    const files = unpack(exported.bytes)
+    const copper = files.text(FAB_FILE_NAMES.topCopper)
+    expect(copper).toContain(`%TO.P,V1,2*%\n%TO.N,${net}*%`)
+    expect(copper).toContain(`%TO.P,D1,1*%\n%TO.N,${net}*%`)
+    expect(files.text('netlist.cir')).toMatch(/^V1 \d+ 0 DC 5$/m)
+  })
+
+  test('a one-lead source with no ground path to its load blocks the ZIP', () => {
+    const { exported } = indicator(1, false)
+    expect(exported.validation.problems.join(' ')).toMatch(/physical ground return/)
+    expect(exported.bytes.length).toBe(0)
+  })
+})
 
 describe('Multi-board assembly export', () => {
   test('writes a deterministic archive with separate validated board ZIPs', () => {

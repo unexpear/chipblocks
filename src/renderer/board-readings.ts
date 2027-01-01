@@ -25,6 +25,8 @@ export type BoardReadings = {
   missingVoltage: Set<string>
 }
 
+export type PadReading = { voltageV: number | undefined; currentA: number | undefined }
+
 /** Use only measured pins. Missing data on one pin makes the net's coverage incomplete. */
 export function boardReadings(
   pads: readonly PadBox[],
@@ -33,6 +35,7 @@ export function boardReadings(
   pending: boolean,
   // null means that the requested AC analysis was unavailable. Never substitute DC.
   ac: ReadonlyMap<string, number> | null | undefined,
+  cablePads?: ReadonlyMap<string, PadReading>,
 ): BoardReadings {
   const netCurrents = new Map<string, number>()
   const padCurrents = new Map<string, number>()
@@ -41,13 +44,7 @@ export function boardReadings(
   const missingVoltage = new Set<string>()
   const missingCurrent = new Set<string>()
   const available = !pending && dcRan(solution.status)
-  for (const { net, pad, pin } of pads) {
-    if (net.startsWith('unconnected:')) continue
-    if (!pin || !available) {
-      missingCurrent.add(net)
-      missingVoltage.add(net)
-      continue
-    }
+  function localReading(pin: Pin): PadReading {
     const key = `${pin.partId}/${pin.terminal}`
     let volts: number | undefined
     for (const wire of pin.wires) {
@@ -58,15 +55,30 @@ export function boardReadings(
       }
     }
     volts ??= terminalVolts.get(key)
-    if (volts !== undefined && Number.isFinite(volts)) {
-      padVolts.set(pad, volts)
-      if (!netVolts.has(net)) netVolts.set(net, volts)
-    } else missingVoltage.add(net)
     const amps =
       ac !== undefined
         ? ac?.get(key)
         : (pinCurrent(pin, (id) => solution.branches.get(id)) ??
           solution.terminalCurrents?.get(pin.partId)?.get(pin.terminal))
+    return { voltageV: volts, currentA: amps }
+  }
+  for (const { net, pad, pin } of pads) {
+    // A cable can energize an isolated pad without creating a local wire
+    // or changing the net identities used by the board's saved routing.
+    const isolated = net.startsWith('unconnected:')
+    const cable = cablePads?.get(pad)
+    if (isolated && !cable) continue
+    const reading = isolated ? cable : pin && localReading(pin)
+    if (!reading || !available) {
+      missingCurrent.add(net)
+      missingVoltage.add(net)
+      continue
+    }
+    const { voltageV: volts, currentA: amps } = reading
+    if (volts !== undefined && Number.isFinite(volts)) {
+      padVolts.set(pad, volts)
+      if (!netVolts.has(net)) netVolts.set(net, volts)
+    } else missingVoltage.add(net)
     if (amps !== undefined && Number.isFinite(amps)) {
       padCurrents.set(pad, Math.abs(amps))
       netCurrents.set(net, Math.max(netCurrents.get(net) ?? 0, Math.abs(amps)))

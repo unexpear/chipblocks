@@ -7,6 +7,7 @@ import { solveWithRelays } from '../relay.ts'
 import { simulationPreflight } from '../simulation-preflight.ts'
 import { CANVAS_SOLVE_BUDGET_MS, solveDeadline } from '../solver-budget.ts'
 import { netComponentOf } from '../world-components.ts'
+import type { PadReading } from './board-readings.ts'
 import { systemConnections } from './system-boards.ts'
 import { boardSolution, type SystemWorld, systemWorld, terminalNet } from './system-electrical.ts'
 import {
@@ -17,9 +18,15 @@ import {
 } from './system-model.ts'
 import { WIRE_GAUGES, wireResistance } from './wire-length.ts'
 
+export type BoardOperatingPoint = {
+  world: World
+  solution: Solution
+  cablePads: Map<string, PadReading>
+}
+
 export type SystemOperatingPoint = {
   analysis: SystemAnalysis
-  boards: Map<string, { world: World; solution: Solution }>
+  boards: Map<string, BoardOperatingPoint>
 }
 
 // The DC engine can legitimately omit these branches (a capacitor, an open
@@ -127,6 +134,10 @@ function checkRails(design: SystemDesign, system: SystemWorld, analysis: SystemA
   // Connector labels alone cannot tell whether a passive jumper brings
   // another live source onto a rail. Count physical drivers as well.
   const sources = new Map<string, number>()
+  // Series parts can sit between a supply and the header. The common
+  // return must never make an unrelated source look like a feed.
+  const feed = netComponentOf(world, 'all', (net) => group(net) !== reference)
+  const supplied = new Set<string>()
   for (const part of world.instances.values()) {
     if (part.definition !== 'power_source') continue
     const positive = terminalNet(part, 'terminal_positive')
@@ -134,6 +145,7 @@ function checkRails(design: SystemDesign, system: SystemWorld, analysis: SystemA
     if (!positive) continue
     const root = group(positive)
     sources.set(root, (sources.get(root) ?? 0) + 1)
+    if (root !== reference) supplied.add(feed(positive))
     const voltage = readScalarParam(part, 'nominal_voltage')
     if (voltage !== undefined && negative && group(negative) === reference)
       nets.get(root)?.volts.add(voltage)
@@ -167,12 +179,18 @@ function checkRails(design: SystemDesign, system: SystemWorld, analysis: SystemA
       drivers.length > 1 ||
       (sources.get(root) ?? 0) > 1 ||
       (power && signal) ||
-      (!drivers.length && (signal || power) && !roles.includes('passive'))
+      (!drivers.length && signal && !roles.includes('passive'))
     )
       diagnostics.push({
         ...context,
         code: 'incompatible-direction',
         message: `${name} has incompatible pins (${roles.join(', ')}). Connect supply to load or output to input.`,
+      })
+    else if (roles.includes('load') && !supplied.has(feed(root)))
+      diagnostics.push({
+        ...context,
+        code: 'missing-supply',
+        message: `${name} has a load with no power source. Connect a supply to this rail.`,
       })
     if (volts.size > 1)
       diagnostics.push({
@@ -229,7 +247,7 @@ function readOperatingPoint(
     const { board, world, prefix, inputs } = model
     const boardId = board.id
     const local = boardSolution(model, solution)
-    boards.set(boardId, { world, solution: local })
+    boards.set(boardId, { world, solution: local, cablePads: new Map() })
     const temperatures = new Map<string, number>()
     for (const part of world.instances.values()) {
       const temp = temperaturesC.get(prefix + part.id)
@@ -269,10 +287,14 @@ function readOperatingPoint(
   }
   for (const [key, { pin, endpoint }] of system.pins) {
     const boardId = endpoint.boardId
+    const point = boards.get(boardId)
+    point?.cablePads.set(`${pin.partId}/${pin.pad}`, {
+      voltageV: analysis.pinVolts.get(key),
+      currentA: amps.get(key),
+    })
     if (pin.maxCurrentA === undefined) continue
     // A shared terminal can feed several cables, and the source can also
     // power local parts. Check both the pin current and total source load.
-    const point = boards.get(boardId)
     const sourceCurrent =
       pin.role === 'supply' && point?.world.instances.get(pin.partId)?.definition === 'power_source'
         ? point.solution.branches.get(pin.partId)

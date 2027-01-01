@@ -1,10 +1,10 @@
 import { buildZip, type ZipEntry } from '../zip-store.ts'
 import { buildManufacturingZip, manufacturingProblems } from './pcb-fab.ts'
 import { serializeSpiceNetlist } from './spice-netlist.ts'
-import { type AssemblyBoard, type BoardOperatingPoint, systemBoardFab } from './system-fab.ts'
+import { type AssemblyBoard, systemBoardFab } from './system-fab.ts'
 import { assemblyDocuments, type Schedule, wireSchedule } from './system-fab-documents.ts'
 import type { SystemAnalysis, SystemDesign } from './system-model.ts'
-import { systemOperatingPoint } from './system-solve.ts'
+import { type BoardOperatingPoint, systemOperatingPoint } from './system-solve.ts'
 
 type OperatingPoints = ReadonlyMap<string, BoardOperatingPoint>
 type Preparation = { boards: AssemblyBoard[]; problems: string[]; wires: Schedule }
