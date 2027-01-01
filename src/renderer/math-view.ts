@@ -2,10 +2,14 @@ import type { Instance, World } from '../cross-fk-validator.ts'
 import { crtParamsFromInstance, deflectionFraction, gridBrightness } from '../crt-model.ts'
 import {
   dcPowerWatts,
+  fuseIsIntact,
+  LIGHT_CURRENT_DEFINITIONS,
+  lightCurrentTerminals,
   potentiometerSegments,
   resolveMosfet,
   resolveShockleyLed,
   type Solution,
+  switchIsClosed,
 } from '../dc-solver.ts'
 import { deriveSaturationCurrent, thermalVoltage } from '../diode-model.ts'
 import { resistanceAtTemperature } from '../electro-thermal.ts'
@@ -85,6 +89,48 @@ export type MathView = {
 /** Per the solver's sign convention: positive branch current flows A-side → B-side. */
 const A_SIDE = new Set(['terminal_positive', 'anode', 'terminal_a', 'terminal_in'])
 const B_SIDE = new Set(['terminal_negative', 'cathode', 'terminal_b', 'terminal_out'])
+
+/** Sign of the reported through-current as it enters a net. */
+function netSign(inst: Instance, terminal: string): number | undefined {
+  if (LIGHT_CURRENT_DEFINITIONS.has(inst.definition)) {
+    const [from, to] = lightCurrentTerminals(inst.definition)
+    return terminal === from ? -1 : terminal === to ? 1 : undefined
+  }
+  if (inst.definition === 'relay') {
+    if (terminal === 'coil_a' || terminal === 'common') return -1
+    if (terminal === 'coil_b' || terminal === 'normally_open' || terminal === 'normally_closed')
+      return 1
+    return undefined
+  }
+  if (inst.definition === 'switch_spdt')
+    return terminal === 'common'
+      ? -1
+      : terminal === 'throw_a' || terminal === 'throw_b'
+        ? 1
+        : undefined
+  if (inst.definition === 'vacuum_diode' && terminal === 'plate') return -1
+  // A generator reports delivered current, positive out of the positive terminal.
+  const orientation = inst.definition === 'generator' ? -1 : 1
+  if (A_SIDE.has(terminal)) return -orientation
+  if (B_SIDE.has(terminal)) return orientation
+  return undefined
+}
+
+function isDcOpen(inst: Instance): boolean {
+  switch (inst.definition) {
+    case 'ground':
+    case 'reference_port':
+    case 'capacitor':
+      return true
+    case 'switch_spst_toggle':
+    case 'switch_spst_momentary':
+      return !switchIsClosed(inst)
+    case 'fuse':
+      return !fuseIsIntact(inst)
+    default:
+      return false
+  }
+}
 
 /** Matches the solvers' default LED/diode ideality when no parameter is set. */
 const DEFAULT_IDEALITY_FACTOR = 2.0
@@ -235,24 +281,27 @@ export function buildMathView(
   for (const [netId] of solution.nodes) {
     const terms: string[] = []
     let sum = 0
-    let multiTerminal = false
+    let incomplete = false
     for (const inst of world.instances.values()) {
       const connectsHere = (inst.connects ?? []).filter((c) => c.net === netId)
-      if (connectsHere.length === 0) continue
+      if (connectsHere.length === 0 || isDcOpen(inst)) continue
       if (
         (inst.connects ?? []).length > 2 ||
         inst.definition === 'induction_motor_three_phase' ||
         inst.definition === 'alternator_three_phase'
       ) {
-        multiTerminal = true
+        incomplete = true
         terms.push(`${inst.id} (multi-terminal — see its card)`)
         continue
       }
       const current = solution.branches.get(inst.id)
-      if (current === undefined) continue
       for (const connect of connectsHere) {
-        const sign = B_SIDE.has(connect.terminal) ? 1 : A_SIDE.has(connect.terminal) ? -1 : 0
-        if (sign === 0) continue
+        const sign = netSign(inst, connect.terminal)
+        if (current === undefined || sign === undefined) {
+          incomplete = true
+          terms.push(`${inst.id}/${connect.terminal} (current unavailable)`)
+          continue
+        }
         sum += sign * current
         terms.push(`${sign * current >= 0 ? '+' : '−'}${fmtA(Math.abs(current))} (${inst.id})`)
       }
@@ -261,9 +310,11 @@ export function buildMathView(
     nets.push({
       id: netId,
       terms,
-      sumAmps: multiTerminal ? null : sum,
-      ...(multiTerminal
-        ? { note: 'balanced inside the solve — a multi-terminal device meets this net' }
+      sumAmps: incomplete ? null : sum,
+      ...(incomplete
+        ? {
+            note: 'Cannot check current balance without a signed current for every connected terminal.',
+          }
         : {}),
     })
   }

@@ -150,6 +150,16 @@ describe('analysis to unified test-result adapters', () => {
     expect(signals.get('voltage:out')?.targets).toEqual([{ netId: 'out' }])
     expect(signals.get('voltage:out')?.provenance.inputs).toBe(provenance)
   })
+  test('unreported terminal currents are unavailable while a genuine imbalance still fails', () => {
+    const world = rcWorld()
+    const solution = solveDC(world)
+    solution.branches.set('resistor', 0.01)
+    const balance = () =>
+      check(dcTestSignals(world, solution, provenance, new Map(), true).get('kcl:out'), 0)
+    expect(balance().status).toBe('fail')
+    solution.branches.delete('resistor')
+    expect(balance().status).toBe('unavailable')
+  })
   test('does not certify unsupported DC models or nonconverged thermal readings', () => {
     const world = rcWorld()
     const solution = solveDC(world)

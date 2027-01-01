@@ -418,6 +418,47 @@ describe('isolated simulation tests and topology preflight', () => {
     expect(testResult.passed).toBe(false)
     expect(testResult.reports[0]?.status).toBe('unavailable')
   })
+  test.each([
+    ['relay', 'coil_a', 'coil_b'],
+    ['phototransistor', 'collector', 'emitter'],
+    ['photodiode', 'cathode', 'anode'],
+  ])('current balance uses signed %s branch current including its shunt', (definition, positive, negative) => {
+    const world = loadedSource()
+    const load = world.instances.get('load')
+    if (!load) throw new Error('missing load')
+    load.definition = definition
+    load.parameters =
+      definition === 'relay'
+        ? { coil_resistance: scalar(100, 'ohm') }
+        : {
+            photocurrent_per_lux: scalar(1e-8, 'ampere_per_lux'),
+            ambient_illuminance: scalar(1000, 'lux'),
+            shunt_resistance: scalar(1000, 'ohm'),
+            current_gain: scalar(30, 'dimensionless'),
+          }
+    for (const connection of load.connects ?? []) {
+      connection.terminal = connection.net === 'supply' ? positive : negative
+      const member = world.nets.get(connection.net)?.members.find((m) => m.instance === 'load')
+      if (member) member.terminal = connection.terminal
+    }
+    const checks: SimulationAssertion[] = ['supply', 'ground'].map((id) => ({
+      ...voltageTest,
+      id,
+      signal: `kcl:${id}`,
+      unit: 'ampere',
+      expected: { kind: 'near', value: 0, absolute: 1e-10, relative: 0 },
+    }))
+    const dc = runElectricalTestCopy(world, { kind: 'dc', projectAmbientC: 25 }, checks)
+    expect(dc.passed).toBe(true)
+    expect(dc.signals.get('current:load')?.samples[0]?.value).toBeGreaterThan(0.001)
+    expect(
+      runElectricalTestCopy(
+        world,
+        { kind: 'transient', projectAmbientC: 25, timeStep: 0.001, duration: 0.01 },
+        checks,
+      ).passed,
+    ).toBe(true)
+  })
   test('unsupported devices cannot certify a plausible supported-subcircuit result', () => {
     const world = loadedSource()
     const load = world.instances.get('load')
