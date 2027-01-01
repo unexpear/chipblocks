@@ -17,9 +17,11 @@ import {
   thermalWarmthTint,
 } from './lens.ts'
 import { FrontContext } from './net-edge.tsx'
+import { netLabelName } from './network-names.ts'
 import { useCoalescedUpdateNodeInternals } from './node-internals.ts'
 import {
   ANNOTATION_DEFINITIONS,
+  defaultParameters,
   fuseIntact,
   type Parameters,
   primaryValue,
@@ -47,9 +49,7 @@ import {
  * a small SVG; the DeviceNode wrapper adds left/right connection handles + the
  * instance id label.
  *
- * Precise terminal-accurate handle placement (anode vs cathode, +/-) is a
- * refinement for the interactivity sprint; the MVP uses left=target /
- * right=source handles so edges attach cleanly.
+ * Each lead ends at its terminal's handle. The two rotate together.
  */
 
 const STROKE = THEME.textPrimary
@@ -77,6 +77,12 @@ const BAND_COLORS = [
 ]
 const GOLD = '#c9a24a'
 const SILVER = '#c4c4c4'
+const TOLERANCE_COLORS = new Map([
+  [1, BAND_COLORS[1]],
+  [2, BAND_COLORS[2]],
+  [5, GOLD],
+  [10, SILVER],
+])
 
 /** The real 4-band colour code (digit, digit, ×multiplier, tolerance) for a resistance + tolerance —
  *  so 1 kΩ reads brown-black-red-gold, exactly like the physical part. Exported for the regression
@@ -89,16 +95,12 @@ export function resistorBands(ohms: number, tolerancePercent: number): string[] 
     digits = Math.round(digits / 10)
     exponent += 1
   }
+  if (exponent < -2 || exponent > 9 || digits < 10 || digits > 99) return []
   const color = (i: number): string => BAND_COLORS[i] ?? '#2b2b2b'
   const mult = exponent === -1 ? GOLD : exponent === -2 ? SILVER : color(exponent)
-  const tol =
-    tolerancePercent <= 1
-      ? color(1)
-      : tolerancePercent <= 2
-        ? color(2)
-        : tolerancePercent <= 5
-          ? GOLD
-          : SILVER
+  const tol = TOLERANCE_COLORS.get(tolerancePercent)
+  const markedOhms = digits * 10 ** exponent
+  if (!tol || Math.abs(markedOhms - ohms) > (markedOhms * tolerancePercent) / 100) return []
   return [color(Math.floor(digits / 10)), color(digits % 10), mult, tol]
 }
 
@@ -114,6 +116,16 @@ const stringValue = (parameters: Parameters | undefined, key: string): string | 
  *  by the resistor and every resistor-family part (potentiometer, thermistor,
  *  LDR) so the whole family reads as one symbol under the adopted US/IEEE-315
  *  standard — change the body here and they all follow. */
+const TRACK = [
+  [18, 22],
+  [23, 12],
+  [31, 32],
+  [39, 12],
+  [47, 32],
+  [55, 12],
+  [62, 22],
+] as const
+
 const ResistorTrack = () => {
   const style = useContext(SymbolStyleContext)
   return (
@@ -123,7 +135,7 @@ const ResistorTrack = () => {
         <rect x={18} y={14} width={44} height={16} fill="none" stroke={STROKE} strokeWidth={1.5} />
       ) : (
         <polyline
-          points="18,22 23,12 31,32 39,12 47,32 55,12 62,22"
+          points={TRACK.map((point) => point.join(',')).join(' ')}
           fill="none"
           stroke={STROKE}
           strokeWidth={1.5}
@@ -138,14 +150,16 @@ const ResistorTrack = () => {
  *  bands, computed from the resistance + tolerance so it reads like the physical part. */
 function ResistorGlyph({
   resistanceOhms,
-  tolerancePercent = 5,
+  tolerancePercent,
 }: {
   resistanceOhms?: number | undefined
   tolerancePercent?: number | undefined
 } = {}) {
   const style = useContext(SymbolStyleContext)
-  // A placed part passes its real resistance; the palette preview (no value) shows the 470 Ω default.
-  const bands = style === 'iec' ? resistorBands(resistanceOhms ?? 470, tolerancePercent) : []
+  const bands =
+    style === 'iec' && resistanceOhms !== undefined && tolerancePercent !== undefined
+      ? resistorBands(resistanceOhms, tolerancePercent)
+      : []
   return (
     <svg width={W} height={H}>
       <title>resistor</title>
@@ -174,119 +188,68 @@ function ResistorGlyph({
   )
 }
 
-/**
- * DC source — the generic IEC source circle with the DC sign inside (a solid
- * line over a dashed one), matching the AC and clock circles so every source
- * is the same shape and the mark inside says WHICH it is. The voltage (or an
- * AC source's swing + frequency) prints under the part; polarity lives on the
- * handle badges, which always track the real terminals. The mark inside
- * counter-rotates so it reads upright however the part is turned — the
- * circle is symmetric, only the label needs to stay readable.
- */
-function DcSourceGlyph({ rotation = 0 }: { rotation?: number }) {
+const SOURCE_MARKS = {
+  sine: { name: 'AC source', path: 'M31 22 q4.5 -9 9 0 q4.5 9 9 0' },
+  square: { name: 'square-wave clock source', path: 'M31 26 L31 18 L40 18 L40 26 L49 26 L49 18' },
+  triangle: { name: 'triangle-wave source', path: 'M31 26 L36 18 L45 26 L49 19' },
+  sawtooth: { name: 'sawtooth sweep source', path: 'M31 26 L40 18 L40 26 L49 18' },
+  staircase: {
+    name: 'staircase stepped-sweep source',
+    path: 'M31 26 L36 26 L36 22 L41 22 L41 18 L46 18',
+  },
+}
+
+function SourceGlyph({
+  parameters,
+  rotation,
+}: {
+  parameters: Parameters | undefined
+  rotation: number
+}) {
+  const mark = sourceIsAc(parameters) ? SOURCE_MARKS[sourceWaveform(parameters)] : undefined
+  const terminals = terminalsOf('power_source', parameters)
+  const grounded = terminals.length === 1
   return (
     <svg width={W} height={H}>
-      <title>DC source</title>
+      <title>
+        {(mark?.name ?? 'DC source') + (grounded ? ' with internal ground return' : '')}
+      </title>
       {lead(0, 26)}
       <circle cx={40} cy={MID} r={14} fill="none" stroke={STROKE} strokeWidth={1.5} />
-      <g transform={`rotate(${-rotation} 40 ${MID})`}>
-        <line x1={33} y1={MID - 3} x2={47} y2={MID - 3} stroke={STROKE} strokeWidth={1.5} />
-        <line
-          x1={33}
-          y1={MID + 3}
-          x2={47}
-          y2={MID + 3}
+      <g transform={`rotate(${-rotation} 40 ${MID})`} stroke={STROKE} fill="none">
+        {mark ? (
+          <path d={mark.path} strokeWidth={1.3} />
+        ) : (
+          <>
+            <path d="M33 19 H47" strokeWidth={1.5} />
+            <path d="M33 25 H47" strokeWidth={1.5} strokeDasharray="3 2" />
+          </>
+        )}
+      </g>
+      {terminals.map(
+        ({ id, at }) =>
+          at && (
+            <line
+              key={id}
+              x1={SOURCE_CX + ((at.x - SOURCE_CX) * SOURCE_R) / SOURCE_TAP_R}
+              y1={MID + ((at.y - MID) * SOURCE_R) / SOURCE_TAP_R}
+              x2={at.x}
+              y2={at.y}
+              stroke={STROKE}
+              strokeWidth={1.5}
+            />
+          ),
+      )}
+      {grounded ? (
+        <path
+          d="M54 22 H67 V30 M57 30 H77 M60 34 H74 M64 38 H70"
+          fill="none"
           stroke={STROKE}
           strokeWidth={1.5}
-          strokeDasharray="3 2"
         />
-      </g>
-      {lead(54, W)}
-    </svg>
-  )
-}
-
-/** AC source — IEC 60617: a circle with one sine period inside (kept upright). */
-function AcSourceGlyph({ rotation = 0 }: { rotation?: number }) {
-  return (
-    <svg width={W} height={H}>
-      <title>AC source</title>
-      {lead(0, 26)}
-      <circle cx={40} cy={MID} r={14} fill="none" stroke={STROKE} strokeWidth={1.5} />
-      <g transform={`rotate(${-rotation} 40 ${MID})`}>
-        <path d="M31 22 q4.5 -9 9 0 q4.5 9 9 0" fill="none" stroke={STROKE} strokeWidth={1.3} />
-      </g>
-      {lead(54, W)}
-    </svg>
-  )
-}
-
-/** Square-wave clock source — the generator circle with its trace (kept upright). */
-function SquareSourceGlyph({ rotation = 0 }: { rotation?: number }) {
-  return (
-    <svg width={W} height={H}>
-      <title>square-wave clock source</title>
-      {lead(0, 26)}
-      <circle cx={40} cy={MID} r={14} fill="none" stroke={STROKE} strokeWidth={1.5} />
-      <g transform={`rotate(${-rotation} 40 ${MID})`}>
-        <path
-          d="M31 26 L31 18 L40 18 L40 26 L49 26 L49 18"
-          fill="none"
-          stroke={STROKE}
-          strokeWidth={1.3}
-        />
-      </g>
-      {lead(54, W)}
-    </svg>
-  )
-}
-
-/** Triangle-wave source — the generator circle with its ramp-up/ramp-down trace (kept upright). */
-function TriangleSourceGlyph({ rotation = 0 }: { rotation?: number }) {
-  return (
-    <svg width={W} height={H}>
-      <title>triangle-wave source</title>
-      {lead(0, 26)}
-      <circle cx={40} cy={MID} r={14} fill="none" stroke={STROKE} strokeWidth={1.5} />
-      <g transform={`rotate(${-rotation} 40 ${MID})`}>
-        <path d="M31 26 L36 18 L45 26 L49 19" fill="none" stroke={STROKE} strokeWidth={1.3} />
-      </g>
-      {lead(54, W)}
-    </svg>
-  )
-}
-
-/** Sawtooth source — the generator circle with the ramp-and-retrace sweep trace (kept upright). */
-function SawtoothSourceGlyph({ rotation = 0 }: { rotation?: number }) {
-  return (
-    <svg width={W} height={H}>
-      <title>sawtooth sweep source</title>
-      {lead(0, 26)}
-      <circle cx={40} cy={MID} r={14} fill="none" stroke={STROKE} strokeWidth={1.5} />
-      <g transform={`rotate(${-rotation} 40 ${MID})`}>
-        <path d="M31 26 L40 18 L40 26 L49 18" fill="none" stroke={STROKE} strokeWidth={1.3} />
-      </g>
-      {lead(54, W)}
-    </svg>
-  )
-}
-
-/** Staircase source — the generator circle with the stepped-sweep trace (kept upright). */
-function StaircaseSourceGlyph({ rotation = 0 }: { rotation?: number }) {
-  return (
-    <svg width={W} height={H}>
-      <title>staircase stepped-sweep source</title>
-      {lead(0, 26)}
-      <circle cx={40} cy={MID} r={14} fill="none" stroke={STROKE} strokeWidth={1.5} />
-      <g transform={`rotate(${-rotation} 40 ${MID})`}>
-        <path
-          d="M31 26 L36 26 L36 22 L41 22 L41 18 L46 18"
-          fill="none"
-          stroke={STROKE}
-          strokeWidth={1.3}
-        />
-      </g>
-      {lead(54, W)}
+      ) : (
+        lead(54, W)
+      )}
     </svg>
   )
 }
@@ -429,7 +392,7 @@ function ScrGlyph() {
       <polygon points="26,12 26,32 44,22" fill="none" stroke={STROKE} strokeWidth={1.5} />
       <line x1={44} y1={12} x2={44} y2={32} stroke={STROKE} strokeWidth={1.5} />
       {lead(44, W)}
-      <line x1={44} y1={30} x2={32} y2={44} stroke={STROKE} strokeWidth={1.2} />
+      <line x1={44} y1={30} x2={W / 2} y2={H} stroke={STROKE} strokeWidth={1.2} />
     </svg>
   )
 }
@@ -501,14 +464,22 @@ function SpdtGlyph({ onA }: { onA: boolean }) {
 function PotentiometerGlyph({ position }: { position: number }) {
   const p = Math.min(Math.max(position, 0), 1)
   const wiperX = 18 + 44 * p
+  const style = useContext(SymbolStyleContext)
+  const right = Math.max(
+    1,
+    TRACK.findIndex(([x]) => x >= wiperX),
+  )
+  const [x0, y0] = TRACK[right - 1] ?? TRACK[0]
+  const [x1, y1] = TRACK[right] ?? TRACK[1]
+  const y = style === 'iec' ? 14 : y0 + ((wiperX - x0) * (y1 - y0)) / (x1 - x0)
   return (
     <svg width={W} height={H}>
       <title>{`potentiometer (wiper ${Math.round(p * 100)}%)`}</title>
       <ResistorTrack />
       {/* the wiper: a stem from the top tapping the track with an arrowhead */}
-      <line x1={wiperX} y1={1} x2={wiperX} y2={14} stroke={STROKE} strokeWidth={1.5} />
+      <path d={`M40 0 V4 H${wiperX} V${y - 4}`} fill="none" stroke={STROKE} strokeWidth={1.5} />
       <polygon
-        points={`${wiperX},21 ${wiperX - 3.5},13 ${wiperX + 3.5},13`}
+        points={`${wiperX},${y} ${wiperX - 2},${y - 6} ${wiperX + 2},${y - 6}`}
         fill={STROKE}
         stroke={STROKE}
       />
@@ -1268,7 +1239,7 @@ function GroundGlyph() {
   return (
     <svg width={W} height={H}>
       <title>ground</title>
-      <line x1={W / 2} y1={6} x2={W / 2} y2={20} stroke={STROKE} strokeWidth={1.5} />
+      <line x1={W / 2} y1={0} x2={W / 2} y2={20} stroke={STROKE} strokeWidth={1.5} />
       <line x1={W / 2 - 14} y1={20} x2={W / 2 + 14} y2={20} stroke={STROKE} strokeWidth={1.5} />
       <line x1={W / 2 - 9} y1={26} x2={W / 2 + 9} y2={26} stroke={STROKE} strokeWidth={1.5} />
       <line x1={W / 2 - 4} y1={32} x2={W / 2 + 4} y2={32} stroke={STROKE} strokeWidth={1.5} />
@@ -1281,14 +1252,16 @@ function GroundGlyph() {
  *  with no drawn wire. The name on the tag is the net; the dedicated Ground part stays the 0 V
  *  reference (a label is pure connectivity, not a voltage source). */
 function NetLabelGlyph({ name }: { name: string }) {
-  const text = name.length > 7 ? `${name.slice(0, 6)}…` : name
+  const letters = Array.from(name)
+  const text =
+    letters.length > 9 ? `${letters.slice(0, 4).join('')}…${letters.slice(-4).join('')}` : name
   return (
     <svg width={W} height={H}>
-      <title>net label</title>
+      <title>{`Net label · ${name}`}</title>
       <rect
-        x={W / 2 - 24}
+        x={W / 2 - 36}
         y={5}
-        width={48}
+        width={72}
         height={20}
         rx={4}
         fill="none"
@@ -1299,13 +1272,15 @@ function NetLabelGlyph({ name }: { name: string }) {
         x={W / 2}
         y={19}
         textAnchor="middle"
+        textLength={letters.length > 7 ? 60 : undefined}
+        lengthAdjust="spacingAndGlyphs"
         fontSize={11}
         fill={STROKE}
         fontFamily="system-ui, sans-serif"
       >
         {text}
       </text>
-      <line x1={W / 2} y1={25} x2={W / 2} y2={40} stroke={STROKE} strokeWidth={1.5} />
+      <line x1={W / 2} y1={25} x2={W / 2} y2={H} stroke={STROKE} strokeWidth={1.5} />
     </svg>
   )
 }
@@ -2246,7 +2221,7 @@ function polarityOf(definition: string, terminalId: string): '+' | '−' | undef
   // An alternator's output ALTERNATES — its terminal names reuse the machine family's
   // positive/negative, but a real AC generator wears no +/− markings (the real-markings rule).
   if (definition === 'alternator') return undefined
-  return TERMINAL_POLARITY[terminalId]
+  return Object.hasOwn(TERMINAL_POLARITY, terminalId) ? TERMINAL_POLARITY[terminalId] : undefined
 }
 
 /** The source circle's geometry — shared by the glyph, taps, and stubs. */
@@ -2431,35 +2406,25 @@ export function DeviceGlyph({
   if (definition === 'relay') return <RelayGlyph energized={relayEnergized(parameters)} />
   // Every source is the same IEC circle; the mark inside says which kind —
   // DC bars or the waveform trace it generates — and stays upright at any rotation.
-  if (definition === 'power_source') {
-    if (sourceIsAc(parameters)) {
-      const shape = sourceWaveform(parameters)
-      return shape === 'square' ? (
-        <SquareSourceGlyph rotation={rotation} />
-      ) : shape === 'triangle' ? (
-        <TriangleSourceGlyph rotation={rotation} />
-      ) : shape === 'sawtooth' ? (
-        <SawtoothSourceGlyph rotation={rotation} />
-      ) : shape === 'staircase' ? (
-        <StaircaseSourceGlyph rotation={rotation} />
-      ) : (
-        <AcSourceGlyph rotation={rotation} />
-      )
-    }
-    return <DcSourceGlyph rotation={rotation} />
-  }
+  if (definition === 'power_source')
+    return <SourceGlyph parameters={parameters} rotation={rotation} />
   // The resistor (IEC mode) paints its real colour-code bands from its resistance + tolerance.
   if (definition === 'resistor') {
+    const values = parameters ?? defaultParameters(definition)
     return (
       <ResistorGlyph
-        resistanceOhms={scalarAmount(parameters, 'resistance')}
-        tolerancePercent={scalarAmount(parameters, 'tolerance_percent')}
+        resistanceOhms={scalarAmount(values, 'resistance')}
+        tolerancePercent={scalarAmount(values, 'tolerance_percent')}
       />
     )
   }
   // A net label shows its net name on the tag (the palette preview, with no value, shows the default).
   if (definition === 'net_label') {
-    return <NetLabelGlyph name={stringValue(parameters, 'net_name') ?? '+5V'} />
+    return (
+      <NetLabelGlyph
+        name={netLabelName(parameters ?? defaultParameters(definition)) ?? 'Unnamed'}
+      />
+    )
   }
   // Object.hasOwn, not `GLYPHS[definition]`: an untrusted definition ('constructor' etc.) from a loaded
   // file returns the inherited Object ctor (truthy), so `<Glyph />` would try to render it as a component
@@ -2624,6 +2589,11 @@ export function DeviceNode({ id, data }: NodeProps) {
   const energyFraction =
     energyW !== undefined && lensState.pMax > 0 ? Math.min(1, energyW / lensState.pMax) : 0
   const terminals = terminalsOf(definition, parameters)
+  const sideways = Math.abs(rotation % 180) === 90
+  const lowerSide = rotation % 360 === 0 ? Position.Bottom : Position.Top
+  const captionTop = sideways
+    ? (boxW + boxH) / 2 + 5
+    : boxH + (terminals.some((t) => t.position === lowerSide) ? 5 : 0)
   const updateNodeInternals = useCoalescedUpdateNodeInternals()
   // After a rotation — or any change to where the terminals sit (a source's lead count is
   // parameter-driven; a user part saved again may move its pins) — re-measure the handles so wires
@@ -2747,6 +2717,7 @@ export function DeviceNode({ id, data }: NodeProps) {
                   style={{
                     position: 'absolute',
                     top: MID - 14,
+                    transform: `rotate(${-rotation}deg)`,
                     ...(t.position === Position.Left ? { left: 2 } : { right: 2 }),
                     fontSize: 12,
                     fontWeight: 700,
@@ -2773,57 +2744,10 @@ export function DeviceNode({ id, data }: NodeProps) {
           <DeviceGlyph
             definition={definition}
             rotation={rotation}
-            {...(parameters ? { parameters } : {})}
+            parameters={parameters ?? {}}
             {...(footprintId ? { footprintId } : {})}
           />
         )}
-        {/* Tap stubs (S19-v3-74): each tap lead pops radially out of the
-            circle's rim to its dot, so the extra terminals read as part of
-            the symbol. A 1-lead source marks its hidden return-through-ground. */}
-        {definition === 'power_source' && terminals.some((t) => t.at !== undefined) ? (
-          // biome-ignore lint/a11y/noSvgWithoutTitle: decorative tap-stub overlay, hidden from the accessibility tree
-          <svg
-            aria-hidden
-            width={W}
-            height={H}
-            style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
-          >
-            {terminals
-              .filter((t) => t.at !== undefined)
-              .map((t) => {
-                const at = t.at as { x: number; y: number }
-                const dx = at.x - SOURCE_CX
-                const dy = at.y - MID
-                const len = Math.hypot(dx, dy) || 1
-                return (
-                  <line
-                    key={`stub-${t.id}`}
-                    x1={SOURCE_CX + (dx / len) * SOURCE_R}
-                    y1={MID + (dy / len) * SOURCE_R}
-                    x2={at.x}
-                    y2={at.y}
-                    stroke={STROKE}
-                    strokeWidth={1.5}
-                  />
-                )
-              })}
-          </svg>
-        ) : null}
-        {definition === 'power_source' && terminals.length === 1 ? (
-          <div
-            title="1-lead source: the return path is bonded to the circuit's ground inside"
-            style={{
-              position: 'absolute',
-              right: 2,
-              top: MID + 2,
-              fontSize: 10,
-              color: THEME.textMuted,
-              pointerEvents: 'none',
-            }}
-          >
-            ⏚
-          </div>
-        ) : null}
       </div>
       {/* A drawn symbol places its own reference / value / footprint / datasheet text. */}
       {drawnSymbol && userPartDef ? (
@@ -2843,7 +2767,7 @@ export function DeviceNode({ id, data }: NodeProps) {
         <div
           style={{
             position: 'absolute',
-            top: '100%',
+            top: captionTop,
             left: '50%',
             transform: 'translateX(-50%)',
             color: THEME.textMuted,

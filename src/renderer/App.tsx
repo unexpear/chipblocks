@@ -11521,6 +11521,9 @@ function Canvas({
                   .map((n) => ({
                     id: n.id,
                     definition: (n.data as { definition?: string }).definition ?? '',
+                    label: (n.data as DeviceNodeData).label,
+                    parameters: (n.data as DeviceNodeData).parameters,
+                    footprintId: (n.data as DeviceNodeData).footprintId,
                     blockName: (n.data as { block?: { name?: string } }).block?.name,
                     selected: n.selected === true,
                   }))}

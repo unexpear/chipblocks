@@ -252,3 +252,13 @@ button:disabled {
 .cb-trace-panel button {
   max-width: 100%;
 }
+
+.hierarchy-glyph {
+  display: flex;
+  flex: none;
+  transform: scale(0.27);
+}
+.hierarchy-glyph svg[viewBox] {
+  max-width: 80px;
+  max-height: 44px;
+}

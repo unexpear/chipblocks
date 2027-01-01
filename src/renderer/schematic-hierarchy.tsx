@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ContextMenu } from './context-menu.tsx'
-import { DeviceGlyph } from './symbols.tsx'
+import { netLabelName } from './network-names.ts'
+import { DeviceGlyph, type DeviceNodeData } from './symbols.tsx'
 import { THEME } from './theme.ts'
 import { HelpTip } from './tooltip.tsx'
 
@@ -14,6 +15,9 @@ import { HelpTip } from './tooltip.tsx'
 export type HierarchyNode = {
   id: string
   definition: string
+  label: string
+  parameters: DeviceNodeData['parameters']
+  footprintId: DeviceNodeData['footprintId']
   blockName: string | undefined
   selected: boolean
 }
@@ -59,7 +63,11 @@ export function SchematicHierarchy({
         </div>
       ) : (
         nodes.map((node) => (
-          <HelpTip key={node.id} helpId="hierarchy.row" name={node.id}>
+          <HelpTip
+            key={node.id}
+            helpId="hierarchy.row"
+            name={node.label && node.label !== node.id ? `${node.label} (${node.id})` : node.id}
+          >
             {/* biome-ignore lint/a11y/noStaticElementInteractions: a selectable outline row */}
             {/* biome-ignore lint/a11y/useKeyWithClickEvents: mouse-driven outline row; keyboard nav is future work */}
             <div
@@ -95,14 +103,29 @@ export function SchematicHierarchy({
                 {node.blockName !== undefined ? (
                   <span style={{ color: THEME.accentPurple, fontSize: 12 }}>⧉</span>
                 ) : (
-                  <span style={{ transform: 'scale(0.3)' }}>
-                    <DeviceGlyph definition={node.definition} />
+                  <span className="hierarchy-glyph">
+                    <DeviceGlyph
+                      definition={node.definition}
+                      parameters={node.parameters ?? {}}
+                      {...(node.footprintId ? { footprintId: node.footprintId } : {})}
+                    />
                   </span>
                 )}
               </span>
-              <span style={{ color: THEME.textPrimary }}>{node.id}</span>
-              <span style={{ marginLeft: 'auto', color: THEME.textFaint, fontSize: 10 }}>
-                {node.blockName ?? node.definition}
+              <span style={{ color: THEME.textPrimary, overflowWrap: 'anywhere' }}>
+                {node.label || node.id}
+              </span>
+              <span
+                style={{
+                  marginLeft: 'auto',
+                  color: THEME.textMuted,
+                  fontSize: 10,
+                  overflowWrap: 'anywhere',
+                }}
+              >
+                {node.definition === 'net_label'
+                  ? (netLabelName(node.parameters) ?? 'Unnamed')
+                  : (node.blockName ?? node.definition)}
               </span>
             </div>
           </HelpTip>
