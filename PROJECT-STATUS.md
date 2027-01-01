@@ -1,6 +1,6 @@
 # ChipBlocks — Project Status
 
-> Local verification on 2027-01-01 with Linux and Node.js 24.24.0. All four code checks passed.
+> Local Linux verification on 2027-01-01 with Node.js 22.13.0 and 24.24.0. All four code checks passed on both.
 
 ## Verification gates
 
@@ -10,17 +10,43 @@ separately to exercise the editor and desktop integrations.
 | Gate | Command | Local result |
 |---|---|---|
 | TypeScript | `npm run typecheck` | Passed |
-| Biome | `npm run lint` | 1,004 files checked |
-| Vitest | `npm test -- --maxWorkers=4` | 6,638 passed in 474 files |
+| Biome | `npm run lint` | 1,041 files checked |
+| Vitest | `npm test -- --maxWorkers=4` | 6,694 passed in 483 files |
 | Production build | `npm run build` | Main process, preload and renderer built |
-| Chromium | `npm run ui-checks` | 186 steps passed, 6 desktop-only steps skipped |
-| Electron | `npm run ui-checks:electron` | 198 steps passed, none skipped |
+| Chromium | `npm run ui-checks` | 192 steps passed, 6 desktop-only steps skipped |
+| Electron | `npm run ui-checks:electron` | 207 steps passed, none skipped |
 | Dependencies | `npm ci`, `npm ls --all`, `npm audit`, `npm audit --omit=dev` | Clean install and dependency tree passed, both audits reported zero vulnerabilities |
 
 The desktop suite covered the six browser skips. It used a temporary GNOME keyring and
 an isolated session bus for the OS storage checks. The HTTPS registry workflow passed with
 its local test certificate. The [UI runner](ui-checks/README.md#how-it-drives) allows time
 for the initial solve during project creation and protects against duplicate clicks.
+
+## Phase 8 — System simulation and troubleshooting · 2027-01-01
+
+The [system simulation guide](PHASE-8-SYSTEMS-PLAN.md) walks through the four-board
+motor controller. Open **System → Motor controller → Simulate**. The packaged example
+reached 1,000 rpm at the 52 ms sample. Its sensor input measured 2.36–2.37 V during
+the test window. The motor returned about 7 mA through the indicator after switch-off.
+These readings describe the simulation with the example inputs.
+
+- The [fault workflow](ui-checks/workflows/51-motor-controller.json) disconnects the
+  sensor lead, checks the failed expectation and blocked export, restores all four checks,
+  runs a frequency sweep and opens the physical assembly.
+- The [desktop workflow](ui-checks/workflows/52-electron-motor.json) saves version 5
+  settings, restarts the app and verifies the restored tests, wiring and assembly archive.
+  Version 4 remains available for projects using basic system wiring.
+- The [symbol checks](tests/symbol-placement.test.ts) cover block edges, rotations, dense
+  pin labels and values. Browser inspection checked 141 connection points across 56
+  primitive symbols. A crowded block can grow to keep its pins accessible.
+- The unsigned Linux AppImage and Windows installer were built and extracted on Linux.
+  Both archives matched the five tested production files and included the five required
+  notices. The extracted Linux application replayed startup, blocked export with the
+  sensor disconnected, restored it and saved the project and assembly ZIP.
+
+Fit checks use simplified geometry. Cable heating is a steady estimate. See the guide for
+unsupported behavior and unverified dimensions. Native Windows execution, macOS packaging
+and physical fabrication have not been tested.
 
 ## Phase 0–7 audit follow-up · 2027-01-01
 
@@ -64,9 +90,9 @@ the wire visible and blocks export until repaired.
   counts, return paths, overloads and incomplete electrical models. In the example, the
   feed carries about 20 mA and loses about 0.31 mV over a 30 cm length of 22 AWG copper.
 - [Archive tests](tests/system-export.test.ts) verify combined documents, per-board copper,
-  revalidation at export and refusal of failed boards. The model covers steady DC with
-  a common return. Physical fabrication, connector fit, transient response and cable
-  heating remain outside these checks.
+  revalidation at export and refusal of failed boards. The Phase 7 tests cover steady DC with
+  a common return. Phase 8 adds system transients, connector and fit checks, and optional
+  steady cable heating estimates.
 
 ## Phase 0–5 audit follow-up
 

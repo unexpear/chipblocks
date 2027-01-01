@@ -76,12 +76,11 @@ The spacing check includes solved voltages at pads reached only through a cable.
 Save and export validate the field being edited. Press Escape to cancel an unfinished
 entry. Correct invalid input before leaving the inspector, since changing panels discards it.
 
-The solver uses a common wired return and the [copper model at 20 °C](src/wire-gauge.ts).
+Each connected group uses a wired return and the [copper model at 20 °C](src/wire-gauge.ts).
 It calculates the resistance of each conductor as resistivity times length divided by area.
 It checks the DC operating point against modeled device ratings and the limits entered
-on pins. A blank rating stays unchecked. The report lists coverage. Transients, AC,
-contact resistance, cable temperature rise, cable ampacity and mechanical fit need
-separate evaluation. Provisional packages may be explored in simulation and block
+on pins. A blank rating stays unchecked. The report lists coverage. See [Phase 8](PHASE-8-SYSTEMS-PLAN.md) for transients, AC,
+contact resistance, cable limits, temperature rise estimates and mechanical fit. Provisional packages may be explored in simulation and block
 manufacturing export.
 
 The assembly ZIP contains `assembly.txt`, `bom.csv`, `wiring.csv`, `wiring.svg`,

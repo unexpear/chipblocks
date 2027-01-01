@@ -36,6 +36,7 @@ Browser target (default):
 
 | workflow | what |
 |---|---|
+| motor-controller | Step through startup, disconnect the sensor, diagnose and repair it, then inspect AC response and physical fit. |
 | connect-board-tabs | Start a system from the LED circuit, reuse the open board and wire its feed and return. Check that export stays blocked until both leads are connected. |
 | start-to-new-circuit | start screen, Create disabled until a template is picked, custom name, tab round trip, close tab |
 | launcher-search | At 640×600, choose a variant, clear an empty search with Escape, find an LED template across categories, reject a blank name, and create the project with Enter. |
@@ -81,6 +82,7 @@ Electron target (`npm run ui-checks:electron`):
 | electron-electrical-block | Save an RC filter and its 1 kHz gain check in the parts library. Restart, rerun the check in another project and double the resistance. Verify the original library part stays intact and the changed project reproduces its new gain after restarting with an empty sandbox library. |
 | electron-library-recovery | Save a reusable AND gate, damage a nested wire in the sandbox library and try saving a second gate. Confirm the editor names the damaged part and the original file still contains the first gate and damaged wire. |
 | electron-board-roundtrip | Save a four-layer LED board with a cavity, reopen it and confirm export is blocked. Remove the cavity, undo and redo, then verify all four copper files inside the ZIP. |
+| electron-motor | Save and reopen a version 5 motor system and inspect its test, fit, cable and board reports. |
 | electron-system | Reverse the two-board example, check export refusal, repair it, save and reopen it, inspect the assembly archive and refresh an edited board. |
 | electron-board-package | Assign a real footprint to a grouped resistor, reopen it and hand-route its output. Save a via on the pad, restart and remove the offending via while keeping the trace. |
 | electron-project-replacement | Open another project and verify Undo cannot restore the old circuit. Check that all 500 sampled boards flag a 16 V capacitor across 24 V. Save two projects with conflicting custom parts, check that the second gets a blank title block and verify a failed chip import keeps the save location. |

@@ -1,0 +1,38 @@
+# Phase 8 — System simulation and troubleshooting
+
+Start with **System → Motor controller → Create project**. The example connects a supply, a controller, a motor driver with a return diode and a temperature sensor. The switch and motor are external devices on two-pin headers. The example uses editable design inputs, including contact resistance and test limits. It has no measured hardware data.
+
+## Run the example
+
+1. In **Wiring**, select **Switched feed** and inspect its two pads. The wiring readings use the steady switch positions. Open **Contacts, heat and timing** to see the lead settings.
+2. Choose **Simulate** and press **Play**. The switch closes at 20 ms. The current peaks while the motor spins up. A shaft load is applied at 180 ms and removed at 300 ms. At 320 ms the switch opens. The rotor keeps turning and a small current flows back through the indicator. Pause or step through that interval. Playback speed changes how fast you review the samples.
+3. The two traces initially show motor current and speed. Use the probe menus to compare any two recorded channels. Clicking a pin puts its voltage on A. Clicking a lead puts its signed clamp current on A. With two voltage pins the meter also shows A minus B when they share a reference. **Logic** applies an adjustable threshold to voltage pins. **Save CSV** exports both channels at every recorded time, including the difference or logic levels when selected. A blank reading means unavailable.
+4. Under **Parts**, select the motor driver, enlarge its circuit and select M1. The wiring view highlights possible loops through the part. Moving marks show current direction. Open the circuit or PCB to inspect the design. Return to the system and **Refresh** the board to adopt an edit. Each test runs against the current snapshots.
+5. Under **Events**, select **Disconnect wire → Temperature signal**, leave the start at 0 and click **Add event**. The voltage test fails. **Why** identifies the two ends and suggests where to probe. **Tests** shows the expected range and measured result. Undo the event to restore all four checks and enable export again.
+6. Under **AC**, choose a drive source and two pins. Sweep a frequency range and inspect the gain and phase. Under **3D fit**, inspect the four board positions and cable routes. Change a dimension and check for a conflict. Undo to restore the layout.
+7. Save, reopen the project and use **Export assembly**. Inspect the test results, fit report, pin schedule, cable cut list and each board's manufacturing report before using any output.
+
+## What the checks cover
+
+| Area | How to use it | Evidence |
+|---|---|---|
+| 8.1 Symbols | Check pin placement, orientation, polarity and labels in the drawing, including rotated blocks. | [Symbol and block geometry](tests/symbol-placement.test.ts) |
+| 8.2 Shared model | Each board keeps its own named nets. A load header replaces its standalone source. Isolated groups have separate voltage references. | [Cable and reference tests](tests/system-cables.test.ts) |
+| 8.3 Time and AC | Set source waveforms in the circuit tab. Use time simulation for startup and switching, or a small-signal sweep around a steady operating point. | [Time response](tests/system-simulation.test.ts) and [frequency response](tests/system-ac.test.ts) |
+| 8.4 Cables | Supply the combined contact resistance, current limit and thermal resistance of each lead. Add series inductance and a capacitance to a designated return. Declare connector family, pitch and pin domains when known. | [Cable tests](tests/system-cables.test.ts) |
+| 8.5 Instruments | Compare pin voltages, lead drop, current, loss, steady temperature rise, supply power, board consumption and available component signals at a common sample. | [Meter and CSV tests](tests/system-scenarios.test.ts) and [circuit previews](tests/system-preview.test.ts) |
+| 8.6 Faults | Schedule opens, extra contact resistance, missing or incorrect signals, supply changes, reversals, interruptions, blown fuses, failed parts and resistive shorts. | [Fault and recovery tests](tests/system-simulation.test.ts) |
+| 8.7 Tests | Use a range over a window, the first rising or falling edge, or the delay from a rising edge on B to the first simultaneous or later rising edge on A. Sweep one event to repeat a check at several values. | [Test and revision checks](tests/system-scenarios.test.ts) |
+| 8.8 Physical layout | Use **Use this layout** or edit a dimension to save a preview. Place and turn boards, set enclosure clearance, assign posts to mounting holes and add cable bends. | [Fit tests](tests/system-assembly.test.ts) |
+| 8.9 Export | The app recomputes the DC operating point, board checks, saved scenarios, sweeps and enabled layout checks before writing the ZIP. | [Archive tests](tests/system-export.test.ts) and [motor example](tests/system-motor.test.ts) |
+| 8.10 Regression | Break and repair the sensor, reopen the file in a fresh desktop session and inspect the resulting archive. | [Browser and desktop](ui-checks/workflows/51-motor-controller.json), [desktop relaunch](ui-checks/workflows/52-electron-motor.json) and [verification results](PROJECT-STATUS.md) |
+
+## Model and file limits
+
+- A recording starts from the simulation's initial conditions. An event starts at the first sample at or after its start time and ends before the sample at its end time. Leave the end blank to keep it active. Increase the step count for short pulses. The simulator cannot detect every peak between samples. Relay and fuse decisions based on the previous sample take effect on the following step.
+- The system captures electrical waveforms. Logic levels are threshold readings. The AC sweep uses steady switch states and excludes scheduled events. Its motor calculation assumes constant mechanical load. Unsupported models and solver limits appear in the results.
+- A source interruption forces zero volts. Opening a conductor is a separate event. A short needs a positive resistance and two connected terminals. Opening an inductive cable requires an energy discharge model and is unavailable. Faults are confined to the recording. They do not permanently damage a part.
+- A conductor uses the [copper model](src/wire-gauge.ts) at 20 °C with optional contacts. The electrical model places one series inductance along the lead and one shunt capacitance at its receiving end. Heating is the equilibrium estimate at a given current, with no thermal feedback, arcing or time-dependent temperature. Blank ratings and thermal data stay unverified.
+- Enclosure checks use rectangular board and known package bounds, square post bounds and cable centerlines. Verify missing dimensions, actual connector mating, underside leads, fasteners, cable thickness, bend radius, strain relief and slack separately. The exploded view changes only the display. Review physical mounting before fabrication.
+- Each system can have eight scenarios with up to 64 events and 64 checks each. A run takes 2–2,000 steps over up to 60 seconds. Up to eight extra sweep values and 8,000 total steps are allowed across the suite. Replay samples and plots are recomputed. Version 5 files and template libraries preserve advanced settings. Basic systems still use version 4.
+- An incomplete run, missing required reading, failed test or modeled fit conflict prevents export. Warnings and unchecked quantities remain visible. A scenario with no expectations provides no pass coverage. The assembly archive includes `cut-list.csv`, `connector-pins.csv`, `assembly-fit.txt` and, for saved scenarios, `system-tests.txt` alongside the [Phase 7 documents](PHASE-7-SYSTEMS-PLAN.md). The package does not certify a physical build.

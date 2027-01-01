@@ -51,9 +51,15 @@ combined BOM, assembly instructions, validation report and a checked ZIP for eac
 
 To start with your own design, open a circuit and click **System**. Add boards from
 other open tabs. Each instance keeps its own copy. Edit a board in its tab, then refresh
-the selected system board to adopt the changes. Systems require a version 4 reader.
+the selected system board to adopt the changes. Basic systems use file version 4.
 See the [systems guide](PHASE-7-SYSTEMS-PLAN.md) for pin assignments, cable settings,
 revision handling and the limits of the DC model.
+
+Choose **System → Motor controller** to run a four-board example. In **Simulate**, watch
+the motor start, apply a load, disconnect the sensor and trace the fault. Compare two
+signals, save tests, sweep the AC response and inspect the enclosure in **3D fit**.
+These settings use file version 5. See the [system simulation guide](PHASE-8-SYSTEMS-PLAN.md)
+for the example, assembly reports and limits of the models.
 
 ## Save and recover your work
 
