@@ -203,7 +203,7 @@ import { networkName } from './network-names.ts'
 import { NetworkOverview } from './network-overview.tsx'
 import { nodesNeedingRemeasure, useCoalescedUpdateNodeInternals } from './node-internals.ts'
 import { routeAllWires, type WireReq } from './orthogonal-route.ts'
-import { detectOutputContention } from './output-contention.ts'
+import { detectOutputContention, endpointKey } from './output-contention.ts'
 import { PageSettings } from './page-settings.tsx'
 import { APPLIANCE_PART_IDS, BLOCK_MIME, DEFINITION_MIME, Palette } from './palette.tsx'
 import { panelGroups } from './panel-groups.ts'
@@ -9946,7 +9946,7 @@ function Canvas({
             targetHandle: edge.targetHandle ?? null,
             ...(edge.data === undefined ? {} : { data: edge.data }),
           })),
-          `${selectedEdge.source} ${selectedEdge.sourceHandle}`,
+          endpointKey(selectedEdge.source, selectedEdge.sourceHandle),
           live,
         )
       : null

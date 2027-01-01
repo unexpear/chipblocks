@@ -8,11 +8,13 @@ import {
   type RuntimeDiagnostic,
   type RuntimeEndpoint,
   type RuntimeNet,
+  type RuntimePort,
   type RuntimeWhySystem,
   runtimePortOf,
 } from '../runtime-contracts.ts'
 import { type RuntimeWhyNode, whyExplanation, whySystemFor } from '../runtime-why.ts'
 import type { BlockPort, DriveKind } from './blocks.ts'
+import { netLabelName } from './network-names.ts'
 import {
   buildNets,
   type ContentionFinding,
@@ -23,7 +25,7 @@ import {
   nodeOfEndpoint,
 } from './output-contention.ts'
 import type { Parameters } from './part-defaults.ts'
-import { terminalsOf } from './symbols.tsx'
+import { resolveUserPart } from './user-parts.ts'
 export type NetInspectorNode = {
   id: string
   data?: {
@@ -63,8 +65,6 @@ export type NetEndpoint = {
   runtime: RuntimeEndpoint
 }
 
-type NetEndpointInfo = Omit<NetEndpoint, 'runtime'>
-
 export type NetStatus = 'contended' | 'attention' | 'driven' | 'undriven' | 'passive'
 
 export type NetInspection = {
@@ -98,35 +98,52 @@ const endpointOf = (nodeId: string, handle: string | null | undefined): string |
 const finite = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null
 
-const endpointInfo = (node: NetInspectorNode | undefined, portId: string): NetEndpointInfo => {
-  const definition = node?.data?.definition ?? 'unknown'
-  const nodeLabel = node?.data?.label ?? node?.id ?? 'unknown'
-  const blockPort = node?.data?.block?.ports?.find((port) => port.id === portId)
-  if (blockPort !== undefined) {
-    const declaredRole = runtimePortOf(blockPort).role
-    const role: NetEndpointRole = declaredRole === 'source' ? 'driver' : declaredRole
-    return {
-      nodeId: node?.id ?? '',
-      nodeLabel,
-      definition,
-      portId,
-      portLabel: blockPort.name ?? blockPort.label,
-      role,
-      ...(blockPort.drive === undefined ? {} : { drive: blockPort.drive }),
-    }
-  }
+const passiveDefinitions = new Set([
+  'resistor',
+  'capacitor',
+  'inductor',
+  'diode',
+  'led',
+  'transformer',
+  'switch',
+  'fuse',
+  'junction',
+  'net_label',
+  'ground',
+])
 
-  const terminal = node?.data?.definition
-    ? terminalsOf(node.data.definition, node.data.parameters).find((item) => item.id === portId)
-    : undefined
-  const role: NetEndpointRole = definition === 'power_source' ? 'driver' : 'passive'
-  return {
-    nodeId: node?.id ?? '',
-    nodeLabel,
-    definition,
-    portId,
-    portLabel: terminal === undefined ? portId : terminal.id.replaceAll('_', ' '),
-    role,
+export function withDeclaredPorts(node: NetInspectorNode): NetInspectorNode {
+  if (node.data?.block || !node.data?.definition) return node
+  const block = resolveUserPart(node.data.definition)?.internal
+  return block ? { ...node, data: { ...node.data, block } } : node
+}
+
+export function endpointPort(node: NetInspectorNode | undefined, id: string): RuntimePort {
+  const definition = node?.data?.definition ?? ''
+  const blockPort = node?.data?.block?.ports?.find((port) => port.id === id)
+  const pin = resolveUserPart(definition)?.pins.find((candidate) => candidate.id === id)
+  const label = definition === 'net_label' ? netLabelName(node?.data?.parameters) : pin?.name
+  const port = runtimePortOf(blockPort ?? { id, label: label ?? id.replaceAll('_', ' ') })
+  if (port.role !== 'unknown') return port
+  if (port.direction === 'input') return { ...port, role: 'load' }
+  if (port.direction === 'output') return { ...port, role: 'source' }
+  if (port.direction === 'bidirectional') return port
+  switch (pin?.electrical) {
+    case 'input':
+    case 'power_in':
+      return { ...port, role: 'load', direction: 'input' }
+    case 'output':
+    case 'power_out':
+      return { ...port, role: 'source', direction: 'output' }
+    case 'passive':
+      return { ...port, role: 'passive' }
+    case 'bidirectional':
+      return { ...port, direction: 'bidirectional' }
+    default:
+      if (blockPort || pin) return port
+      if (definition === 'power_source') return { ...port, role: 'source' }
+      if (passiveDefinitions.has(definition)) return { ...port, role: 'passive' }
+      return port
   }
 }
 
@@ -137,6 +154,8 @@ const nextStepFor = (
   diagnostic?: RuntimeDiagnostic,
 ): string => {
   if (diagnostic !== undefined) return diagnostic.message
+  if (status === 'attention')
+    return 'Check the unknown pin roles before deciding which part drives this connection.'
   if (status === 'passive') {
     return 'Inspect the readings and connected components. A passive connection can carry current through other parts of the circuit.'
   }
@@ -160,38 +179,31 @@ function incompatibleConnectionDiagnostic(
   root: string,
   endpoints: readonly NetEndpoint[],
 ): RuntimeDiagnostic | undefined {
-  for (let leftIndex = 0; leftIndex < endpoints.length; leftIndex++) {
-    const left = endpoints[leftIndex]
-    if (left === undefined) continue
-    for (const right of endpoints.slice(leftIndex + 1)) {
-      const domainMismatch = left.runtime.domain !== right.runtime.domain
-      const unitMismatch =
-        left.runtime.unit !== 'unknown' &&
-        right.runtime.unit !== 'unknown' &&
-        left.runtime.unit !== right.runtime.unit
-      if (!domainMismatch && !unitMismatch) continue
-      const reason = domainMismatch
-        ? `domain ${left.runtime.domain} cannot connect directly to ${right.runtime.domain}`
-        : `unit ${left.runtime.unit} cannot connect directly to ${right.runtime.unit}`
-      const target = {
-        netId: asNetId(root),
-        blockId: left.runtime.blockId,
-        terminalId: left.runtime.terminalId,
-      }
-      return {
-        id: asDiagnosticId(`incompatible-connection-${root}`),
-        code: 'incompatible-connection',
-        severity: 'error',
-        state: 'failed',
-        message: `Incompatible connection: ${left.nodeLabel} · ${left.portLabel} and ${right.nodeLabel} · ${right.portLabel} — ${reason}.`,
+  for (const field of ['domain', 'unit'] as const) {
+    const left = endpoints.find((item) => item.runtime[field] !== 'unknown')
+    if (!left) continue
+    const right = endpoints.find(
+      (item) => item.runtime[field] !== 'unknown' && item.runtime[field] !== left.runtime[field],
+    )
+    if (!right) continue
+    const reason = `${field} ${left.runtime[field]} cannot connect directly to ${right.runtime[field]}`
+    const target = {
+      netId: asNetId(root),
+      blockId: left.runtime.blockId,
+      terminalId: left.runtime.terminalId,
+    }
+    return {
+      id: asDiagnosticId(`incompatible-connection-${root}`),
+      code: 'incompatible-connection',
+      severity: 'error',
+      state: 'failed',
+      message: `Incompatible connection: ${left.nodeLabel} · ${left.portLabel} and ${right.nodeLabel} · ${right.portLabel} — ${reason}.`,
+      target,
+      repair: {
+        action: 'select',
+        message: 'Select the affected terminals and correct their domain or unit before rerunning.',
         target,
-        repair: {
-          action: 'select',
-          message:
-            'Select the affected terminals and correct their domain or unit before rerunning.',
-          target,
-        },
-      }
+      },
     }
   }
   return undefined
@@ -220,49 +232,45 @@ export function inspectNet(
   selectedEndpoint: string,
   live?: LiveLevels,
 ): NetInspection | null {
-  const { rootOf, groups } = buildNets(edges)
+  const { rootOf, groups } = buildNets(edges, nodes)
   const selectedRoot = rootOf(selectedEndpoint)
   if (selectedRoot === undefined) return null
   const group = groups.find((candidate) => candidate.includes(selectedEndpoint))
   if (group === undefined) return null
   const root = [...group].sort()[0] ?? selectedRoot
   const groupEndpoints = new Set(group)
-  const nodeById = new Map(nodes.map((node) => [node.id, node]))
+  const resolved = nodes.map(withDeclaredPorts)
+  const nodeById = new Map(resolved.map((node) => [node.id, node]))
   const endpoints = [...group]
     .map((endpoint) => {
       const nodeId = nodeOfEndpoint(endpoint)
       const portId = handleOfEndpoint(endpoint)
-      const info = endpointInfo(nodeById.get(nodeId), portId)
-      const port = nodeById
-        .get(nodeId)
-        ?.data?.block?.ports?.find((candidate) => candidate.id === portId)
-      const runtimePort = runtimePortOf(
-        port ?? {
-          id: portId,
-          label: info.portLabel,
-          role:
-            info.role === 'driver'
-              ? 'source'
-              : info.role === 'load'
-                ? 'load'
-                : info.role === 'passive'
-                  ? 'passive'
-                  : 'unknown',
-        },
-      )
+      const node = nodeById.get(nodeId)
+      const runtimePort = endpointPort(node, portId)
+      const role: NetEndpointRole = runtimePort.role === 'source' ? 'driver' : runtimePort.role
+      const portLabel = runtimePort.name
       const runtime: RuntimeEndpoint = {
         id: endpointId(asBlockId(nodeId), asTerminalId(portId)),
         blockId: asBlockId(nodeId),
         terminalId: asTerminalId(portId),
         netId: asNetId(root),
-        label: info.portLabel,
+        label: portLabel,
         domain: runtimePort.domain,
         role: runtimePort.role,
         direction: runtimePort.direction,
         unit: runtimePort.unit,
         ...(runtimePort.drive === undefined ? {} : { drive: runtimePort.drive }),
       }
-      return { ...info, runtime }
+      return {
+        nodeId,
+        nodeLabel: node?.data?.label ?? nodeId,
+        definition: node?.data?.definition ?? 'unknown',
+        portId,
+        portLabel,
+        role,
+        runtime,
+        ...(runtimePort.drive === undefined ? {} : { drive: runtimePort.drive }),
+      }
     })
     .sort((a, b) => `${a.nodeId}/${a.portId}`.localeCompare(`${b.nodeId}/${b.portId}`))
   const netEdges = edges
@@ -283,14 +291,13 @@ export function inspectNet(
       lengthM: finite(edge.data?.lengthM),
       ohms: finite(edge.data?.ohms),
     }))
-  const findings = detectOutputContention(nodes, edges, live).filter((finding) =>
+  const findings = detectOutputContention(resolved, edges, live).filter((finding) =>
     finding.pins.some((pin) => groupEndpoints.has(endpointKey(pin.nodeId, pin.portId))),
   )
   const drivers = endpoints.filter((endpoint) => endpoint.role === 'driver')
   const loads = endpoints.filter((endpoint) => endpoint.role === 'load')
-  const passives = endpoints.filter(
-    (endpoint) => endpoint.role === 'passive' || endpoint.role === 'unknown',
-  )
+  const passives = endpoints.filter((endpoint) => endpoint.role === 'passive')
+  const unknown = endpoints.filter((endpoint) => endpoint.role === 'unknown')
   const currentA = netEdges.reduce<number | null>((max, wire) => {
     if (wire.amps === null) return max
     return max === null ? Math.abs(wire.amps) : Math.max(max, Math.abs(wire.amps))
@@ -327,7 +334,9 @@ export function inspectNet(
         ? 'driven'
         : loads.length > 0
           ? 'undriven'
-          : 'passive'
+          : unknown.length > 0
+            ? 'attention'
+            : 'passive'
   const diagnostics: RuntimeDiagnostic[] = findings.map((finding, index) => {
     const pin = finding.pins[0]
     const target = {
@@ -365,7 +374,11 @@ export function inspectNet(
     status,
     state:
       causeDiagnostic?.state ??
-      (status === 'passive' && currentA === null && voltageDropV === null ? 'ready' : 'complete'),
+      (status === 'attention'
+        ? 'waiting'
+        : status === 'passive' && currentA === null && voltageDropV === null
+          ? 'ready'
+          : 'complete'),
     nextStep,
     readings: {
       current: { value: currentA, unit: 'ampere' },
@@ -376,8 +389,8 @@ export function inspectNet(
     diagnostics,
   }
   const source = drivers[0]
-  const terminal = source ?? loads[0] ?? passives[0]
-  const device = loads[0] ?? passives[0]
+  const device = loads[0] ?? unknown[0] ?? passives[0]
+  const terminal = source ?? device
   const path: RuntimeWhyNode[] = [
     ...(source === undefined
       ? []
@@ -404,7 +417,7 @@ export function inspectNet(
       label: `net ${root}`,
       state: net.state,
       target: { netId: net.id, subgraphId: net.subgraphId },
-      detail: `${drivers.length} driver(s), ${loads.length} load(s), ${passives.length} passive endpoint(s)`,
+      detail: `${drivers.length} driver(s), ${loads.length} load(s), ${passives.length} passive endpoint(s), ${unknown.length} unknown`,
     },
     ...(device === undefined
       ? []

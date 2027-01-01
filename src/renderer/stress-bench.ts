@@ -105,6 +105,7 @@ function electricalProblem(
 ): string | undefined {
   const { solution } = solved
   if (solution.status === 'no-ground') return 'Connect a ground reference before sweeping.'
+  if (solution.status === 'invalid-circuit' && solution.warnings[0]) return solution.warnings[0]
   if (solution.status !== 'solved')
     return (
       refusalHeadline(solution.status) ??

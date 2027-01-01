@@ -1,30 +1,21 @@
-import { runtimePortOf } from '../runtime-contracts.ts'
 import type { TimingPath } from '../static-timing.ts'
-import type { NetInspectorEdge, NetInspectorNode } from './net-inspector.ts'
-import { networkNames } from './network-names.ts'
+import {
+  endpointPort,
+  type NetInspectorEdge,
+  type NetInspectorNode,
+  withDeclaredPorts,
+} from './net-inspector.ts'
+import { netLabelName, networkNames } from './network-names.ts'
 import {
   buildNets,
   type ContentionFinding,
   detectOutputContention,
   endpointKey,
   handleOfEndpoint,
+  implicitNetLinks,
   nodeOfEndpoint,
 } from './output-contention.ts'
 import type { PartReading } from './part-readings.ts'
-import { resolveUserPart } from './user-parts.ts'
-
-const passiveDefinitions = new Set([
-  'resistor',
-  'capacitor',
-  'inductor',
-  'diode',
-  'led',
-  'transformer',
-  'switch',
-  'fuse',
-  'junction',
-  'ground',
-])
 
 export type NetworkRow = {
   id: string
@@ -127,7 +118,7 @@ export function networkGroupSummaries(
 
 export function networkIslands(nodes: NetInspectorNode[], edges: NetInspectorEdge[]): string[][] {
   const adjacent = new Map(nodes.map((node) => [node.id, new Set<string>()]))
-  for (const edge of edges) {
+  for (const edge of [...edges, ...implicitNetLinks(nodes, edges)]) {
     if (!edge.sourceHandle || !edge.targetHandle) continue
     if (!adjacent.has(edge.source) || !adjacent.has(edge.target)) continue
     adjacent.get(edge.source)?.add(edge.target)
@@ -151,25 +142,17 @@ export function networkIslands(nodes: NetInspectorNode[], edges: NetInspectorEdg
   return islands
 }
 
-function withDeclaredPorts(node: NetInspectorNode): NetInspectorNode {
-  if (node.data?.block || !node.data?.definition) return node
-  const block = resolveUserPart(node.data.definition)?.internal
-  return block ? { ...node, data: { ...node.data, block } } : node
-}
-
 export function networkOverview(
   nodes: NetInspectorNode[],
   edges: NetInspectorEdge[],
   voltages: ReadonlyMap<string, number>,
   // The live checker knows each enable level and the actual supply threshold.
   // Only standalone callers without a solve need the structural fallback.
-  contentionFindings: readonly ContentionFinding[] = detectOutputContention(
-    nodes.map(withDeclaredPorts),
-    edges,
-  ),
+  contentionFindings?: readonly ContentionFinding[],
 ): NetworkRow[] {
-  const nodeById = new Map(nodes.map((node) => [node.id, node]))
-  const { groups, rootOf } = buildNets(edges)
+  const resolved = nodes.map(withDeclaredPorts)
+  const nodeById = new Map(resolved.map((node) => [node.id, node]))
+  const { groups, rootOf } = buildNets(edges, nodes)
   const rows = new Map<string, NetworkRow>()
   for (const group of groups) {
     const endpoints = [...group].sort()
@@ -185,36 +168,20 @@ export function networkOverview(
     for (const endpoint of endpoints) {
       const node = nodeById.get(nodeOfEndpoint(endpoint))
       const handle = handleOfEndpoint(endpoint)
-      const port = node?.data?.block?.ports?.find((candidate) => candidate.id === handle)
-      const pin = resolveUserPart(node?.data?.definition ?? '')?.pins.find(
-        (candidate) => candidate.id === handle,
-      )
-      const declaredRole =
-        pin?.electrical === 'input' || pin?.electrical === 'power_in'
-          ? 'load'
-          : pin?.electrical === 'output' || pin?.electrical === 'power_out'
-            ? 'source'
-            : pin?.electrical === 'passive'
-              ? 'passive'
-              : undefined
-      const role = port === undefined ? declaredRole : runtimePortOf(port).role
+      const { role } = endpointPort(node, handle)
       if (role === 'load') loads.push(endpoint)
       else if (role === 'source') drivers.push(endpoint)
       else if (role === 'passive') passiveCount++
-      else if (node?.data?.definition === 'power_source') drivers.push(endpoint)
-      else if (
-        node?.data?.definition &&
-        !node.data.block &&
-        pin === undefined &&
-        passiveDefinitions.has(node.data.definition)
-      )
-        passiveCount++
       else unknownCount++
       const value = voltages.get(`${nodeOfEndpoint(endpoint)}/${handle}`)
       if (value !== undefined && Number.isFinite(value)) values.push(value)
     }
     const names = endpoints.map((endpoint) => {
       const node = nodeById.get(nodeOfEndpoint(endpoint))
+      if (node?.data?.definition === 'net_label') {
+        const name = netLabelName(node.data.parameters)
+        if (name) return name
+      }
       return `${node?.data?.label || nodeOfEndpoint(endpoint)}.${handleOfEndpoint(endpoint)}`
     })
     rows.set(root, {
@@ -261,7 +228,7 @@ export function networkOverview(
       row.maxCurrent = Math.max(row.maxCurrent ?? 0, Math.abs(amps))
     }
   }
-  for (const finding of contentionFindings) {
+  for (const finding of contentionFindings ?? detectOutputContention(resolved, edges)) {
     const pin = finding.pins[0]
     if (!pin) continue
     const root = rootOf(endpointKey(pin.nodeId, pin.portId))
@@ -315,24 +282,31 @@ export function networkWirePath(
   edges: NetInspectorEdge[],
   start: string,
   destination: string,
+  nodes: NetInspectorNode[] = [],
 ): string[] | null {
-  const adjacent = new Map<string, { endpoint: string; wire: string }[]>()
-  for (const edge of [...edges].sort((left, right) =>
-    (left.id ?? '').localeCompare(right.id ?? ''),
-  )) {
-    if (!edge.id || !edge.sourceHandle || !edge.targetHandle) continue
+  const adjacent = new Map<string, { endpoint: string; wire: string | null }[]>()
+  const add = (edge: NetInspectorEdge, wire: string | null) => {
+    if (!edge.sourceHandle || !edge.targetHandle) return
     const source = endpointKey(edge.source, edge.sourceHandle)
     const target = endpointKey(edge.target, edge.targetHandle)
     const sourceHops = adjacent.get(source) ?? []
-    sourceHops.push({ endpoint: target, wire: edge.id })
+    sourceHops.push({ endpoint: target, wire })
     adjacent.set(source, sourceHops)
     const targetHops = adjacent.get(target) ?? []
-    targetHops.push({ endpoint: source, wire: edge.id })
+    targetHops.push({ endpoint: source, wire })
     adjacent.set(target, targetHops)
   }
+  for (const edge of [...edges].sort((left, right) =>
+    (left.id ?? '').localeCompare(right.id ?? ''),
+  )) {
+    if (edge.id) add(edge, edge.id)
+  }
+  for (const link of implicitNetLinks(nodes, edges)) add(link, null)
   if (!adjacent.has(start) || !adjacent.has(destination)) return null
   const queue = [start]
-  const previous = new Map<string, { endpoint: string; wire: string } | null>([[start, null]])
+  const previous = new Map<string, { endpoint: string; wire: string | null } | null>([
+    [start, null],
+  ])
   for (let index = 0; index < queue.length; index++) {
     const endpoint = queue[index]
     if (endpoint === undefined) continue
@@ -342,7 +316,7 @@ export function networkWirePath(
       while (cursor !== start) {
         const hop = previous.get(cursor)
         if (!hop) return null
-        path.push(hop.wire)
+        if (hop.wire !== null) path.push(hop.wire)
         cursor = hop.endpoint
       }
       return path.reverse()

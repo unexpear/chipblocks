@@ -100,8 +100,8 @@ export function NetworkOverview({
           {matchingGroups.length} device connection group{matchingGroups.length === 1 ? '' : 's'}
         </summary>
         <p>
-          Groups follow wires between device bodies, including isolated objects. They do not imply
-          conduction through a device.
+          Groups follow wires, shared grounds and matching net labels. An isolated part forms its
+          own group. Check the readings to see whether current flows.
         </p>
         <NetworkPage
           key={query}
@@ -227,7 +227,7 @@ export function NetworkOverview({
                     <button
                       type="button"
                       onClick={() => {
-                        const path = networkWirePath(edges, row.drivers[0] ?? '', endpoint)
+                        const path = networkWirePath(edges, row.drivers[0] ?? '', endpoint, nodes)
                         if (path !== null) onSelect([], path)
                       }}
                     >

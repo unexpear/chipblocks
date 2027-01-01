@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, test } from 'vitest'
 import { INVERTER_BLOCK } from '../src/renderer/builtin-blocks.ts'
+import { inspectNet } from '../src/renderer/net-inspector.ts'
 import {
   networkDeviceSummary,
   networkGroupSummaries,
@@ -243,6 +244,52 @@ describe('network overview', () => {
     expect(row?.drivers).toEqual(['part output', 'part power_out'])
     expect(row?.loads).toEqual(['part input', 'part power_in'])
     expect(row).toMatchObject({ passiveCount: 2, unknownCount: 2, topology: 'unknown' })
+    const inspected = inspectNet(roleNodes, roleEdges, 'part input')
+    expect(inspected?.drivers.map((pin) => pin.portId)).toEqual(['output', 'power_out'])
+    expect(inspected?.loads.map((pin) => pin.portId)).toEqual(['input', 'power_in'])
+    expect(inspected?.endpoints.filter((pin) => pin.role === 'unknown')).toHaveLength(2)
+    expect(inspected?.net.passiveCount).toBe(row?.passiveCount)
+  })
+  test('authored pin names and roles agree in the inspector, Why, and network summary', () => {
+    expect(
+      registerUserPart({
+        id: 'io_pair',
+        name: 'Pair',
+        designatorPrefix: 'U',
+        pins: [
+          { id: 'a', name: 'Enable', side: 'left', electrical: 'input' },
+          { id: 'b', name: 'Result', side: 'right', electrical: 'output' },
+        ],
+      }),
+    ).toBe(true)
+    const devices = [
+      { id: 'A', data: { definition: 'io_pair' } },
+      { id: 'B', data: { definition: 'io_pair' } },
+      { id: 'tap', data: { definition: 'junction' } },
+    ]
+    const wires = [
+      { source: 'A', sourceHandle: 'b', target: 'B', targetHandle: 'a' },
+      { source: 'A', sourceHandle: 'a', target: 'tap', targetHandle: 'tie' },
+    ]
+    const driven = inspectNet(devices, wires, 'B a')
+    const overview = networkOverview(devices, wires, new Map())
+    expect(driven?.drivers).toMatchObject([
+      { portLabel: 'Result', runtime: { role: 'source', direction: 'output' } },
+    ])
+    expect(driven?.loads).toMatchObject([
+      { portLabel: 'Enable', runtime: { role: 'load', direction: 'input' } },
+    ])
+    expect(overview.find((row) => row.id === driven?.root)).toMatchObject({
+      drivers: ['A b'],
+      loads: ['B a'],
+    })
+    const floating = inspectNet(devices, wires, 'A a')
+    expect(floating?.diagnostics[0]).toMatchObject({
+      code: 'missing-required-input',
+      target: { blockId: 'A', terminalId: 'a' },
+    })
+    expect(floating?.why.state).toBe('blocked')
+    expect(overview.find((row) => row.id === floating?.root)?.topology).toBe('no-declared-source')
   })
   test('does not classify an undeclared active-device pin as passive', () => {
     const rows = networkOverview(

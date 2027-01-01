@@ -21,7 +21,11 @@ import type { ShockleyDiodeState } from '../../shockley-diode.ts'
 import { CANVAS_SOLVE_BUDGET_MS, solveDeadline } from '../../solver-budget.ts'
 import { STANDARD_AMBIENT_C } from '../../thermal-model.ts'
 import { solveTransient, type TransientResult } from '../../transient-solver.ts'
-import { blockConnectionProblems, blockSemanticProblems } from '../block-semantics.ts'
+import {
+  blockConnectionProblems,
+  blockContentsProblems,
+  wireEndpointProblems,
+} from '../block-semantics.ts'
 import { blockStructureError } from '../block-validation.ts'
 import {
   type BlockData,
@@ -821,28 +825,33 @@ function solveTransientCoSim(
   return { result, traces: buildCrtTraces(analogWorld, result.series) }
 }
 
-function checkedBlockCanvas(
+export function checkedBlockCanvas(
   rawNodes: Node[],
   edges: Edge[],
-): { nodes: Node[]; problems: string[] } {
+): { nodes: Node[]; problems: string[]; wireProblems: string[] } {
   const structural = rawNodes.flatMap((node) => {
     if (!node.data.block) return []
     const problem = blockStructureError(node.data.block, node.id)
     return problem ? [problem] : []
   })
-  if (structural.length) return { nodes: rawNodes, problems: structural }
+  if (structural.length) return { nodes: rawNodes, problems: structural, wireProblems: [] }
   const nodes = attachInternalCircuits(rawNodes)
-  const problems = nodes.flatMap((node) =>
-    node.data.block ? blockSemanticProblems(node.data.block as BlockData, node.id) : [],
-  )
-  if (problems.length === 0)
-    problems.push(
-      ...blockConnectionProblems(
-        nodes.map((node) => ({ id: node.id, block: node.data.block as BlockData | undefined })),
-        edges,
-      ),
-    )
-  return { nodes, problems }
+  const problems = nodes.flatMap((node, index) => {
+    if (!node.data.block) return []
+    if (node.data.block !== rawNodes[index]?.data.block) {
+      const error = blockStructureError(node.data.block, node.id)
+      if (error) return [error]
+    }
+    return blockContentsProblems(node.data.block as BlockData, node.id)
+  })
+  if (problems.length) return { nodes, problems, wireProblems: [] }
+  const connections = nodes.map((node) => {
+    const { definition, parameters } = node.data as DeviceNodeData
+    return { id: node.id, definition, parameters, block: node.data.block as BlockData | undefined }
+  })
+  const netProblems = blockConnectionProblems(connections, edges)
+  const wireProblems = wireEndpointProblems(connections, edges)
+  return { nodes, problems: netProblems.concat(wireProblems), wireProblems }
 }
 
 function refusedBlockCanvas(

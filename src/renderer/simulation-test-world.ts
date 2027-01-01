@@ -1,11 +1,10 @@
 import type { Edge, Node } from '@xyflow/react'
 import { worldWithCastLight } from '../light.ts'
-import { blockConnectionProblems, blockSemanticProblems } from './block-semantics.ts'
-import type { BlockData } from './blocks.ts'
 import { serializeCircuit } from './circuit-file.ts'
 import type { Point } from './net-edge.tsx'
-import { attachInternalCircuits, canvasWorld } from './pipeline/canvas-world.ts'
-import { lightCastInputs } from './pipeline/solve-canvas.ts'
+import { detectOutputContention } from './output-contention.ts'
+import { canvasWorld } from './pipeline/canvas-world.ts'
+import { checkedBlockCanvas, lightCastInputs } from './pipeline/solve-canvas.ts'
 import type { DeviceNodeData } from './symbols.tsx'
 import { getUserPartsSnapshot, type UserPart } from './user-parts.ts'
 
@@ -36,18 +35,17 @@ export function simulationTestWorld(
   const nodes = structuredClone(liveNodes)
   const edges = structuredClone(liveEdges)
   const routes = liveRoutes === undefined ? undefined : structuredClone(liveRoutes)
-  const resolved = attachInternalCircuits(nodes)
-  for (const node of resolved) {
-    if (!node.data.block) continue
-    const problems = blockSemanticProblems(node.data.block as BlockData, node.id)
-    if (problems.length) throw new Error(problems.join(' '))
-  }
-  const connectionProblems = blockConnectionProblems(
-    resolved.map((node) => ({ id: node.id, block: node.data.block as BlockData | undefined })),
-    edges,
+  const { nodes: resolved, problems } = checkedBlockCanvas(nodes, edges)
+  if (problems.length) throw new Error(problems.join(' '))
+  const contention = detectOutputContention(resolved, edges).find(
+    (finding) => finding.severity === 'error',
   )
-  if (connectionProblems.length) throw new Error(connectionProblems.join(' '))
-  const { world } = canvasWorld(nodes, edges, routes)
+  if (contention) throw new Error(contention.message)
+  const { world, drawn } = canvasWorld(resolved, edges, routes)
+  for (const id of drawn.keys()) {
+    if (world.instances.get(`wire_${id}`)?.definition !== 'wire')
+      throw new Error(`Wire ${id} has no modeled connection. Check the part's pin mapping.`)
+  }
   const { sources, positions } = lightCastInputs(nodes)
   return worldWithCastLight(world, positions, sources)
 }

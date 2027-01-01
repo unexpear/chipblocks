@@ -1,4 +1,5 @@
 import type { Instance, Net, World } from '../cross-fk-validator.ts'
+import { netLabelName } from './network-names.ts'
 import { ANNOTATION_DEFINITIONS } from './part-defaults.ts'
 
 /**
@@ -57,7 +58,7 @@ export function canvasToWorld(nodes: CanvasNode[], edges: CanvasEdge[]): World {
   // current, so no instance is stamped and they never enter the solver. A NAMED one ties
   // every same-named label into ONE net below (the teleport); a blank one is local only.
   const netLabels = new Set<string>()
-  const netLabelName = new Map<string, string>()
+  const labelNames = new Map<string, string>()
   for (const node of nodes) {
     // A junction is a pure tie point, not an electrical element: every wire
     // touching its handle resolves to ONE net below (netForPoint), which is
@@ -73,10 +74,8 @@ export function canvasToWorld(nodes: CanvasNode[], edges: CanvasEdge[]): World {
     // A net label: record it as an endpoint, and its (trimmed) name as the teleport key.
     if (node.definition === 'net_label') {
       netLabels.add(node.id)
-      const named = node.parameters?.net_name?.value
-      if (typeof named === 'string' && named.trim().length > 0) {
-        netLabelName.set(node.id, named.trim())
-      }
+      const named = netLabelName(node.parameters)
+      if (named) labelNames.set(node.id, named)
       continue
     }
     instances.set(node.id, {
@@ -112,7 +111,7 @@ export function canvasToWorld(nodes: CanvasNode[], edges: CanvasEdge[]): World {
     const grounded = instances.get(instance)?.definition === 'ground'
     // A named net label shares ONE net with every same-named label — the teleport —
     // just as every ground shares the single 0 V net.
-    const labelName = netLabelName.get(instance)
+    const labelName = labelNames.get(instance)
     const shared = grounded
       ? groundNetId
       : labelName !== undefined

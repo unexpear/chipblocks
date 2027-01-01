@@ -2,6 +2,8 @@ import type { Edge, Node } from '@xyflow/react'
 import { expect, test } from 'vitest'
 import { readScalarParam } from '../src/instance-params.ts'
 import { sensorIlluminance } from '../src/light.ts'
+import { deserializeCircuit, serializeCircuit } from '../src/renderer/circuit-file.ts'
+import { circuitFileToFlow } from '../src/renderer/circuit-flow.ts'
 import type { Point } from '../src/renderer/net-edge.tsx'
 import { defaultParameters } from '../src/renderer/part-defaults.ts'
 import { solveCanvasDispatch } from '../src/renderer/pipeline/solve-canvas.ts'
@@ -10,6 +12,8 @@ import {
   simulationTestInputKey,
   simulationTestWorld,
 } from '../src/renderer/simulation-test-world.ts'
+import type { DeviceNodeData } from '../src/renderer/symbols.tsx'
+import { registerUserPart, setUserParts } from '../src/renderer/user-parts.ts'
 
 function fixture() {
   const nodes: Node[] = ['power_source', 'photoresistor', 'ground', 'light_source'].map(
@@ -99,4 +103,88 @@ test('preparation and preview preserve nested live canvas data and route geometr
   sensor.parameters = { ambient_illuminance: { value: { kind: 'scalar', amount: 0, unit: 'lux' } } }
   world.nets.clear()
   expect({ nodes, edges, routes }).toEqual(before)
+})
+
+test.each([
+  ['photoresistor', 'not_a_terminal', 'unknown terminal photoresistor/not_a_terminal'],
+  ['deleted', 'terminal_a', 'missing part deleted'],
+  ['ground', null, 'unknown terminal ground/(missing)'],
+] as const)('a file with a damaged %s wire opens for repair but cannot pass a saved check', (source, sourceHandle, problem) => {
+  const { nodes, edges } = fixture()
+  const file = serializeCircuit(
+    nodes.map((node) => ({ ...node, data: node.data as DeviceNodeData })),
+    edges,
+  )
+  file.wires.push({
+    id: 'broken',
+    source,
+    sourceHandle,
+    target: 'power_source',
+    targetHandle: 'terminal_positive',
+  })
+  const loaded = deserializeCircuit(JSON.stringify(file))
+  if (!loaded.ok) throw new Error('Damaged circuit must open for repair')
+  const flow = circuitFileToFlow(loaded.file)
+  if (!flow.ok) throw new Error(flow.reason)
+  expect(() => simulationTestWorld(flow.nodes, flow.edges)).toThrow(`Wire broken: ${problem}`)
+  expect(solveCanvasDispatch(flow.nodes, flow.edges).solution.status).toBe('invalid-circuit')
+})
+
+test('junctions and net labels remain valid through test preparation', () => {
+  const { nodes, edges } = fixture()
+  const position = { x: 0, y: 0 }
+  nodes.push(
+    { id: 'J', position, data: { definition: 'junction' } },
+    {
+      id: 'L',
+      position,
+      data: { definition: 'net_label', parameters: defaultParameters('net_label') },
+    },
+  )
+  edges.push(
+    {
+      id: 'a',
+      source: 'ground',
+      sourceHandle: 'reference_terminal',
+      target: 'J',
+      targetHandle: 'tie',
+    },
+    { id: 'b', source: 'J', sourceHandle: 'tie', target: 'L', targetHandle: 'reference_terminal' },
+  )
+  const world = simulationTestWorld(nodes, edges)
+  expect(world.tiePoints?.get('J')?.terminal).toBe('tie')
+  expect(world.tiePoints?.get('L')?.terminal).toBe('reference_terminal')
+})
+
+test('a drawn wire dropped by a custom part pin mapping blocks saved checks', () => {
+  expect(
+    registerUserPart({
+      id: 'three_pins',
+      name: 'Three pins',
+      designatorPrefix: 'R',
+      pins: [
+        { id: 'input', name: 'In', side: 'left', electrical: 'passive' },
+        { id: 'output', name: 'Out', side: 'right', electrical: 'passive' },
+        { id: 'extra', name: 'Extra', side: 'right', electrical: 'passive' },
+      ],
+      behavesAs: {
+        definition: 'resistor',
+        terminals: { terminal_a: 'input', terminal_b: 'output' },
+      },
+    }),
+  ).toBe(true)
+  try {
+    const { nodes, edges } = fixture()
+    nodes.push({ id: 'R', position: { x: 0, y: 0 }, data: { definition: 'three_pins' } })
+    edges.push({
+      id: 'extra',
+      source: 'R',
+      sourceHandle: 'extra',
+      target: 'ground',
+      targetHandle: 'reference_terminal',
+    })
+    expect(() => simulationTestWorld(nodes, edges)).toThrow('Wire extra has no modeled connection')
+  } finally {
+    setUserParts([])
+  }
 })

@@ -1,4 +1,7 @@
-import { type BlockPort, type DriveKind, isOutputDrive } from './blocks.ts'
+import { BLOCK_MAX_DEPTH } from './block-persistence.ts'
+import { type BlockData, type BlockPort, type DriveKind, isOutputDrive } from './blocks.ts'
+import { netLabelName } from './network-names.ts'
+import type { Parameters } from './part-defaults.ts'
 
 /**
  * Output / driver-contention checks — the real "which outputs can be tied together" rules from logic
@@ -37,8 +40,15 @@ export type ContentionFinding = {
   pins: { nodeId: string; portId: string }[]
 }
 
-type NodeLike = { id: string; data?: { definition?: string; block?: { ports?: BlockPort[] } } }
-type EdgeLike = {
+type NodeLike = {
+  id: string
+  data?: {
+    definition?: string
+    parameters?: Parameters | undefined
+    block?: Partial<Pick<BlockData, 'ports' | 'nodes' | 'edges'>> | undefined
+  }
+}
+export type EdgeLike = {
   source: string
   sourceHandle?: string | null
   target: string
@@ -50,13 +60,70 @@ type EdgeLike = {
 export type LiveLevels = { terminalVoltages: ReadonlyMap<string, number>; threshold: number }
 
 const SEP = ' '
-export const endpointKey = (nodeId: string, handleId: string) => `${nodeId}${SEP}${handleId}`
-export const nodeOfEndpoint = (endpoint: string) => endpoint.slice(0, endpoint.indexOf(SEP))
+// Only the node id needs escaping. Keep handles intact, including spaces and
+// slashes, and retain the existing key format for ordinary ids.
+export const endpointKey = (nodeId: string, handleId: string) =>
+  `${nodeId.replaceAll('%', '%25').replaceAll(SEP, '%20')}${SEP}${handleId}`
+export const nodeOfEndpoint = (endpoint: string) =>
+  endpoint.slice(0, endpoint.indexOf(SEP)).replaceAll('%20', SEP).replaceAll('%25', '%')
 export const handleOfEndpoint = (endpoint: string) => endpoint.slice(endpoint.indexOf(SEP) + 1)
+
+/** Only wired symbols participate. Blank labels stay local, and a label named GND
+ * remains distinct from a ground symbol until a real wire joins them. */
+export function implicitNetLinks(nodes: readonly NodeLike[], edges: readonly EdgeLike[]) {
+  const keys = new Map<string, string>()
+  for (const { id, data } of nodes) {
+    if (data?.definition === 'ground') keys.set(id, '')
+    if (data?.definition !== 'net_label') continue
+    const label = netLabelName(data.parameters)
+    if (label) keys.set(id, label)
+  }
+  const links: EdgeLike[] = []
+  if (keys.size < 2) return links
+  const first = new Map<string, { source: string; sourceHandle: string }>()
+  const visit = (node: string, handle: string) => {
+    const key = keys.get(node)
+    if (key === undefined) return
+    keys.delete(node)
+    const anchor = first.get(key)
+    if (anchor) links.push({ ...anchor, target: node, targetHandle: handle })
+    else first.set(key, { source: node, sourceHandle: handle })
+  }
+  for (const edge of edges) {
+    if (!edge.sourceHandle || !edge.targetHandle) continue
+    visit(edge.source, edge.sourceHandle)
+    visit(edge.target, edge.targetHandle)
+  }
+  return links
+}
+
+/** Retain both sides of a block boundary so the connection checks see the
+ * parent pin's contract as well as the wires and labels behind it. */
+export function appendBlockLinks(links: EdgeLike[], id: string, block: Partial<BlockData>) {
+  for (const port of block.ports ?? []) {
+    links.push({
+      source: id,
+      sourceHandle: port.id,
+      target: `${id}.${port.inner.nodeId}`,
+      targetHandle: port.inner.handleId,
+    })
+  }
+  for (const wire of block.edges ?? []) {
+    links.push({
+      source: `${id}.${wire.source}`,
+      sourceHandle: wire.sourceHandle,
+      target: `${id}.${wire.target}`,
+      targetHandle: wire.targetHandle,
+    })
+  }
+}
 
 /** Union-find over wired endpoints → a rootOf() for any wired endpoint + the connected nets.
  *  Shared with the static-timing path tracer (timing-graph.ts), which walks these same nets. */
-export function buildNets(edges: EdgeLike[]): {
+export function buildNets(
+  edges: EdgeLike[],
+  nodes: readonly NodeLike[] = [],
+): {
   rootOf: (endpoint: string) => string | undefined
   groups: string[][]
 } {
@@ -81,10 +148,12 @@ export function buildNets(edges: EdgeLike[]): {
   const union = (a: string, b: string) => {
     parent.set(find(a), find(b))
   }
-  for (const e of edges) {
-    if (!e.sourceHandle || !e.targetHandle) continue
+  const join = (e: EdgeLike) => {
+    if (!e.sourceHandle || !e.targetHandle) return
     union(endpointKey(e.source, e.sourceHandle), endpointKey(e.target, e.targetHandle))
   }
+  for (const edge of edges) join(edge)
+  for (const link of implicitNetLinks(nodes, edges)) join(link)
   const groups = new Map<string, string[]>()
   for (const x of parent.keys()) {
     const root = find(x)
@@ -178,37 +247,67 @@ function tristateEnabled(
   return enable.activeHigh ? level > live.threshold : level < live.threshold
 }
 
+function driverWiring(nodes: NodeLike[], edges: EdgeLike[]) {
+  const devices: NodeLike[] = []
+  const links = [...edges]
+  const aliases = new Map<string, string>()
+  const visit = (node: NodeLike, depth: number) => {
+    devices.push(node)
+    const block = node.data?.block
+    if (!block?.nodes || depth >= BLOCK_MAX_DEPTH) return
+    // A primitive-only leaf has no other block drivers or implicit ties to trace.
+    if (
+      !block.nodes.some((n) => n.block || n.definition === 'net_label' || n.definition === 'ground')
+    )
+      return
+    appendBlockLinks(links, node.id, block)
+    for (const port of block.ports ?? []) {
+      const key = endpointKey(node.id, port.id)
+      const inner = endpointKey(`${node.id}.${port.inner.nodeId}`, port.inner.handleId)
+      aliases.set(inner, aliases.get(key) ?? key)
+    }
+    for (const child of block.nodes) visit({ id: `${node.id}.${child.id}`, data: child }, depth + 1)
+  }
+  for (const node of nodes) visit(node, 0)
+  return { devices, links, aliases }
+}
+
 /** Walk the canvas nets and return every output-contention finding (empty when all is well). */
 export function detectOutputContention(
   nodes: NodeLike[],
   edges: EdgeLike[],
   live?: LiveLevels,
 ): ContentionFinding[] {
+  const { devices, links, aliases } = driverWiring(nodes, edges)
   const outputInfo = new Map<
     string,
     { drive: DriveKind; enabled: boolean | undefined; innerKey: string }
   >()
-  for (const node of nodes) {
+  for (const node of devices) {
     const ports = node.data?.block?.ports
     if (!ports) continue
     for (const port of ports) {
       if (!isOutputDrive(port.drive)) continue
+      const key = endpointKey(node.id, port.id)
+      const exposed = aliases.get(key) ?? key
+      // A wrapper pin and the output it exposes are one driver.
+      if (outputInfo.has(exposed)) continue
       const enabled =
         port.drive === 'tristate' && port.enable && live
           ? tristateEnabled(ports, node.id, port.enable, live)
           : undefined
       const innerKey = `${node.id}.${port.inner.nodeId}/${port.inner.handleId}`
-      outputInfo.set(endpointKey(node.id, port.id), { drive: port.drive, enabled, innerKey })
+      outputInfo.set(exposed, { drive: port.drive, enabled, innerKey })
     }
   }
-  if (outputInfo.size === 0) return []
+  if (outputInfo.size < 2) return []
 
-  const { rootOf, groups } = buildNets(edges)
-  const defOf = new Map(nodes.map((n) => [n.id, n.data?.definition]))
+  const { rootOf, groups } = buildNets(links, devices)
+  const defOf = new Map(devices.map((n) => [n.id, n.data?.definition]))
 
   // Positive rails: the nets carrying a power source's + terminal — the only place a pull-up pulls to.
   const positiveRailRoots = new Set<string>()
-  for (const node of nodes) {
+  for (const node of devices) {
     if (node.data?.definition !== 'power_source') continue
     const root = rootOf(endpointKey(node.id, 'terminal_positive'))
     if (root !== undefined) positiveRailRoots.add(root)

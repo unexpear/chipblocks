@@ -5,24 +5,76 @@ import {
 } from './block-contracts.ts'
 import { blockStructureError } from './block-validation.ts'
 import type { BlockData, BlockPort } from './blocks.ts'
-import { buildNets, endpointKey } from './output-contention.ts'
-import { defaultParameters } from './part-defaults.ts'
+import { appendBlockLinks, buildNets, type EdgeLike, endpointKey } from './output-contention.ts'
+import { defaultParameters, type Parameters as PartParameters } from './part-defaults.ts'
 import { hasTerminalDefinition, terminalsOf } from './symbols.tsx'
 
+type ConnectionNode = {
+  id: string
+  definition?: string
+  parameters?: PartParameters | undefined
+  block?: BlockData | undefined
+}
+
+function terminalIds(node: ConnectionNode) {
+  if (node.block) return new Set(node.block.ports.map((port) => port.id))
+  if (node.definition === 'junction') return new Set(['tie'])
+  if (!node.definition || !hasTerminalDefinition(node.definition)) return undefined
+  return new Set(terminalsOf(node.definition, node.parameters).map((port) => port.id))
+}
+
+// Validate the original endpoints before flattening can discard a damaged wire.
+export function wireEndpointProblems(
+  nodes: readonly ConnectionNode[],
+  edges: readonly (EdgeLike & { id: string })[],
+): string[] {
+  if (!edges.length) return []
+  const terminals = new Map(
+    nodes.map((node) => [
+      node.id,
+      { definition: node.definition, ids: node.block ? null : terminalIds(node) },
+    ]),
+  )
+  const seen = new Set<string>()
+  const problems: string[] = []
+  for (const edge of edges) {
+    if (seen.has(edge.id)) problems.push(`Duplicate wire identifier: ${edge.id}.`)
+    seen.add(edge.id)
+    for (const [node, pin] of [
+      [edge.source, edge.sourceHandle],
+      [edge.target, edge.targetHandle],
+    ] as const) {
+      const part = terminals.get(node)
+      if (!part) problems.push(`Wire ${edge.id}: missing part ${node}.`)
+      else if (part.ids === null)
+        continue // Block ports are checked together with their aliases below.
+      else if (!part.ids)
+        problems.push(
+          `Wire ${edge.id}: unsupported part ${node} (${part.definition}). Check its terminal definitions.`,
+        )
+      else if (!pin || !part.ids.has(pin))
+        problems.push(`Wire ${edge.id}: unknown terminal ${node}/${pin || '(missing)'}.`)
+    }
+  }
+  return problems
+}
+
 export function blockConnectionProblems(
-  nodes: readonly { id: string; block?: BlockData | undefined }[],
-  edges: Parameters<typeof buildNets>[0],
+  nodes: readonly ConnectionNode[],
+  edges: EdgeLike[],
 ): string[] {
   const ports = new Map<string, { path: string; port: BlockPort }>()
   const blocks: { id: string; block: BlockData }[] = []
   let typedPins = 0
   const problems: string[] = []
-  const nodeById = new Map(nodes.map((node) => [node.id, node]))
   const identities = new Set<string>()
-  const visit = (node: { id: string; block?: BlockData | undefined }, prefix: string) => {
+  const ties: { id: string; data: ConnectionNode }[] = []
+  const visit = (node: ConnectionNode, prefix: string) => {
     const identity = `${prefix}${node.id}`
     if (identities.has(identity)) problems.push(`Ambiguous flattened identifier: ${identity}.`)
     identities.add(identity)
+    if (node.definition === 'net_label' || node.definition === 'ground')
+      ties.push({ id: identity, data: node })
     if (!node.block) return
     blocks.push({ id: identity, block: node.block })
     for (const port of node.block.ports) {
@@ -32,40 +84,26 @@ export function blockConnectionProblems(
     for (const child of node.block.nodes) visit(child, `${identity}.`)
   }
   for (const node of nodes) visit(node, '')
-  for (const edge of edges) {
-    for (const [nodeId, handle] of [
-      [edge.source, edge.sourceHandle],
-      [edge.target, edge.targetHandle],
-    ] as const) {
-      if (nodeById.get(nodeId)?.block && !ports.has(endpointKey(nodeId, handle ?? '')))
-        problems.push(
-          `${nodeId}/${handle ?? '(missing)'}: wire references a nonexistent block port.`,
-        )
+  if (blocks.length) {
+    const roots = new Set(nodes.filter((node) => node.block).map((node) => node.id))
+    for (const edge of edges) {
+      for (const [nodeId, handle] of [
+        [edge.source, edge.sourceHandle],
+        [edge.target, edge.targetHandle],
+      ] as const) {
+        if (roots.has(nodeId) && !ports.has(endpointKey(nodeId, handle ?? '')))
+          problems.push(
+            `${nodeId}/${handle ?? '(missing)'}: wire references a nonexistent block port.`,
+          )
+      }
     }
   }
   if (typedPins < 2) return problems
   // Follow aliases and real wires together, including untyped boundaries in older files.
   // Never join two pins merely because they belong to the same device.
   const links = [...edges]
-  for (const { id, block } of blocks) {
-    for (const port of block.ports) {
-      links.push({
-        source: id,
-        sourceHandle: port.id,
-        target: `${id}.${port.inner.nodeId}`,
-        targetHandle: port.inner.handleId,
-      })
-    }
-    for (const wire of block.edges) {
-      links.push({
-        source: `${id}.${wire.source}`,
-        sourceHandle: wire.sourceHandle,
-        target: `${id}.${wire.target}`,
-        targetHandle: wire.targetHandle,
-      })
-    }
-  }
-  for (const group of buildNets(links).groups) {
+  for (const { id, block } of blocks) appendBlockLinks(links, id, block)
+  for (const group of buildNets(links, ties).groups) {
     for (const field of ['domain', 'unit'] as const) {
       let first: { path: string; value: string } | undefined
       for (const key of group) {
@@ -87,6 +125,14 @@ export function blockConnectionProblems(
 export function blockSemanticProblems(block: BlockData, path: string): string[] {
   const structural = blockStructureError(block, path)
   if (structural) return [structural]
+  return blockContentsProblems(block, path).concat(
+    blockConnectionProblems([{ id: path, block }], []),
+  )
+}
+
+/** For an already structure-checked block. Cross-block net contracts are evaluated
+ * together once on the complete drawing, including pins inside these blocks. */
+export function blockContentsProblems(block: BlockData, path: string): string[] {
   const problems: string[] = []
   const visit = (current: BlockData, parent: string) => {
     const terminals = new Map<string, Set<string>>()
@@ -108,14 +154,10 @@ export function blockSemanticProblems(block: BlockData, path: string): string[] 
           )
         }
       }
-      if (node.block) {
-        terminals.set(node.id, new Set(node.block.ports.map((port) => port.id)))
-        visit(node.block, `${parent}/${node.id}`)
-      } else if (hasTerminalDefinition(node.definition)) {
-        terminals.set(
-          node.id,
-          new Set(terminalsOf(node.definition, node.parameters).map((port) => port.id)),
-        )
+      const ids = terminalIds(node)
+      if (ids) {
+        terminals.set(node.id, ids)
+        if (node.block) visit(node.block, `${parent}/${node.id}`)
       } else {
         problems.push(
           `${parent}/${node.id}: terminal definition ${node.definition} is unavailable; fallback drawing pins do not validate a model.`,
@@ -151,5 +193,5 @@ export function blockSemanticProblems(block: BlockData, path: string): string[] 
     }
   }
   visit(block, path)
-  return problems.concat(blockConnectionProblems([{ id: path, block }], []))
+  return problems
 }

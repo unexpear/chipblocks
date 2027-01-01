@@ -18,13 +18,7 @@
  * used or bundled (their individual licenses are recorded in CREDITS.md).
  */
 
-import {
-  type BlockData,
-  type BlockPort,
-  type CanvasEdgeLike,
-  type CanvasNodeLike,
-  flattenBlocks,
-} from './blocks.ts'
+import { type BlockData, type BlockPort, type CanvasNodeLike, flattenBlocks } from './blocks.ts'
 import { isLogicGate, isOutputPort, POWER_PORT_IDS } from './logic-sim.ts'
 import { buildNets, endpointKey } from './output-contention.ts'
 
@@ -111,7 +105,7 @@ function freshName(prefix: string, used: Set<string>): string {
   return name
 }
 
-const RAIL_DEFS = new Set(['power_source', 'ground', 'junction'])
+const RAIL_DEFS = new Set(['power_source', 'ground', 'junction', 'net_label'])
 
 /** The signal (non-power) input + output pins of a gate, by the shared classification heuristics. */
 function gatePins(gate: BlockData): { out: BlockPort | undefined; ins: BlockPort[] } {
@@ -158,7 +152,7 @@ export function exportVerilog(block: BlockData): { verilog: string; warnings: st
     data: { definition: 'block', block },
   }
   const flat = flattenBlocks([top], [], isLogicGate)
-  const { rootOf } = buildNets(flat.edges as CanvasEdgeLike[])
+  const { rootOf } = buildNets(flat.edges, flat.nodes)
 
   // A net's identity: its union-find root when the endpoint is wired, else the endpoint itself. An
   // edge-less pin — e.g. a module output that no OTHER gate reads internally, or a single-fanout input —

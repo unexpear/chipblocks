@@ -9,6 +9,7 @@ const row: CSSProperties = {
   alignItems: 'baseline',
   justifyContent: 'space-between',
   gap: 8,
+  flexWrap: 'wrap',
   fontSize: 11,
   margin: '3px 0',
 }
@@ -59,23 +60,29 @@ export function NetInspector({ inspection }: { inspection: NetInspection }) {
         <span style={muted}>Wires</span>
         <span>{inspection.wires.length}</span>
       </div>
-      <div style={label}>Solved</div>
+      <div style={label}>Wire readings</div>
+      {inspection.wires.some(
+        (wire) =>
+          wire.amps === null || wire.drop === null || wire.lengthM === null || wire.ohms === null,
+      ) ? (
+        <div style={muted}>Some readings are unavailable. Totals use recorded values only.</div>
+      ) : null}
       <div style={row}>
-        <span style={muted}>Current</span>
+        <span style={muted}>Max wire current</span>
         <span>{inspection.currentA === null ? '—' : formatEng(inspection.currentA, 'A')}</span>
       </div>
       <div style={row}>
-        <span style={muted}>Wire drop</span>
+        <span style={muted}>Max wire drop</span>
         <span>
           {inspection.voltageDropV === null ? '—' : formatEng(inspection.voltageDropV, 'V')}
         </span>
       </div>
       <div style={row}>
-        <span style={muted}>Length</span>
+        <span style={muted}>Total wire length</span>
         <span>{inspection.lengthM === null ? '—' : formatEng(inspection.lengthM, 'm')}</span>
       </div>
       <div style={row}>
-        <span style={muted}>Resistance</span>
+        <span style={muted}>Sum of wire resistances</span>
         <span>
           {inspection.resistanceOhm === null ? '—' : formatEng(inspection.resistanceOhm, 'Ω')}
         </span>

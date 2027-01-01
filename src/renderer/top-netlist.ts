@@ -1,3 +1,4 @@
+import { netLabelName } from './network-names.ts'
 /**
  * TOP-LEVEL GATE NETLIST — the connectivity a placed floorplan needs to become a ROUTABLE, TIMEABLE design
  * (chip-physical chapter, signoff follow-up C1). def.ts places the cells; this recovers WHICH cell output
@@ -98,46 +99,17 @@ export function extractTopNetlist(nodes: CanvasNodeLike[], edges: CanvasEdgeLike
   const defOf = new Map(flat.nodes.map((n) => [n.id, n.data.definition]))
   for (const n of flat.nodes) {
     if (n.data.definition !== 'net_label') continue
-    const raw = n.data.parameters?.net_name?.value
-    if (typeof raw === 'string' && raw.trim().length > 0) labelName.set(n.id, raw.trim())
+    const name = netLabelName(n.data.parameters)
+    if (name) labelName.set(n.id, name)
   }
 
-  const groups = buildNets(flat.edges).groups
-
-  // Teleport merge: union group indices that share a net-label name (two same-named labels = one net),
-  // exactly as canvas-to-world.ts collapses same-named labels for the solver.
-  const parent = groups.map((_, i) => i)
-  const find = (i: number): number => {
-    while (parent[i] !== i) {
-      parent[i] = parent[parent[i] as number] as number
-      i = parent[i] as number
-    }
-    return i
-  }
-  const firstGroupForName = new Map<string, number>()
-  groups.forEach((group, gi) => {
-    for (const endpoint of group) {
-      const name = labelName.get(nodeOfEndpoint(endpoint))
-      if (name === undefined) continue
-      const prev = firstGroupForName.get(name)
-      if (prev === undefined) firstGroupForName.set(name, gi)
-      else parent[find(gi)] = find(prev)
-    }
-  })
-  const merged = new Map<number, string[]>()
-  groups.forEach((group, gi) => {
-    const root = find(gi)
-    const acc = merged.get(root)
-    if (acc) acc.push(...group)
-    else merged.set(root, [...group])
-  })
-
+  const { groups } = buildNets(flat.edges, flat.nodes)
   const signalNets: SignalNet[] = []
   const tieConnections: TieConnection[] = []
   // Reserve the rail names so a user net-label named "VDD"/"VSS" can't collide with the SPECIALNETS rails.
   const used = new Set<string>(RESERVED_RAIL_NAMES)
   let counter = 0
-  for (const endpoints of merged.values()) {
+  for (const endpoints of groups) {
     const connections: NetConnection[] = []
     let hasPower = false
     let rail: 'VDD' | 'VSS' | undefined // a power/ground SYMBOL on this net → its gate pins are constants
