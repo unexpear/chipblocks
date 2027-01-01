@@ -53,6 +53,9 @@
     "react-dom": "^19.2.7"
   },
   "overrides": {
+    "@electron/asar@4.3.4": {
+      "glob": "15.0.20"
+    },
     "node-gyp": {
       "tar": "^8.2.3"
     }

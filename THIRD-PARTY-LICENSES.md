@@ -100,9 +100,9 @@ through `@electron/asar`. Its license changed from ISC to BlueOak-1.0.0 in this 
 
 | Package | Version | License text in the installed package |
 |---|---|---|
-| [path-scurry](https://github.com/isaacs/path-scurry) | 3.0.3 | `node_modules/path-scurry/LICENSE.md` |
+| [path-scurry](https://github.com/isaacs/path-scurry) | 4.1.8 | `node_modules/path-scurry/LICENSE.md` |
 | [@isaacs/nonrecursive-glob-match](https://github.com/isaacs/nonrecursive-glob-match) | 1.1.14 | `node_modules/@isaacs/nonrecursive-glob-match/LICENSE.md` |
-| [glob](https://github.com/isaacs/node-glob) | 14.0.9 | `node_modules/glob/LICENSE.md` |
+| [glob](https://github.com/isaacs/node-glob) | 15.0.20 | `node_modules/glob/LICENSE.md` |
 
 Other newly introduced build tools use MIT (`@electron-internal/extract-zip` and `bowser`)
 or Apache-2.0 (`@aws-sdk/*`, `@aws/lambda-invoke-store` and `@smithy/*`). The updated Electron,
@@ -116,6 +116,12 @@ The packager uses `minimatch` 11.0.31, `@isaacs/nonrecursive-glob-match` 1.1.14 
 `tar` 8.2.3. The test environment uses `parse5` 8.1.1 and `entities` 9.0.0.
 Their license files match the previous versions byte for byte. None had a top-level
 NOTICE file. No new package or license was introduced.
+
+The 2027-01-01 build-only override for `@electron/asar` 4.3.4 selects `glob` 15.0.20,
+covering [GHSA-ph72-6qx5-m2gq](https://github.com/advisories/GHSA-ph72-6qx5-m2gq)
+and [GHSA-w4g8-mp59-hhc3](https://github.com/advisories/GHSA-w4g8-mp59-hhc3).
+This also updates `path-scurry` to 4.1.8. Both packages retain the approved build-only license.
+Neither has a top-level NOTICE file. Recheck the override when updating the archive tool.
 
 Electron's bundled Node.js runtime has its own copy of `minimatch` under BlueOak-1.0.0.
 The Electron 42.3.3 and 43.10.1 distributions both include its notice in
