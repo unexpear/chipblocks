@@ -198,6 +198,8 @@ export function userPartPadVia(definition: string, footprint: Footprint): PadMap
  * Role-sensitive kinds stay undefined.
  */
 export function footprintForPart(definition: string, chosenId?: string): Footprint | undefined {
+  if (hasExternalHeader(definition) && chosenId === EXTERNAL_HEADER)
+    return resolveFootprint(chosenId)
   // Object.hasOwn, not `PART_FOOTPRINTS[definition]`: an untrusted definition ('constructor' etc.) from a
   // loaded file returns the inherited Object ctor (truthy), so the guard below would pass and
   // `entry.options.includes` crash. hasOwn only matches a real mapping.
@@ -221,6 +223,10 @@ export function footprintForPart(definition: string, chosenId?: string): Footpri
 /** Every footprint this part can take (for the footprint picker); empty when the part is unmapped. A
  *  custom part can take any built-in footprint with at least as many pads as it has pins. */
 export function footprintOptions(definition: string): Footprint[] {
+  if (hasExternalHeader(definition)) {
+    const header = resolveFootprint(EXTERNAL_HEADER)
+    return header ? [header] : []
+  }
   const entry = Object.hasOwn(PART_FOOTPRINTS, definition) ? PART_FOOTPRINTS[definition] : undefined
   if (entry !== undefined) {
     return [
@@ -277,6 +283,8 @@ export const TERMINAL_PADS: Record<string, Record<string, string>> = {
   led: { anode: '2', cathode: '1' },
   // A supply's + / − enter the board on the 2-pin power header: positive → pin 1 (square), negative → pin 2.
   power_source: { terminal_positive: '1', terminal_negative: '2' },
+  dc_motor: { terminal_positive: '1', terminal_negative: '2' },
+  switch_spst_toggle: { terminal_in: '1', terminal_out: '2' },
   // SOT-23 pinouts, the industry-standard assignments the datasheets print:
   // BJT 1=Base 2=Emitter 3=Collector (Nexperia BC846/BC847 series, SOT-23 marking diagram);
   // MOSFET 1=Gate 2=Source 3=Drain (onsemi/Nexperia 2N7002, SOT-23 pinning).
@@ -284,6 +292,13 @@ export const TERMINAL_PADS: Record<string, Record<string, string>> = {
   transistor_bjt_pnp: { base: '1', emitter: '2', collector: '3' },
   transistor_mosfet_nmos: { gate: '1', source: '2', drain: '3' },
   transistor_mosfet_pmos: { gate: '1', source: '2', drain: '3' },
+}
+
+// Only an explicit header selection describes these external loads. Neither
+// physical device can itself be soldered onto this connector's land pattern.
+export const EXTERNAL_HEADER = 'PinHeader_1x02_P2.54mm_Vertical'
+function hasExternalHeader(definition: string) {
+  return definition === 'dc_motor' || definition === 'switch_spst_toggle'
 }
 
 /**
