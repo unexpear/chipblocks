@@ -440,12 +440,22 @@ export function buildTimelineCausalReplay(
       const from = previous.currents?.get(currentKey)
       const to = current.currents?.get(currentKey)
       if (!changed(from, to) || from === undefined || to === undefined) continue
-      const slash = currentKey.indexOf('/')
+      const slash = currentKey.lastIndexOf('/')
       const instanceId = slash > 0 ? currentKey.slice(0, slash) : currentKey
       const instance = instanceById.get(instanceId)
+      const terminal = slash > 0 ? currentKey.slice(slash + 1) : undefined
+      const connections = instance?.connects ?? []
+      const measured = connections.find((connect) => connect.terminal === terminal)
+      // The first terminal and net identify the event in both Why and the runtime chain.
+      // Keep the other side for context without attributing a missing pin to a neighbour.
+      const ordered = measured
+        ? [measured, ...connections.filter((connect) => connect !== measured)]
+        : terminal === undefined
+          ? connections
+          : []
       const sourceMap = new Map<string, CausalSource>()
       if (instance) {
-        for (const connect of instance.connects ?? []) {
+        for (const connect of ordered) {
           addTerminal(sourceMap, instance, labels, `${instance.id}/${connect.terminal}`)
         }
       }
@@ -456,7 +466,7 @@ export function buildTimelineCausalReplay(
         frameIndex: index,
         time: current.time,
         currentKey,
-        nets: instance?.connects?.map((connect) => connect.net) ?? [],
+        nets: ordered.map((connect) => connect.net),
         from,
         to,
         sources: [...sourceMap.values()],

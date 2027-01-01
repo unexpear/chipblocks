@@ -109,6 +109,53 @@ describe('causal replay index', () => {
     })
   })
 
+  it('links each current transition to the measured terminal and its own net', () => {
+    const replay = buildTimelineCausalReplay(
+      {
+        status: 'solved',
+        ground: 'gnd',
+        warnings: [],
+        series: [0, 1].map((time) => ({
+          time,
+          nodes: new Map(),
+          currents: new Map([
+            ['block.rl/terminal_a', time * 0.01],
+            ['block.rl/terminal_b', -time * 0.01],
+            ['block.rl/missing', time],
+          ]),
+        })),
+      },
+      [
+        {
+          id: 'block.rl',
+          definition: 'resistor',
+          connects: [
+            { net: 'out', terminal: 'terminal_a' },
+            { net: 'gnd', terminal: 'terminal_b' },
+          ],
+        },
+      ],
+    )
+    for (const [terminalId, net] of [
+      ['block.rl/terminal_a', 'out'],
+      ['block.rl/terminal_b', 'gnd'],
+    ] as const) {
+      const event = replay.events.find((entry) => entry.currentKey === terminalId)
+      expect(event?.runtime.chain).toMatchObject({
+        source: { blockId: 'block' },
+        terminal: { terminalId },
+        net,
+      })
+      expect(event?.why.path.find((step) => step.kind === 'terminal')?.target).toEqual({
+        terminalId,
+      })
+      expect(event?.why.path.find((step) => step.kind === 'net')?.target).toEqual({ netId: net })
+    }
+    const missing = replay.events.find((entry) => entry.currentKey === 'block.rl/missing')
+    expect(missing?.nets).toEqual([])
+    expect(missing?.runtime.chain.terminal).toBeUndefined()
+  })
+
   it('keeps solver status and warnings visible as diagnostics', () => {
     const replay = buildTimelineCausalReplay(
       { status: 'unsupported-element', ground: 'gnd', warnings: ['skipped coil'], series: [] },
