@@ -7,10 +7,12 @@ import {
   resolveCrd,
   resolveJfet,
   resolveMosfet,
+  resolveShockleyLed,
   resolveTunnelDiode,
 } from './dc-solver.ts'
 import {
   deriveSaturationCurrent,
+  diodeConductance,
   thermalVoltage,
   ZENER_BREAKDOWN_IDEALITY,
   zenerCompanionModel,
@@ -166,8 +168,8 @@ export type DiodeSmallSignal = {
 
 /**
  * The diode's dynamic small-signal conductance g = dI/dV at the operating point, dispatched by
- * regime: the forward Shockley family + a latched Shockley/SCR are g = I_op/(n·V_T) from the solved
- * branch current; a zener uses its forward/breakdown companion slope; a tunnel diode its N-shaped
+ * regime. The calibrated Shockley family uses the same derivative as the DC solver.
+ * A zener uses its forward/breakdown companion slope, a tunnel diode its N-shaped
  * slope (NEGATIVE in the valley). A blocking latch or a part carrying no current contributes nothing.
  */
 function diodeRegimeConductance(
@@ -176,6 +178,7 @@ function diodeRegimeConductance(
   vT: number,
   branchCurrent: number | undefined,
   n: number,
+  temperatureC?: number,
 ): number {
   switch (inst.definition) {
     case 'diode_tunnel': {
@@ -201,9 +204,14 @@ function diodeRegimeConductance(
       return readEnumParam(inst, 'device_state') === 'conducting' && branchCurrent !== undefined
         ? Math.abs(branchCurrent) / (n * vT)
         : 0
-    default:
-      // Forward Shockley family: g = I_op / (n·V_T) from the solved current.
+    default: {
+      // Reverse leakage can be nonzero even when the differential conductance
+      // is negligible. |I|/(n·V_T) is only a forward-bias approximation.
+      const diode = resolveShockleyLed(inst, thermalVoltage(), temperatureC)
+      if (diode)
+        return diodeConductance(v, diode.saturationCurrent, diode.idealityFactor, diode.thermalV)
       return branchCurrent !== undefined ? Math.abs(branchCurrent) / (n * vT) : 0
+    }
   }
 }
 
@@ -227,7 +235,7 @@ export function diodeSmallSignalModel(
   const v = nodeVoltage(anodeNet) - nodeVoltage(cathodeNet)
 
   const n = readScalarParam(inst, 'ideality_factor') ?? DEFAULT_DIODE_IDEALITY
-  const g = diodeRegimeConductance(inst, v, vT, branchCurrent, n)
+  const g = diodeRegimeConductance(inst, v, vT, branchCurrent, n, temperatureC)
 
   let c = 0
   const cj0 = readScalarParam(inst, 'junction_capacitance_zero_bias')

@@ -381,6 +381,8 @@ function varactorHighPass(): World {
       junction_capacitance_zero_bias: scalar(100e-12, 'farad'),
       junction_potential: scalar(0.7, 'volt'),
       grading_coefficient: scalar(0.5, 'dimensionless'),
+      forward_voltage: scalar(0.7, 'volt'),
+      max_forward_current: scalar(0.1, 'ampere'),
     },
     [
       { net: 'out', terminal: 'anode' },
