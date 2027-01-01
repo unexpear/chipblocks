@@ -117,6 +117,24 @@ export function systemConnections(design: SystemDesign): SystemDiagnostic[] {
     else if (a.board.id === b.board.id) problem('same-board', 'Connect two different boards.')
     else if (!mates(a.connector.kind, b.connector.kind))
       problem('connector-mismatch', `${a.connector.kind} and ${b.connector.kind} do not mate.`)
+    else if (a.connector.kind !== 'terminal' && b.connector.kind !== 'terminal') {
+      const left = a.connector,
+        right = b.connector
+      if (left.family && right.family && left.family !== right.family)
+        problem(
+          'connector-family',
+          `Connector families ${left.family} and ${right.family} differ. Use a matching pair.`,
+        )
+      if (
+        left.pitchMm !== undefined &&
+        right.pitchMm !== undefined &&
+        left.pitchMm !== right.pitchMm
+      )
+        problem(
+          'connector-pitch',
+          `Pin pitches ${left.pitchMm} mm and ${right.pitchMm} mm differ. Check both connectors.`,
+        )
+    }
     for (const e of [c.from, c.to]) {
       const key = endpointKey(e)
       counts.set(key, (counts.get(key) ?? 0) + 1)

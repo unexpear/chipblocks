@@ -20,7 +20,7 @@ import { isDefaultStackupOptions, type StackupOptions } from './pcb-stackup.ts'
 import { readSheetSettings, type SheetSettings } from './sheet-settings.ts'
 import { type SavedSimulationTest, validateSimulationTests } from './simulation-test-suite.ts'
 import type { SystemDesign } from './system-model.ts'
-import { readSystem } from './system-persistence.ts'
+import { needsSystemLab, readSystem } from './system-persistence.ts'
 import { readPersistedUserParts } from './user-part-validate.ts'
 import type { UserPart } from './user-parts.ts'
 
@@ -46,6 +46,7 @@ export const CIRCUIT_WITH_BLOCK_CHECKS_VERSION = 2
 // Older readers can discard cavities, package edits and hand copper. Upgrade only explicit boards.
 export const CIRCUIT_WITH_BOARD_VERSION = 3
 export const CIRCUIT_WITH_SYSTEM_VERSION = 4
+export const CIRCUIT_WITH_SYSTEM_LAB_VERSION = 5
 
 export type CanvasNodeLike = Pick<BlockNode, 'id' | 'data' | 'position'>
 type CanvasEdgeLike = Omit<BlockEdge, 'style' | 'deletable' | 'type'>
@@ -70,6 +71,7 @@ export type CircuitFile = {
     | typeof CIRCUIT_WITH_BLOCK_CHECKS_VERSION
     | typeof CIRCUIT_WITH_BOARD_VERSION
     | typeof CIRCUIT_WITH_SYSTEM_VERSION
+    | typeof CIRCUIT_WITH_SYSTEM_LAB_VERSION
   system?: SystemDesign
   /** The board-wide ambient (°C) parts inherit; absent ⇒ the 25 °C default (older files). */
   projectAmbientC?: number
@@ -343,7 +345,9 @@ export function systemFile(system: SystemDesign): CircuitFile {
   if (!parsed.ok) throw new Error(parsed.reason)
   return {
     format: CIRCUIT_FILE_FORMAT,
-    version: CIRCUIT_WITH_SYSTEM_VERSION,
+    version: needsSystemLab(parsed.system)
+      ? CIRCUIT_WITH_SYSTEM_LAB_VERSION
+      : CIRCUIT_WITH_SYSTEM_VERSION,
     nodes: [],
     wires: [],
     system: parsed.system,
@@ -355,7 +359,11 @@ function readCircuit(raw: unknown): DeserializeResult {
     return { ok: false, reason: 'Not a circuit file (expected a JSON object).' }
   }
   const file = raw as Record<string, unknown>
-  if (file.format === CIRCUIT_FILE_FORMAT && file.version === CIRCUIT_WITH_SYSTEM_VERSION) {
+  if (
+    file.format === CIRCUIT_FILE_FORMAT &&
+    (file.version === CIRCUIT_WITH_SYSTEM_VERSION ||
+      file.version === CIRCUIT_WITH_SYSTEM_LAB_VERSION)
+  ) {
     if (
       !file.system ||
       !Array.isArray(file.nodes) ||
@@ -366,22 +374,30 @@ function readCircuit(raw: unknown): DeserializeResult {
     )
       return {
         ok: false,
-        reason: 'Circuit-file version 4 needs a system and cannot mix in standalone circuit data.',
+        reason:
+          'Circuit-file versions 4 and 5 need a system and cannot mix in standalone circuit data.',
       }
     const parsed = readSystem(file.system, readCircuit)
     if (!parsed.ok) return parsed
+    if (needsSystemLab(parsed.system) !== (file.version === CIRCUIT_WITH_SYSTEM_LAB_VERSION))
+      return {
+        ok: false,
+        reason:
+          'System file version mismatch. Scenarios, physical assembly and extended cable settings require version 5.',
+      }
     return {
       ok: true,
       file: {
         format: CIRCUIT_FILE_FORMAT,
-        version: CIRCUIT_WITH_SYSTEM_VERSION,
+        version: file.version,
         nodes: [],
         wires: [],
         system: parsed.system,
       },
     }
   }
-  if ('system' in file) return { ok: false, reason: 'A system requires circuit-file version 4.' }
+  if ('system' in file)
+    return { ok: false, reason: 'A system requires circuit-file version 4 or 5.' }
   const savedTests = validateSimulationTests(file.simulationTests)
   if (!savedTests.ok) return savedTests
   if (savedTests.tests.length > 0) file.simulationTests = savedTests.tests
@@ -396,7 +412,7 @@ function readCircuit(raw: unknown): DeserializeResult {
   ) {
     return {
       ok: false,
-      reason: `Unsupported circuit-file version ${String(file.version)} (this build reads versions 1 through 4).`,
+      reason: `Unsupported circuit-file version ${String(file.version)} (this build reads versions 1 through 5).`,
     }
   }
   if (!Array.isArray(file.nodes) || !Array.isArray(file.wires)) {

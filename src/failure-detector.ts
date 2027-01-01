@@ -189,6 +189,14 @@ export function overcurrentFuseIds(world: World, solution: Solution): string[] {
   return ids
 }
 
+/** Contacts keep their previous position within the relay's hysteresis band. */
+export function relayContactState(inst: Instance, energized: boolean, coilVolts: number) {
+  const pullIn = readScalarParam(inst, 'pull_in_voltage')
+  if (pullIn === undefined || pullIn <= 0) return energized
+  const dropOut = readScalarParam(inst, 'drop_out_voltage') ?? pullIn / 2
+  return Math.abs(coilVolts) >= (energized ? dropOut : pullIn)
+}
+
 /**
  * Relays whose contact state should CHANGE given the solved coil voltage — the
  * map of instance id → target `coil_state`. The canvas applies these (a state
@@ -206,19 +214,15 @@ export function relayCoilTargets(
   if (solution.status !== 'solved') return targets
   for (const inst of world.instances.values()) {
     if (inst.definition !== 'relay') continue
-    const pullIn = readScalarParam(inst, 'pull_in_voltage')
-    if (pullIn === undefined || pullIn <= 0) continue
-    const dropOut = readScalarParam(inst, 'drop_out_voltage') ?? pullIn / 2
     const aNet = inst.connects?.find((c) => c.terminal === 'coil_a')?.net
     const bNet = inst.connects?.find((c) => c.terminal === 'coil_b')?.net
     if (aNet === undefined || bNet === undefined) continue
     const va = solution.nodes.get(aNet)
     const vb = solution.nodes.get(bNet)
     if (va === undefined || vb === undefined) continue
-    const coilVolts = Math.abs(va - vb)
     const energized = readEnumParam(inst, 'coil_state') === 'energized'
-    if (!energized && coilVolts >= pullIn) targets.set(inst.id, 'energized')
-    else if (energized && coilVolts < dropOut) targets.set(inst.id, 'de_energized')
+    const next = relayContactState(inst, energized, va - vb)
+    if (next !== energized) targets.set(inst.id, next ? 'energized' : 'de_energized')
   }
   return targets
 }

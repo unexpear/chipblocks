@@ -9,6 +9,7 @@ import { CANVAS_SOLVE_BUDGET_MS, solveDeadline } from '../solver-budget.ts'
 import { netComponentOf } from '../world-components.ts'
 import type { PadReading } from './board-readings.ts'
 import { systemConnections } from './system-boards.ts'
+import { cableHeat, pairedReturn, validCableOptions } from './system-cables.ts'
 import { boardSolution, type SystemWorld, systemWorld, terminalNet } from './system-electrical.ts'
 import {
   endpointKey,
@@ -42,7 +43,7 @@ const mayBeOpen = new Set([
   'switch_spst_momentary',
 ])
 
-function checkCables(design: SystemDesign, analysis: SystemAnalysis) {
+export function checkCables(design: SystemDesign, analysis: SystemAnalysis) {
   for (const cable of design.cables) {
     const gauge = WIRE_GAUGES.find((g) => g.awg === cable.gaugeAwg)
     if (
@@ -59,21 +60,40 @@ function checkCables(design: SystemDesign, analysis: SystemAnalysis) {
       })
       continue
     }
+    if (!validCableOptions(cable)) {
+      analysis.diagnostics.push({
+        severity: 'error',
+        code: 'cable-model',
+        cableId: cable.id,
+        message: `${cable.name} needs finite nonnegative contact resistance and positive ratings, inductance, capacitance and thermal resistance when set.`,
+      })
+      continue
+    }
+    const other = design.cables.find((c) => c.id === cable.capacitanceReturnId)
+    if (cable.capacitanceF !== undefined && (!other || !pairedReturn(design, cable, other)))
+      analysis.diagnostics.push({
+        severity: 'error',
+        code: 'cable-return',
+        cableId: cable.id,
+        message: `${cable.name} needs a return conductor between these boards for its capacitance.`,
+      })
     analysis.cables.set(cable.id, {
-      resistanceOhm: wireResistance(cable.lengthM, undefined, gauge.areaM2),
+      resistanceOhm:
+        wireResistance(cable.lengthM, undefined, gauge.areaM2) + (cable.contactOhm ?? 0),
     })
   }
 }
 
 /** Check the whole conductive path. A passive jumper cannot hide a reversed
  * connection, a second driver, or a 5 V feed to a 3.3 V load. */
-function checkRails(design: SystemDesign, system: SystemWorld, analysis: SystemAnalysis) {
+export function checkRails(design: SystemDesign, system: SystemWorld, analysis: SystemAnalysis) {
   const { world, pins, ground } = system
   const { diagnostics } = analysis
   const group = netComponentOf(world, 'wires')
   const reference = ground && group(ground)
   const nets = new Map<string, { roles: PinRole[]; volts: Set<number>; cableId: string }>()
   const cableFor = new Map<string, string>()
+  const railLabels = new Map<string, string>()
   for (const c of design.cables) {
     cableFor.set(endpointKey(c.from), c.id)
     cableFor.set(endpointKey(c.to), c.id)
@@ -88,6 +108,17 @@ function checkRails(design: SystemDesign, system: SystemWorld, analysis: SystemA
     const context = { boardId, endpoint, cableId, severity: 'error' as const }
     const name = `${model.board.name} · ${pin.label}`
     const root = group(net)
+    if (pin.domain) {
+      const railId = JSON.stringify([system.domains.get(boardId), root])
+      const label = railLabels.get(railId)
+      if (label && label !== pin.domain)
+        diagnostics.push({
+          ...context,
+          code: 'domain-mismatch',
+          message: `${name} joins ${pin.domain} to ${label}. Keep separately named rails and returns isolated or correct the pin domains.`,
+        })
+      else railLabels.set(railId, pin.domain)
+    }
     const rail = nets.get(root) ?? { roles: [] as PinRole[], volts: new Set<number>(), cableId }
     nets.set(root, rail)
     rail.roles.push(pin.role)
@@ -117,7 +148,7 @@ function checkRails(design: SystemDesign, system: SystemWorld, analysis: SystemA
               message: `${name} has no connection to its board circuit.`,
             })
         }
-        returnNet = negative && model.prefix + negative
+        returnNet = negative === model.referenceAlias ? ground : negative && model.prefix + negative
         if (!negative) missingGround.add(boardId)
       } else if (
         (pin.role === 'return' && pin.terminal === 'terminal_positive') ||
@@ -150,15 +181,16 @@ function checkRails(design: SystemDesign, system: SystemWorld, analysis: SystemA
     if (voltage !== undefined && negative && group(negative) === reference)
       nets.get(root)?.volts.add(voltage)
   }
-  for (const { board, world, prefix } of system.boards) {
+  for (const { board, world, prefix, referenceAlias } of system.boards) {
     const local = [...world.nets.values()].find((n) => n.type === 'ground')
-    if (local && group(prefix + local.id) !== reference) missingGround.add(board.id)
+    if (local && !referenceAlias && group(prefix + local.id) !== reference)
+      missingGround.add(board.id)
     if (missingGround.has(board.id))
       diagnostics.push({
         severity: 'error',
         boardId: board.id,
         code: 'missing-return',
-        message: `${board.name} needs a return wire to the system ground.`,
+        message: `${board.name} needs a return wire to the ground of its connected group.`,
       })
   }
   for (const [root, { roles, volts, cableId }] of nets) {
@@ -239,6 +271,22 @@ function readOperatingPoint(
     }
     reading.currentA = current
     reading.dropV = from - to
+    const heat = cableHeat(cable, reading.resistanceOhm, current)
+    if (!Number.isFinite(heat.lossW) || (heat.riseC !== undefined && !Number.isFinite(heat.riseC)))
+      diagnostics.push({
+        severity: 'error',
+        code: 'cable-heat',
+        cableId: cable.id,
+        message: `${cable.name} has an invalid heat calculation. Check resistance and current.`,
+      })
+    else Object.assign(reading, heat)
+    if (cable.maxCurrentA !== undefined && Math.abs(current) > cable.maxCurrentA)
+      diagnostics.push({
+        severity: 'error',
+        code: 'cable-overload',
+        cableId: cable.id,
+        message: `${cable.name} carries ${Math.abs(current).toPrecision(4)} A, above its ${cable.maxCurrentA} A rating. Check the load or select a higher-rated wire.`,
+      })
     amps.set(a, (amps.get(a) ?? 0) + current)
     amps.set(b, (amps.get(b) ?? 0) - current)
   }

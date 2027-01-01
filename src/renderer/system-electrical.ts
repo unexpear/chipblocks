@@ -19,12 +19,19 @@ import {
 } from './system-model.ts'
 
 type WiredPin = { endpoint: Endpoint; pin: SystemPin; net: string }
-type BoardModel = { board: SystemBoard; prefix: string; world: CanvasWorld; inputs: Set<string> }
+type BoardModel = {
+  board: SystemBoard
+  prefix: string
+  world: CanvasWorld
+  inputs: Set<string>
+  referenceAlias?: string
+}
 export type SystemWorld = {
   world: World
   boards: BoardModel[]
   pins: Map<string, WiredPin>
   ground?: string
+  domains: Map<string, string>
 }
 
 export function terminalNet(inst: Instance, terminal: string) {
@@ -147,8 +154,13 @@ function lowerBoard(
   system.boards.push({ board, prefix, world, inputs })
 }
 
-function mergeBoard(system: SystemWorld, { board, prefix, world, inputs }: BoardModel) {
+function mergeBoard(
+  system: SystemWorld,
+  { board, prefix, world, inputs, referenceAlias }: BoardModel,
+) {
   const combined = system.world
+  const scope = (net: string) =>
+    net === referenceAlias && system.ground ? system.ground : prefix + net
   const ambient = board.circuit.projectAmbientC
   for (const inst of world.instances.values()) {
     if (inputs.has(inst.id)) continue
@@ -156,7 +168,7 @@ function mergeBoard(system: SystemWorld, { board, prefix, world, inputs }: Board
     const scoped: Instance = {
       ...inst,
       id,
-      connects: (inst.connects ?? []).map((c) => ({ ...c, of: id, net: prefix + c.net })),
+      connects: (inst.connects ?? []).map((c) => ({ ...c, of: id, net: scope(c.net) })),
     }
     if (ambient !== undefined && readScalarParam(inst, 'ambient_temperature') === undefined)
       scoped.parameters = {
@@ -166,9 +178,9 @@ function mergeBoard(system: SystemWorld, { board, prefix, world, inputs }: Board
     combined.instances.set(id, scoped)
   }
   for (const [key, tie] of world.tiePoints ?? [])
-    combined.tiePoints?.set(prefix + key, { ...tie, net: prefix + tie.net })
+    combined.tiePoints?.set(prefix + key, { ...tie, net: scope(tie.net) })
   for (const net of world.nets.values()) {
-    const id = prefix + net.id
+    const id = scope(net.id)
     const scoped = {
       ...net,
       id,
@@ -177,25 +189,68 @@ function mergeBoard(system: SystemWorld, { board, prefix, world, inputs }: Board
         .map((m) => ({ ...m, instance: prefix + m.instance })),
     }
     if (net.type === 'ground' && id !== system.ground) delete scoped.type
-    combined.nets.set(id, scoped)
+    const existing = combined.nets.get(id)
+    if (existing) existing.members.push(...scoped.members)
+    else combined.nets.set(id, scoped)
   }
+}
+
+/** Each cable-connected group has one voltage reference. Disjoint groups
+ * share only the matrix's zero coordinate. No pair linked by a wire (even
+ * a single signal) gains a return path this way. */
+function assignReferences(system: SystemWorld, design: SystemDesign, analysis: SystemAnalysis) {
+  const adjacent = new Map(system.boards.map((b) => [b.board.id, new Set<string>()]))
+  for (const { from, to } of design.cables) {
+    if (!adjacent.has(from.boardId) || !adjacent.has(to.boardId)) continue
+    adjacent.get(from.boardId)?.add(to.boardId)
+    adjacent.get(to.boardId)?.add(from.boardId)
+  }
+  const assigned = new Set<string>()
+  for (const { board } of system.boards) {
+    if (assigned.has(board.id)) continue
+    const group = new Set([board.id])
+    for (const id of group) {
+      assigned.add(id)
+      for (const linked of adjacent.get(id) ?? []) group.add(linked)
+    }
+    const candidates = system.boards.flatMap((model) => {
+      if (!group.has(model.board.id)) return []
+      const ground = [...model.world.nets.values()].find((n) => n.type === 'ground')
+      return ground ? [{ model, ground }] : []
+    })
+    const reference =
+      candidates.find(({ model }) =>
+        model.board.connectors.some((c) => c.pins.some((p) => p.role === 'supply')),
+      ) ?? candidates[0]
+    if (!reference) {
+      analysis.diagnostics.push({
+        severity: 'error',
+        code: 'missing-reference',
+        boardId: board.id,
+        message: `${board.name} needs a ground reference in its group of connected boards.`,
+      })
+      continue
+    }
+    const { model, ground } = reference
+    for (const id of group) system.domains.set(id, model.board.id)
+    const scoped = model.prefix + ground.id
+    if (!system.ground) system.ground = scoped
+    else {
+      model.referenceAlias = ground.id
+      for (const pin of system.pins.values()) if (pin.net === scoped) pin.net = system.ground
+    }
+  }
+  analysis.domains = system.domains
 }
 
 export function systemWorld(design: SystemDesign, analysis: SystemAnalysis): SystemWorld {
   const world = canvasToWorld([], [])
   world.tiePoints = new Map()
-  const system: SystemWorld = { world, boards: [], pins: new Map() }
+  const system: SystemWorld = { world, boards: [], pins: new Map(), domains: new Map() }
   const wired = new Set(design.cables.flatMap((c) => [endpointKey(c.from), endpointKey(c.to)]))
   for (const [i, board] of design.boards.entries())
     lowerBoard(board, `b${i + 1}/`, wired, system, analysis)
-  // Use the source's ground as the voltmeter reference even if the user
-  // reorders the boards. Other ground symbols still tie their local nets.
-  for (const { board, prefix, world } of system.boards) {
-    const ground = [...world.nets.values()].find((n) => n.type === 'ground')
-    if (!ground) continue
-    system.ground = prefix + ground.id
-    if (board.connectors.some((c) => c.pins.some((p) => p.role === 'supply'))) break
-  }
+  assignReferences(system, design, analysis)
   for (const model of system.boards) mergeBoard(system, model)
   for (const cable of design.cables) {
     const a = system.pins.get(endpointKey(cable.from))
@@ -224,7 +279,10 @@ export function systemWorld(design: SystemDesign, analysis: SystemAnalysis): Sys
 
 /** Restore the board's own device, wire and net IDs for the same pad and
  * copper checks as the PCB workspace. No standalone solve or assumed loads. */
-export function boardSolution({ prefix, world }: BoardModel, solution: Solution): Solution {
+export function boardSolution(
+  { prefix, world, referenceAlias }: BoardModel,
+  solution: Solution,
+): Solution {
   function local<T>(keys: Iterable<string>, values: Map<string, T>) {
     const out = new Map<string, T>()
     for (const key of keys) {
@@ -233,11 +291,15 @@ export function boardSolution({ prefix, world }: BoardModel, solution: Solution)
     }
     return out
   }
+  const nodes = local(world.nets.keys(), solution.nodes)
+  if (referenceAlias && solution.ground) nodes.set(referenceAlias, 0)
   return {
     ...solution,
-    nodes: local(world.nets.keys(), solution.nodes),
+    nodes,
     branches: local(world.instances.keys(), solution.branches),
     terminalCurrents: local(world.instances.keys(), solution.terminalCurrents ?? new Map()),
-    ground: solution.ground?.startsWith(prefix) ? solution.ground.slice(prefix.length) : undefined,
+    ground:
+      referenceAlias ??
+      (solution.ground?.startsWith(prefix) ? solution.ground.slice(prefix.length) : undefined),
   }
 }

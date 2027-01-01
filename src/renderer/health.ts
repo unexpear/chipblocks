@@ -115,7 +115,7 @@ export function incandescentColor(temperatureC: number): string {
 // LED below its lasing threshold), each at its own peak wavelength.
 const LED_DEFINITIONS = new Set(['led', 'led_uv_algan', 'diode_laser'])
 /** 0.1 mA — above this an LED is visibly conducting (so: glowing). */
-const LIT_FLOOR_AMPS = 1e-4
+export const LIT_FLOOR_AMPS = 1e-4
 
 /** Map each instance id to its health, from a solved world. Empty if unsolved.
  *  projectAmbientC (the board ambient the world was solved at) flows into the

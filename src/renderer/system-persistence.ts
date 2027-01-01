@@ -1,6 +1,8 @@
 import { savedParameterError, validBlockWaypoints } from './block-validation.ts'
 import { tooBigFileToDrawReason } from './canvas-capacity.ts'
 import type { CircuitFile, DeserializeResult } from './circuit-file.ts'
+import { readAssembly } from './system-assembly-data.ts'
+import { hasCableOptions, validCableOptions } from './system-cables.ts'
 import type {
   Endpoint,
   SystemBoard,
@@ -9,6 +11,7 @@ import type {
   SystemDesign,
   SystemPin,
 } from './system-model.ts'
+import { validScenarios } from './system-scenario-data.ts'
 import { WIRE_GAUGES } from './wire-length.ts'
 
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -44,6 +47,7 @@ function pin(v: unknown): v is SystemPin {
     typeof v.required === 'boolean' &&
     typeof v.role === 'string' &&
     ['supply', 'load', 'return', 'input', 'output', 'passive'].includes(v.role) &&
+    (v.domain === undefined || label(v.domain)) &&
     (v.voltageV === undefined || (finite(v.voltageV) && v.voltageV >= 0)) &&
     (v.maxCurrentA === undefined || (finite(v.maxCurrentA) && v.maxCurrentA > 0))
   )
@@ -55,6 +59,8 @@ function connector(v: unknown): v is SystemConnector {
     label(v.name) &&
     typeof v.kind === 'string' &&
     ['header', 'socket', 'plug', 'terminal'].includes(v.kind) &&
+    (v.family === undefined || label(v.family)) &&
+    (v.pitchMm === undefined || (finite(v.pitchMm) && v.pitchMm > 0)) &&
     list(v.pins, 128, pin)
   )
 }
@@ -88,6 +94,7 @@ function cable(v: unknown): v is SystemCable {
     finite(v.lengthM) &&
     v.lengthM >= 0.001 &&
     v.lengthM <= 10000 &&
+    validCableOptions(v) &&
     WIRE_GAUGES.some((g) => g.awg === v.gaugeAwg)
   )
 }
@@ -105,13 +112,14 @@ export function readSystem(
   if (!list(raw.cables, 512, cable))
     return {
       ok: false,
-      reason: 'Invalid system cable. Check IDs, length, wire gauge and endpoints.',
+      reason:
+        'Invalid system cable. Check IDs, length, wire gauge, endpoints and electrical values.',
     }
   const boards: SystemBoard[] = []
   const combined: Pick<CircuitFile, 'nodes' | 'wires'> = { nodes: [], wires: [] }
   let pins = 0
   for (const item of raw.boards) {
-    if ('system' in item.circuit || item.circuit.version === 4)
+    if ('system' in item.circuit || item.circuit.version === 4 || item.circuit.version === 5)
       return { ok: false, reason: 'A system cannot contain another system.' }
     const parsed = readCircuit(item.circuit)
     if (!parsed.ok) return { ok: false, reason: `${item.name} — ${parsed.reason}` }
@@ -152,5 +160,26 @@ export function readSystem(
     wires: [...combined.wires, ...raw.cables],
   })
   if (size) return { ok: false, reason: `Combined system — ${size}` }
-  return { ok: true, system: { boards, cables: raw.cables } }
+  const system: SystemDesign = { boards, cables: raw.cables }
+  if (raw.scenarios !== undefined) {
+    if (!validScenarios(raw.scenarios))
+      return {
+        ok: false,
+        reason:
+          'Invalid system scenarios. Check the event times, ranges and sweep values. Use up to 8 scenarios and 8,000 steps including sweeps.',
+      }
+    system.scenarios = raw.scenarios
+  }
+  if (raw.assembly !== undefined) {
+    try {
+      system.assembly = readAssembly(raw.assembly, system)
+    } catch (error) {
+      return { ok: false, reason: String(error) }
+    }
+  }
+  return { ok: true, system }
+}
+
+export function needsSystemLab(design: SystemDesign) {
+  return design.assembly !== undefined || design.scenarios !== undefined || hasCableOptions(design)
 }

@@ -288,6 +288,10 @@ export const TRANSIENT_SUPPORTED_DEFINITIONS: ReadonlySet<string> = new Set([
   'reference_port', // an RF measurement port — a frequency-domain construct, an open in the time domain
 ])
 
+/** A scheduled two-terminal branch. The step hook can change the position
+ * or series resistance without losing capacitor, inductor or rotor history. */
+export type TimedContact = { from: string; to: string; ohms: number | 'open' }
+
 export type TransientOptions = {
   /** Explicit ground net id; overrides ground-port / type: ground auto-detection. */
   ground?: string
@@ -321,14 +325,25 @@ export type TransientOptions = {
    * mixed-signal driver uses it to advance the digital (logic-fidelity) sub-circuit one clock and stash
    * the voltage its outputs should drive onto the analog boundary nets this step. No-op when absent.
    */
-  onStepBegin?: (step: number, t: number, prevNodes: Map<string, number>) => void
+  onStepBegin?: (
+    step: number,
+    t: number,
+    prevNodes: Map<string, number>,
+    prevCurrents: Map<string, number>,
+  ) => void
   /**
-   * Co-simulation source override: consulted for each timed source before sourceVoltageAt. Returning a
+   * Co-simulation source override: consulted for each timed source with its native waveform. Returning a
    * number forces that source to the given voltage this step (the digital→analog video bridge — a
    * char-gen output driving the CRT grid through a real Thévenin source); undefined keeps the source's
    * own waveform. It only READS a value onStepBegin already computed, so it is safe inside the Newton loop.
    */
-  externalSourceV?: (sourceId: string) => number | undefined
+  externalSourceV?: (sourceId: string, waveformV: number) => number | undefined
+  /** Replace selected passive links (including relay coil and throws) with a fixed set
+   * of branch rows. Positions and loads are held constant during each Newton solve. */
+  contacts?: ReadonlyMap<string, readonly TimedContact[]>
+  windingOhms?: (id: string) => number | undefined
+  motorLoadNm?: (id: string) => number | undefined
+  onMotorSpeed?: (id: string, omegaRadS: number) => void
   /**
    * The absolute time (`performance.now` clock) this run must stop by — see solver-budget.ts. A march
    * is (steps × Newton iterations × matrix solves) and the caller picks the step count, so nothing but
@@ -395,6 +410,7 @@ export type TransientResult = {
 
 /** A power source resolved for the time loop: V(t) = dcOffset + amplitude·sin(2πft). */
 type TimedSource = {
+  contact?: TimedContact
   /** The instance + its two terminal names — current recording's identity.
       The MNA auxiliary variable IS this element's branch current (termP→termN). */
   id: string
@@ -2450,6 +2466,15 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
     rBottom: number
   }[] = []
   for (const inst of world.instances.values()) {
+    const contacts = options.contacts?.get(inst.id)
+    if (contacts) {
+      for (const contact of contacts) {
+        const src = resolveShort(inst, nodeIndex, contact.from, contact.to, 0)
+        if (src) sources.push({ ...src, contact })
+        else coverage.skip(`Skipped contact on '${inst.id}' (missing terminal connects)`)
+      }
+      continue
+    }
     if (
       inst.definition === 'resistor' ||
       inst.definition === 'thermistor' ||
@@ -2834,6 +2859,8 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
   // it across steps — any of these means "not constant". (An over-eager guess is caught by the session's
   // residual check and simply re-factors, so this only needs to be a sound approximation of "linear".)
   const constantMatrix =
+    !options.contacts?.size &&
+    !options.windingOhms &&
     diodes.length === 0 &&
     tunnelDiodes.length === 0 &&
     shockleyDiodes.length === 0 &&
@@ -2858,6 +2885,7 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
     const b = zerosVector(size)
 
     for (const inst of world.instances.values()) {
+      if (options.contacts?.has(inst.id)) continue
       // A thermistor stamps as a resistor at its Beta-law resistance (written by
       // the electro-thermal loop for this temperature). A photoresistor stamps as
       // a resistor at its light-law resistance (stampResistor reads ldrResistance).
@@ -2885,8 +2913,15 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
     for (let s = 0; s < S; s++) {
       // biome-ignore lint/style/noNonNullAssertion: s is bound by S
       const src = sources[s]!
-      const overrideV = options.externalSourceV?.(src.id)
-      stampTimedSource(src, overrideV ?? sourceVoltageAt(src, t), N + s, M, b)
+      if (src.contact?.ohms === 'open') {
+        // I = 0 with no constraint on V. Keep the same row indices when a
+        // contact opens, without introducing an arbitrary leakage resistor.
+        M.set([N + s, N + s], 1)
+        continue
+      }
+      if (src.contact) src.rInternal = src.contact.ohms
+      const waveformV = sourceVoltageAt(src, t)
+      stampTimedSource(src, options.externalSourceV?.(src.id, waveformV) ?? waveformV, N + s, M, b)
     }
     // Each CCCS: its 0 V control-current sense (an aux branch at N+S+i) plus the f·I_c
     // output coupling — time-independent, so the same DC stamp serves at every step.
@@ -3070,7 +3105,11 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
     // Dependent sources: a VCCS sources g·V_control out of output_positive; a CCCS sources
     // f·I_c, where I_c is its sense aux current at N+S+i.
     for (const inst of world.instances.values()) {
-      if (inst.definition === 'switch_spdt' && spdtOpenThrow(inst)) {
+      if (
+        inst.definition === 'switch_spdt' &&
+        !options.contacts?.has(inst.id) &&
+        spdtOpenThrow(inst)
+      ) {
         for (const c of inst.connects ?? []) into.set(`${inst.id}/${c.terminal}`, 0)
       }
       if (LIGHT_CURRENT_DEFINITIONS.has(inst.definition)) {
@@ -3434,6 +3473,9 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
   // its per-terminal currents (computed from the still-old histories), then
   // refresh the companion histories.
   const steps = Math.round(duration / dt)
+  const windingOhms = options.windingOhms
+    ? new Map(inductors.map((i) => [i.id, i.windingOhms]))
+    : undefined
   for (let k = 1; k <= steps; k++) {
     // Out of time. The steps that DID solve are real physics and are handed back, but the status and
     // the note say the sweep is truncated — an instrument must not draw a partial run as a whole one.
@@ -3450,7 +3492,12 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
       }
     }
     const t = k * dt
-    options.onStepBegin?.(k, t, series[series.length - 1]?.nodes ?? new Map<string, number>())
+    const previous = series[series.length - 1]
+    options.onStepBegin?.(k, t, previous?.nodes ?? new Map(), previous?.currents ?? new Map())
+    if (windingOhms)
+      for (const ind of inductors)
+        ind.windingOhms =
+          options.windingOhms?.(ind.id) ?? windingOhms.get(ind.id) ?? ind.windingOhms
     let solved = solveConverged('step', t)
     // Stiff step — retry hard before giving up (see stepRetryMaxIter).
     if (solved === 'no-convergence') solved = solveConverged('step', t, stepRetryMaxIter)
@@ -3548,10 +3595,11 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
         motor.motorConstant,
         motor.viscousFriction,
         motor.rotorInertia,
-        motor.loadTorque,
+        options.motorLoadNm?.(motor.id) ?? motor.loadTorque,
         dt,
       )
       motor.iPrev = amps
+      options.onMotorSpeed?.(motor.id, motor.omega)
     }
     for (const m of dqMotors) {
       // Commit the converged step: fluxes + i₀ from the solved port voltage, the developed

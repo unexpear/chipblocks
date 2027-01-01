@@ -2,6 +2,7 @@ import {
   CIRCUIT_FILE_FORMAT,
   CIRCUIT_WITH_BLOCK_CHECKS_VERSION,
   CIRCUIT_WITH_BOARD_VERSION,
+  CIRCUIT_WITH_SYSTEM_LAB_VERSION,
   CIRCUIT_WITH_SYSTEM_VERSION,
   type CircuitFile,
   deserializeCircuit,
@@ -27,6 +28,7 @@ export const USER_TEMPLATES_VERSION = 1
 const TEMPLATES_WITH_BLOCK_CHECKS_VERSION = 2
 const TEMPLATES_WITH_BOARD_VERSION = 3
 const TEMPLATES_WITH_SYSTEM_VERSION = 4
+const TEMPLATES_WITH_SYSTEM_LAB_VERSION = 5
 
 export type UserTemplate = {
   id: string
@@ -46,6 +48,7 @@ export type UserTemplatesFile = {
     | typeof TEMPLATES_WITH_BLOCK_CHECKS_VERSION
     | typeof TEMPLATES_WITH_BOARD_VERSION
     | typeof TEMPLATES_WITH_SYSTEM_VERSION
+    | typeof TEMPLATES_WITH_SYSTEM_LAB_VERSION
   templates: UserTemplate[]
 }
 
@@ -53,13 +56,15 @@ export type UserTemplatesFile = {
 export function serializeUserTemplates(templates: readonly UserTemplate[]): string {
   const file: UserTemplatesFile = {
     format: USER_TEMPLATES_FORMAT,
-    version: templates.some((t) => t.circuit.version === CIRCUIT_WITH_SYSTEM_VERSION)
-      ? TEMPLATES_WITH_SYSTEM_VERSION
-      : templates.some((t) => t.circuit.version === CIRCUIT_WITH_BOARD_VERSION)
-        ? TEMPLATES_WITH_BOARD_VERSION
-        : templates.some((t) => t.circuit.version === CIRCUIT_WITH_BLOCK_CHECKS_VERSION)
-          ? TEMPLATES_WITH_BLOCK_CHECKS_VERSION
-          : USER_TEMPLATES_VERSION,
+    version: templates.some((t) => t.circuit.version === CIRCUIT_WITH_SYSTEM_LAB_VERSION)
+      ? TEMPLATES_WITH_SYSTEM_LAB_VERSION
+      : templates.some((t) => t.circuit.version === CIRCUIT_WITH_SYSTEM_VERSION)
+        ? TEMPLATES_WITH_SYSTEM_VERSION
+        : templates.some((t) => t.circuit.version === CIRCUIT_WITH_BOARD_VERSION)
+          ? TEMPLATES_WITH_BOARD_VERSION
+          : templates.some((t) => t.circuit.version === CIRCUIT_WITH_BLOCK_CHECKS_VERSION)
+            ? TEMPLATES_WITH_BLOCK_CHECKS_VERSION
+            : USER_TEMPLATES_VERSION,
     templates: [...templates],
   }
   return JSON.stringify(file, null, 2)
@@ -121,11 +126,12 @@ export function deserializeUserTemplates(
     file.version !== USER_TEMPLATES_VERSION &&
     file.version !== TEMPLATES_WITH_BLOCK_CHECKS_VERSION &&
     file.version !== TEMPLATES_WITH_BOARD_VERSION &&
-    file.version !== TEMPLATES_WITH_SYSTEM_VERSION
+    file.version !== TEMPLATES_WITH_SYSTEM_VERSION &&
+    file.version !== TEMPLATES_WITH_SYSTEM_LAB_VERSION
   ) {
     return {
       ok: false,
-      reason: `Unsupported templates-library version ${String(file.version)} (this build reads versions 1 through 4).`,
+      reason: `Unsupported templates-library version ${String(file.version)} (this build reads versions 1 through 5).`,
     }
   }
   const protectBoards = file.version >= TEMPLATES_WITH_BOARD_VERSION && intent === 'rewrite'

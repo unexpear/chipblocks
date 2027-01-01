@@ -558,6 +558,18 @@
   border-left: 2px solid var(--sys-border);
   padding-left: 12px;
 }
+.sys-extra {
+  padding: 10px;
+  border: 1px solid var(--sys-border);
+  border-radius: 6px;
+}
+.sys-extra summary {
+  color: var(--sys-teal);
+  cursor: pointer;
+}
+.sys-extra > :not(summary) {
+  margin-top: 10px;
+}
 .sys-details button.sys-diagnostic {
   text-align: left;
   white-space: normal;

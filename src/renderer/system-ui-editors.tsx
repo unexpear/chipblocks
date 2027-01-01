@@ -1,6 +1,7 @@
 import { useCallback, useContext, useState } from 'react'
 import { parseProvisionalFootprintId } from './footprint.ts'
 import { availablePins } from './system-boards.ts'
+import { pairedReturn } from './system-cables.ts'
 import { SystemFieldContext } from './system-fields.ts'
 import {
   type Endpoint,
@@ -18,12 +19,13 @@ import { WIRE_GAUGES } from './wire-length.ts'
 
 // Text and numeric edits form a single undo step on commit. Keep the incomplete
 // draft local so a keystroke can never put e.g. a NaN length into the document.
-function Field({
+export function Field({
   label,
   value,
   commit,
   min,
   max,
+  step = 'any',
   optional = false,
   testId,
 }: {
@@ -32,6 +34,7 @@ function Field({
   commit: (v: string) => void
   min?: number
   max?: number
+  step?: number | 'any'
   optional?: boolean
   testId?: string
 }) {
@@ -53,7 +56,9 @@ function Field({
         onInput={(e) => {
           const input = e.currentTarget
           input.setCustomValidity(
-            !numeric && !input.value.trim() ? 'Enter a name or press Escape to cancel.' : '',
+            !numeric && !optional && !input.value.trim()
+              ? 'Enter a name or press Escape to cancel.'
+              : '',
           )
           track?.(input, !input.validity.valid || input.value.trim() !== initial)
         }}
@@ -64,7 +69,7 @@ function Field({
         max={max}
         maxLength={128}
         required={!optional}
-        step="any"
+        step={step}
         placeholder={optional ? 'Unset' : undefined}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
@@ -86,7 +91,9 @@ function Field({
             return
           }
           track?.(input, false)
-          input.value = v
+          // The new key installs the accepted value. A rejected edit must
+          // leave the original value visible even when validation spans fields.
+          input.value = initial
           if (v !== initial) commit(v)
         }}
       />
@@ -95,19 +102,45 @@ function Field({
 }
 
 type EditorProps = Pick<SystemWorkspaceProps, 'design' | 'analysis' | 'onChange'>
+
+function withOptional<T extends object, K extends keyof T>(
+  item: T,
+  key: K,
+  value: T[K] | undefined,
+) {
+  const next = { ...item }
+  if (value === undefined) delete next[key]
+  else next[key] = value
+  return next
+}
+
 export function CableEditor({
   design,
   analysis,
   onChange,
   cable,
 }: EditorProps & { cable: SystemCable }) {
-  const update = (patch: Partial<SystemCable>) =>
+  const replace = (next: SystemCable) =>
     onChange({
       ...design,
-      cables: design.cables.map((c) => (c.id === cable.id ? { ...c, ...patch } : c)),
+      cables: design.cables.map((c) => (c.id === cable.id ? next : c)),
     })
+  const update = (patch: Partial<SystemCable>) => replace({ ...cable, ...patch })
   const flipped = reversePlug(design, cable)
   const values = analysis.cables.get(cable.id)
+  const returns = design.cables.filter((c) => pairedReturn(design, cable, c))
+  const electrical = (
+    key: 'contactOhm' | 'maxCurrentA' | 'thermalCPerW' | 'inductanceH' | 'capacitanceF',
+    label: string,
+  ) => (
+    <Field
+      label={label}
+      value={cable[key]}
+      optional
+      min={key === 'contactOhm' ? 0 : Number.MIN_VALUE}
+      commit={(v) => replace(withOptional(cable, key, v ? Number(v) : undefined))}
+    />
+  )
   const ends = design.boards.flatMap((b) =>
     b.connectors.flatMap((c) =>
       c.pins.map((p) => ({ boardId: b.id, connectorId: c.id, pinId: p.id })),
@@ -205,7 +238,63 @@ export function CableEditor({
         <span>
           Drop<code>{reading(values?.dropV, 'V')}</code>
         </span>
+        <span>
+          Loss<code>{reading(values?.lossW, 'W')}</code>
+        </span>
+        <span>
+          Rise<code>{reading(values?.riseC, '°C')}</code>
+        </span>
+        <span>
+          Rating<code>{reading(cable.maxCurrentA, 'A')}</code>
+        </span>
       </div>
+      <details className="sys-extra">
+        <summary>Contacts, heat and timing</summary>
+        <p>
+          Use values for the whole lead, including both contacts. Blank fields omit the effect or
+          check.
+        </p>
+        <div className="sys-pair">
+          {electrical('contactOhm', 'Contacts (Ω)')}
+          {electrical('maxCurrentA', 'Current limit (A)')}
+        </div>
+        {electrical('thermalCPerW', 'Thermal resistance (°C/W)')}
+        <p>
+          Rise estimates steady heating at the DC current. Copper resistance stays at its 20 °C
+          value.
+        </p>
+        <div className="sys-pair">
+          {electrical('inductanceH', 'Series L (H)')}
+          {electrical('capacitanceF', 'Shunt C (F)')}
+        </div>
+        <label>
+          Return for C
+          <select
+            value={cable.capacitanceReturnId ?? ''}
+            data-issue={
+              !!cable.capacitanceF && !returns.some((c) => c.id === cable.capacitanceReturnId)
+            }
+            onChange={(e) =>
+              replace(withOptional(cable, 'capacitanceReturnId', e.target.value || undefined))
+            }
+          >
+            <option value="">Choose a return</option>
+            {cable.capacitanceReturnId &&
+              !returns.some((c) => c.id === cable.capacitanceReturnId) && (
+                <option value={cable.capacitanceReturnId}>Missing return</option>
+              )}
+            {returns.map((c) => (
+              <option key={c.id} value={c.id}>
+                W{design.cables.indexOf(c) + 1} · {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p>
+          Time simulation adds series inductance and capacitance to the selected return at the To
+          end. Use scientific notation such as 1e-6 H for 1 µH.
+        </p>
+      </details>
       {flipped ? (
         <p>
           Reverse the pin order at {endpointTitle(design, cable.to).split(' · ')[0]}. This changes
@@ -320,6 +409,15 @@ function PinEditor({
           }}
         />
       </div>
+      <Field
+        label="Rail or return domain"
+        value={pin.domain}
+        optional
+        commit={(v) => update(withOptional(pin, 'domain', v || undefined))}
+      />
+      <p>
+        Give pins on the same rail the same domain. A wire joining different names fails checks.
+      </p>
       <div className="sys-actions">
         <label>
           <input
@@ -339,6 +437,7 @@ function PinEditor({
 
 export function BoardEditor({
   design,
+  analysis,
   onChange,
   board,
   onOpen,
@@ -357,6 +456,7 @@ export function BoardEditor({
   const [activePin, setActivePin] = useState(initialPin?.pinId ?? '')
   const [target, setTarget] = useState('')
   const connector = board.connectors.find((c) => c.id === active) ?? board.connectors[0]
+  const reference = design.boards.find((b) => b.id === analysis.domains?.get(board.id))
   const pin = connector?.pins.find((p) => p.id === activePin) ?? connector?.pins[0]
   const targets = availablePins(board)
   const padKey = (pin: PinTarget) => JSON.stringify([pin.partId, pin.pad])
@@ -371,13 +471,16 @@ export function BoardEditor({
         ? design.cables.filter((c) => !remove(c.from) && !remove(c.to))
         : design.cables,
     })
-  const update = (patch: Partial<SystemConnector>, remove?: (end: Endpoint) => boolean) =>
+  const replace = (next: SystemConnector, remove?: (end: Endpoint) => boolean) =>
     change(
       {
-        connectors: board.connectors.map((c) => (c.id === connector?.id ? { ...c, ...patch } : c)),
+        connectors: board.connectors.map((c) => (c.id === next.id ? next : c)),
       },
       remove,
     )
+  const update = (patch: Partial<SystemConnector>, remove?: (end: Endpoint) => boolean) => {
+    if (connector) replace({ ...connector, ...patch }, remove)
+  }
   const duplicate = () => {
     const copy = {
       ...board,
@@ -400,6 +503,7 @@ export function BoardEditor({
   return (
     <>
       <Field label="Board name" value={board.name} commit={(name) => change({ name })} />
+      {reference && <p>Voltages relative to {reference.name} ground.</p>}
       <div className="sys-actions">
         <button
           type="button"
@@ -484,6 +588,29 @@ export function BoardEditor({
               </select>
             </label>
           </div>
+          <details className="sys-extra">
+            <summary>Connector compatibility</summary>
+            <div className="sys-pair">
+              <Field
+                label="Family"
+                optional
+                value={connector.family}
+                commit={(v) => replace(withOptional(connector, 'family', v || undefined))}
+              />
+              <Field
+                label="Pitch (mm)"
+                optional
+                min={Number.MIN_VALUE}
+                value={connector.pitchMm}
+                commit={(v) =>
+                  replace(withOptional(connector, 'pitchMm', v ? Number(v) : undefined))
+                }
+              />
+            </div>
+            <p>
+              Checks compare declared values at both ends. Bare leads at terminals bypass matching.
+            </p>
+          </details>
           <div className="sys-actions">
             {connector.pins.map((p) => (
               <button
