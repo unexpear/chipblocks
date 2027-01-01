@@ -1,0 +1,74 @@
+{
+  "name": "electron-motor",
+  "title": "Save the system recording setup and physical assembly, reopen it and export the validated boards",
+  "targets": ["electron"],
+  "covers": ["start", "systemWorkspace"],
+  "viewport": { "width": 1400, "height": 900 },
+  "steps": [
+    {
+      "id": "save-scenario",
+      "title": "Save the four board snapshots with torque, timing checks and cable bends",
+      "screen": "systemWorkspace",
+      "do": [
+        { "open": "start" },
+        { "click": "start.system" },
+        { "click": { "role": "button", "name": "Motor controller", "exact": true } },
+        { "click": "start.createProject" },
+        { "waitReady": "systemWorkspace" },
+        { "dialog": { "save": "{files}/Motor.chipblocks" } },
+        { "click": "systemWorkspace.save" }
+      ],
+      "expect": [
+        {
+          "type": "file",
+          "path": "{files}/Motor.chipblocks",
+          "json": [
+            { "at": "version", "eq": 5 },
+            { "at": "system.scenarios[0].events[1].kind", "eq": "torque" },
+            { "at": "system.scenarios[0].checks[1].mode", "eq": "rise" },
+            { "at": "system.assembly.routes[0].cableId", "eq": "power" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "open-scenario",
+      "title": "A fresh desktop session replays the saved tests",
+      "screen": "systemWorkspace",
+      "do": [
+        { "relaunch": true },
+        { "open": "start" },
+        { "click": "start.myProjects" },
+        { "dialog": { "open": "{files}/Motor.chipblocks" } },
+        { "click": "start.openSaved" },
+        { "waitReady": "systemWorkspace" },
+        { "click": { "testid": "system-simulate" } },
+        { "click": { "testid": "system-lab-tests" } }
+      ],
+      "expect": [
+        { "type": "text", "sel": { "testid": "system-test-outcome" }, "matches": "4 of 4 passed" },
+        { "type": "enabled", "sel": "systemWorkspace.export" }
+      ]
+    },
+    {
+      "id": "export-motor",
+      "title": "The checked archive includes the sensor board, motor and sensor wiring, fit and test reports",
+      "screen": "systemWorkspace",
+      "do": [{ "dialog": { "save": "{out}/Motor.zip" } }, { "click": "systemWorkspace.export" }],
+      "expect": [
+        {
+          "type": "zip",
+          "path": "{out}/Motor.zip",
+          "noEmptyEntries": true,
+          "entries": [
+            { "nameRe": "^system-tests[.]txt$", "contains": "4 of 4 checks passed" },
+            { "nameRe": "^assembly-fit[.]txt$" },
+            { "nameRe": "^cut-list[.]csv$", "contains": "Switched feed" },
+            { "nameRe": "^connector-pins[.]csv$", "contains": "Sense" },
+            { "nameRe": "^boards/B4[.]zip$", "startsRe": "^PK", "contains": "STATUS: PASS" }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,4 +1,7 @@
 import { useState } from 'react'
+import { SystemAcView } from './system-ac-view.tsx'
+import { SystemAssembly } from './system-assembly-view.tsx'
+import { SystemLab } from './system-lab.tsx'
 import {
   type Endpoint,
   endpointKey,
@@ -7,6 +10,7 @@ import {
   type SystemDesign,
   type SystemDiagnostic,
 } from './system-model.ts'
+import type { scenarioReport } from './system-scenarios.ts'
 import { cableAt, endpointTitle, reading } from './system-ui.ts'
 import { SystemCanvas } from './system-ui-canvas.tsx'
 import { BoardEditor, CableEditor } from './system-ui-editors.tsx'
@@ -29,6 +33,7 @@ export type SystemWorkspaceProps = {
   saving: boolean
   onExport: () => void
   exportNote: string | null
+  report?: ReturnType<typeof scenarioReport>
   exportProblems: string[]
   canUndo: boolean
   canRedo: boolean
@@ -42,6 +47,7 @@ export function SystemWorkspace(props: SystemWorkspaceProps) {
   const { design, analysis, availableBoards, onChange, exportProblems } = props
   const { boards, cables } = design
   const [panel, setPanel] = useState<Panel>('Board')
+  const [view, setView] = useState<'Wiring' | 'Simulate' | 'AC' | '3D fit'>('Wiring')
   const [boardId, setBoardId] = useState('')
   const [wireId, setWireId] = useState('')
   const [first, setFirst] = useState<Endpoint>()
@@ -135,6 +141,24 @@ export function SystemWorkspace(props: SystemWorkspaceProps) {
             <h1>{props.name}</h1>
           </div>
         </div>
+        {board && (
+          <nav className="sys-actions sys-modes" aria-label="System views">
+            {(['Wiring', 'Simulate', 'AC', '3D fit'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                data-testid={`system-${mode.split(' ')[0]?.toLowerCase()}`}
+                aria-pressed={view === mode}
+                onClick={() => {
+                  setFirst(undefined)
+                  setView(mode)
+                }}
+              >
+                {mode}
+              </button>
+            ))}
+          </nav>
+        )}
         <div className="sys-actions">
           <button
             type="button"
@@ -179,229 +203,246 @@ export function SystemWorkspace(props: SystemWorkspaceProps) {
           {props.exportNote}
         </div>
       )}
-      <div className="sys-body">
-        <main>
-          <div className="sys-tools">
-            {source ? (
-              <div className="sys-actions">
-                <select
-                  aria-label="Open board tabs"
-                  data-testid="system-source"
-                  value={source.tabId}
-                  onChange={(e) => setTabId(e.target.value)}
-                >
-                  {availableBoards.map((tab) => (
-                    <option key={tab.tabId} value={tab.tabId}>
-                      {tab.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  data-testid="system-add-board"
-                  disabled={boards.length >= 32}
-                  onClick={() => {
-                    props.onAdd(source.tabId)
-                    setFirst(undefined)
-                  }}
-                >
-                  + Add board
-                </button>
-              </div>
-            ) : (
-              <span>Open a board tab to add it here.</span>
-            )}
-            {board && (
-              <button
-                type="button"
-                data-testid="system-checks"
-                className="sys-status"
-                data-issue={
-                  issues.length > 0 || analysis.status !== 'solved' || exportProblems.length > 0
-                }
-                onClick={() => setPanel('Checks')}
-              >
-                {status} ·{' '}
-                {issues.length
-                  ? `${issues.length} issue${issues.length === 1 ? '' : 's'}`
-                  : exportProblems.length
-                    ? 'Check export'
-                    : 'Checks'}
-              </button>
-            )}
-          </div>
-          {board ? (
-            <>
-              <SystemCanvas
-                key={boards.length}
-                design={design}
-                analysis={analysis}
-                boardId={current === 'Board' ? board.id : undefined}
-                cableId={current === 'Wire' ? cable?.id : undefined}
-                pending={pending}
-                onSelect={select}
-                onWire={inspect}
-                onPin={pin}
-                onMove={(next) =>
-                  onChange({ ...design, boards: boards.map((b) => (b.id === next.id ? next : b)) })
-                }
-                onCancel={() => setFirst(undefined)}
-              />
-              <div className="sys-hint" aria-live="polite">
-                {cables.length >= 512 ? (
-                  '512 wires connected. Remove one to add another.'
-                ) : pending ? (
-                  <>
-                    <strong>{endpointTitle(design, pending)}</strong> · Choose a pin on another
-                    board.{' '}
-                    <button type="button" onClick={() => setFirst(undefined)}>
-                      Cancel
-                    </button>
-                  </>
-                ) : terminal ? (
-                  'Select pins on different boards. A terminal can take multiple wires.'
-                ) : (
-                  'Connect two free pins on different boards. Select a wire to inspect it.'
-                )}
-              </div>
-              <section className="sys-table" aria-label="Wires">
-                <div className="sys-columns">
-                  <span>Wires · {cables.length}</span>
-                  <span>From</span>
-                  <span>To</span>
-                  <span>Current</span>
-                  <span>Drop</span>
-                </div>
-                {!cables.length && <p>Connected wires and DC readings will appear here.</p>}
-                {cables.map((c) => {
-                  const values = analysis.cables.get(c.id)
-                  const from = endpointTitle(design, c.from),
-                    to = endpointTitle(design, c.to)
-                  return (
-                    <button
-                      type="button"
-                      className="sys-columns"
-                      data-testid="system-cable"
-                      key={c.id}
-                      data-cable-id={c.id}
-                      onClick={() => inspect(c.id)}
-                      data-issue={issues.some((d) => d.cableId === c.id)}
-                      aria-pressed={current === 'Wire' && cable === c}
-                      title={`${c.name} · ${c.kind} · ${from} → ${to} · ${c.lengthM} m / ${c.gaugeAwg} AWG`}
-                    >
-                      <strong>{c.name}</strong>
-                      <span>{from}</span>
-                      <span>{to}</span>
-                      <code>{reading(values?.currentA, 'A')}</code>
-                      <code>{reading(values?.dropV, 'V')}</code>
-                    </button>
-                  )
-                })}
-              </section>
-            </>
-          ) : (
-            <div className="sys-empty">
-              <div>
-                <small>System workspace</small>
-                <h2>Wire boards together</h2>
-                <p>
-                  Add a snapshot from an open board tab. Expose its pads as connector pins, then
-                  connect boards and check the voltage at each end.
-                </p>
-                <button
-                  type="button"
-                  data-testid="system-demo"
-                  className="sys-primary"
-                  onClick={props.onDemo}
-                >
-                  Try the two-board example
-                </button>
-              </div>
-            </div>
-          )}
-        </main>
-        {board && (
-          <aside>
-            <nav aria-label="System inspector">
-              {(['Board', 'Wire', 'Checks'] as const).map((tab) => (
-                <button
-                  type="button"
-                  key={tab}
-                  aria-pressed={current === tab}
-                  disabled={tab === 'Wire' && !cable}
-                  onClick={() => setPanel(tab)}
-                >
-                  {tab}
-                  {tab === 'Checks' && issues.length ? ` (${issues.length})` : ''}
-                </button>
-              ))}
-            </nav>
-            <div className="sys-details" key={current}>
-              {current === 'Board' && (
-                <>
+      {board && view === 'AC' ? (
+        <SystemAcView design={design} analysis={analysis} />
+      ) : board && view === '3D fit' ? (
+        <SystemAssembly design={design} onChange={onChange} onOpen={props.onOpen} />
+      ) : board && view === 'Simulate' ? (
+        <SystemLab
+          {...props}
+          onLocate={(d) => {
+            locate(d)
+            setView('Wiring')
+          }}
+        />
+      ) : (
+        <div className="sys-body">
+          <main>
+            <div className="sys-tools">
+              {source ? (
+                <div className="sys-actions">
                   <select
-                    aria-label="Inspect board"
-                    value={board.id}
-                    onChange={(e) => select(e.target.value)}
+                    aria-label="Open board tabs"
+                    data-testid="system-source"
+                    value={source.tabId}
+                    onChange={(e) => setTabId(e.target.value)}
                   >
-                    {boards.map((b, i) => (
-                      <option key={b.id} value={b.id}>
-                        {i + 1} · {b.name} / Rev {b.revision}
+                    {availableBoards.map((tab) => (
+                      <option key={tab.tabId} value={tab.tabId}>
+                        {tab.name}
                       </option>
                     ))}
                   </select>
-                  <BoardEditor
-                    key={initialPin ? endpointKey(initialPin) : board.id}
-                    initialPin={initialPin}
-                    {...props}
-                    board={board}
-                    source={source}
-                    onSelect={select}
-                  />
-                </>
+                  <button
+                    type="button"
+                    data-testid="system-add-board"
+                    disabled={boards.length >= 32}
+                    onClick={() => {
+                      props.onAdd(source.tabId)
+                      setFirst(undefined)
+                    }}
+                  >
+                    + Add board
+                  </button>
+                </div>
+              ) : (
+                <span>Open a board tab to add it here.</span>
               )}
-              {current === 'Wire' && cable && (
-                <CableEditor key={cable.id} {...props} cable={cable} />
-              )}
-              {current === 'Checks' && (
-                <>
-                  <h2>{status}</h2>
-                  {!issues.length && analysis.status === 'solved' && (
-                    <p>No system wiring issues found.</p>
-                  )}
-                  {issues.map((d) => (
-                    <button
-                      type="button"
-                      key={JSON.stringify(d)}
-                      className="sys-diagnostic"
-                      data-testid="system-diagnostic"
-                      data-severity={d.severity}
-                      disabled={!d.boardId && !d.endpoint && !d.cableId}
-                      onClick={() => locate(d)}
-                    >
-                      <strong>{d.severity}</strong>
-                      {d.message}
-                    </button>
-                  ))}
-                  <h3>Supply power</h3>
-                  {boards.map((b) => (
-                    <div className="sys-supply" key={b.id}>
-                      {b.name}
-                      <code>{reading(analysis.supplyWatts.get(b.id), 'W')}</code>
-                    </div>
-                  ))}
-                  <h3>Assembly export</h3>
-                  {exportProblems.length ? (
-                    [...new Set(exportProblems)].map((problem) => <p key={problem}>{problem}</p>)
-                  ) : (
-                    <p>Ready to export.</p>
-                  )}
-                </>
+              {board && (
+                <button
+                  type="button"
+                  data-testid="system-checks"
+                  className="sys-status"
+                  data-issue={
+                    issues.length > 0 || analysis.status !== 'solved' || exportProblems.length > 0
+                  }
+                  onClick={() => setPanel('Checks')}
+                >
+                  {status} ·{' '}
+                  {issues.length
+                    ? `${issues.length} issue${issues.length === 1 ? '' : 's'}`
+                    : exportProblems.length
+                      ? 'Check export'
+                      : 'Checks'}
+                </button>
               )}
             </div>
-          </aside>
-        )}
-      </div>
+            {board ? (
+              <>
+                <SystemCanvas
+                  key={boards.length}
+                  design={design}
+                  analysis={analysis}
+                  boardId={current === 'Board' ? board.id : undefined}
+                  cableId={current === 'Wire' ? cable?.id : undefined}
+                  pending={pending}
+                  onSelect={select}
+                  onWire={inspect}
+                  onPin={pin}
+                  onMove={(next) =>
+                    onChange({
+                      ...design,
+                      boards: boards.map((b) => (b.id === next.id ? next : b)),
+                    })
+                  }
+                  onCancel={() => setFirst(undefined)}
+                />
+                <div className="sys-hint" aria-live="polite">
+                  {cables.length >= 512 ? (
+                    '512 wires connected. Remove one to add another.'
+                  ) : pending ? (
+                    <>
+                      <strong>{endpointTitle(design, pending)}</strong> · Choose a pin on another
+                      board.{' '}
+                      <button type="button" onClick={() => setFirst(undefined)}>
+                        Cancel
+                      </button>
+                    </>
+                  ) : terminal ? (
+                    'Select pins on different boards. A terminal can take multiple wires.'
+                  ) : (
+                    'Connect two free pins on different boards. Select a wire to inspect it.'
+                  )}
+                </div>
+                <section className="sys-table" aria-label="Wires">
+                  <div className="sys-columns">
+                    <span>Wires · {cables.length}</span>
+                    <span>From</span>
+                    <span>To</span>
+                    <span>Current</span>
+                    <span>Drop</span>
+                  </div>
+                  {!cables.length && <p>Connected wires and DC readings will appear here.</p>}
+                  {cables.map((c) => {
+                    const values = analysis.cables.get(c.id)
+                    const from = endpointTitle(design, c.from),
+                      to = endpointTitle(design, c.to)
+                    return (
+                      <button
+                        type="button"
+                        className="sys-columns"
+                        data-testid="system-cable"
+                        key={c.id}
+                        data-cable-id={c.id}
+                        onClick={() => inspect(c.id)}
+                        data-issue={issues.some((d) => d.cableId === c.id)}
+                        aria-pressed={current === 'Wire' && cable === c}
+                        title={`${c.name} · ${c.kind} · ${from} → ${to} · ${c.lengthM} m / ${c.gaugeAwg} AWG`}
+                      >
+                        <strong>{c.name}</strong>
+                        <span>{from}</span>
+                        <span>{to}</span>
+                        <code>{reading(values?.currentA, 'A')}</code>
+                        <code>{reading(values?.dropV, 'V')}</code>
+                      </button>
+                    )
+                  })}
+                </section>
+              </>
+            ) : (
+              <div className="sys-empty">
+                <div>
+                  <small>System workspace</small>
+                  <h2>Wire boards together</h2>
+                  <p>
+                    Add a snapshot from an open board tab. Expose its pads as connector pins, then
+                    connect boards and check the voltage at each end.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="system-demo"
+                    className="sys-primary"
+                    onClick={props.onDemo}
+                  >
+                    Try the two-board example
+                  </button>
+                </div>
+              </div>
+            )}
+          </main>
+          {board && (
+            <aside>
+              <nav aria-label="System inspector">
+                {(['Board', 'Wire', 'Checks'] as const).map((tab) => (
+                  <button
+                    type="button"
+                    key={tab}
+                    aria-pressed={current === tab}
+                    disabled={tab === 'Wire' && !cable}
+                    onClick={() => setPanel(tab)}
+                  >
+                    {tab}
+                    {tab === 'Checks' && issues.length ? ` (${issues.length})` : ''}
+                  </button>
+                ))}
+              </nav>
+              <div className="sys-details" key={current}>
+                {current === 'Board' && (
+                  <>
+                    <select
+                      aria-label="Inspect board"
+                      value={board.id}
+                      onChange={(e) => select(e.target.value)}
+                    >
+                      {boards.map((b, i) => (
+                        <option key={b.id} value={b.id}>
+                          {i + 1} · {b.name} / Rev {b.revision}
+                        </option>
+                      ))}
+                    </select>
+                    <BoardEditor
+                      key={initialPin ? endpointKey(initialPin) : board.id}
+                      initialPin={initialPin}
+                      {...props}
+                      board={board}
+                      source={source}
+                      onSelect={select}
+                    />
+                  </>
+                )}
+                {current === 'Wire' && cable && (
+                  <CableEditor key={cable.id} {...props} cable={cable} />
+                )}
+                {current === 'Checks' && (
+                  <>
+                    <h2>{status}</h2>
+                    {!issues.length && analysis.status === 'solved' && (
+                      <p>No system wiring issues found.</p>
+                    )}
+                    {issues.map((d) => (
+                      <button
+                        type="button"
+                        key={JSON.stringify(d)}
+                        className="sys-diagnostic"
+                        data-testid="system-diagnostic"
+                        data-severity={d.severity}
+                        disabled={!d.boardId && !d.endpoint && !d.cableId}
+                        onClick={() => locate(d)}
+                      >
+                        <strong>{d.severity}</strong>
+                        {d.message}
+                      </button>
+                    ))}
+                    <h3>Supply power</h3>
+                    {boards.map((b) => (
+                      <div className="sys-supply" key={b.id}>
+                        {b.name}
+                        <code>{reading(analysis.supplyWatts.get(b.id), 'W')}</code>
+                      </div>
+                    ))}
+                    <h3>Assembly export</h3>
+                    {exportProblems.length ? (
+                      [...new Set(exportProblems)].map((problem) => <p key={problem}>{problem}</p>)
+                    ) : (
+                      <p>Ready to export.</p>
+                    )}
+                  </>
+                )}
+              </div>
+            </aside>
+          )}
+        </div>
+      )}
     </div>
   )
 }

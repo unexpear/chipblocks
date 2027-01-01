@@ -10,6 +10,7 @@ import {
 } from './recent-projects.ts'
 import { DeviceGlyph } from './symbols.tsx'
 import { demoSystem } from './system-demo.ts'
+import { motorSystem } from './system-motor-demo.ts'
 import { isLight, loadTheme, type ThemeName } from './theme.ts'
 import { HelpTip } from './tooltip.tsx'
 import { useContentManager } from './use-content-manager.tsx'
@@ -434,6 +435,17 @@ const CATEGORIES: Category[] = [
         initialWorkspace: 'system',
       },
       {
+        id: 'system-motor',
+        name: 'Motor controller',
+        desc: 'Start a motor, vary the load and trace the sensor signal. Use the simulator to try a broken wire and replay the response.',
+        includes: [
+          'Four connected boards',
+          'Timed switching and load changes',
+          'Saved tests and 3D layout',
+        ],
+        initialWorkspace: 'system',
+      },
+      {
         id: 'blank-system',
         name: 'Blank system',
         desc: 'Bring in boards from open projects, assign connectors and wire them together.',
@@ -543,7 +555,11 @@ export function ProjectBrowser({
       ...(template.initialWorkspace === 'system'
         ? {
             loaded: systemFile(
-              templateId === 'system-led' ? demoSystem() : { boards: [], cables: [] },
+              templateId === 'system-led'
+                ? demoSystem()
+                : templateId === 'system-motor'
+                  ? motorSystem()
+                  : { boards: [], cables: [] },
             ),
           }
         : {}),

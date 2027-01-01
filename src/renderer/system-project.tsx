@@ -4,12 +4,15 @@ import type { ProjectChoice } from './project-browser.tsx'
 import { bindProjectLibrary } from './project-library.ts'
 import type { ProjectTab } from './project-tabs.tsx'
 import { manufacturingZipNote } from './save-outcome.ts'
+import { pruneAssembly } from './system-assembly.ts'
 import { newSystemBoard } from './system-boards.ts'
 import { demoSystem } from './system-demo.ts'
 import { buildSystemZip, systemExportProblems } from './system-export.ts'
 import type { SystemBoard, SystemDesign } from './system-model.ts'
 import { readSystem } from './system-persistence.ts'
+import { scenarioReport } from './system-scenarios.ts'
 import { systemOperatingPoint } from './system-solve.ts'
+import { download } from './system-ui.ts'
 import { SystemWorkspace, type SystemWorkspaceProps } from './system-workspace.tsx'
 import {
   getUserFootprintsSnapshot,
@@ -59,15 +62,6 @@ export function startSystem(circuit: CircuitFile, name: string): ProjectChoice {
   }
 }
 
-function download(data: BlobPart, name: string) {
-  const url = URL.createObjectURL(new Blob([data]))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = name
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
 type Props = Pick<
   SystemWorkspaceProps,
   | 'name'
@@ -96,18 +90,21 @@ export function SystemProject(props: Props) {
     .map((t) => ({ tabId: t.id, name: t.project.name }))
   const parts = useSyncExternalStore(subscribeUserParts, getUserPartsSnapshot)
   const footprints = useSyncExternalStore(subscribeUserFootprints, getUserFootprintsSnapshot)
-  const { analysis, exportProblems } = useMemo(() => {
+  const { analysis, exportProblems, report } = useMemo(() => {
     // The board resolver looks up pad maps in these registries.
     void parts
     void footprints
     const point = systemOperatingPoint(design)
+    const report = scenarioReport(design)
     return {
       analysis: point.analysis,
-      exportProblems: systemExportProblems(design, point.analysis, point.boards),
+      report,
+      exportProblems: systemExportProblems(design, point.analysis, point.boards, report),
     }
   }, [design, parts, footprints])
 
   function change(next: SystemDesign) {
+    next = pruneAssembly(next)
     // The embedded circuits have already passed the file reader. Check new pin/cable
     // records and aggregate size without re-parsing every board on every mouse move.
     const checked = readSystem(next, (data) => ({ ok: true, file: data as CircuitFile }))
@@ -160,6 +157,7 @@ export function SystemProject(props: Props) {
     <SystemWorkspace
       {...props}
       analysis={analysis}
+      report={report}
       availableBoards={availableBoards}
       onChange={change}
       onAdd={(from) => bringBoard(from)}

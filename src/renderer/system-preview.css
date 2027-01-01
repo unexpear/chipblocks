@@ -1,0 +1,55 @@
+.sys-circuit-preview {
+  height: 166px;
+  border: 1px solid var(--sys-faint);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--surfaceDeep);
+}
+.sys-circuit-preview .react-flow__node {
+  cursor: pointer;
+}
+.sys-circuit-preview .react-flow__node.selected::before {
+  content: "";
+  position: absolute;
+  inset: -4px -4px -16px;
+  pointer-events: none;
+  border: 2px solid var(--sys-accent);
+  border-radius: 4px;
+  background: var(--sys-tint);
+}
+.sys-circuit-preview .react-flow__node.sys-preview-vertical.selected::before {
+  inset: -22px -4px -39px;
+}
+.sys-circuit-preview .react-flow__edgelabel-renderer,
+.sys-circuit-preview .react-flow__edges path[stroke="transparent"] {
+  display: none;
+}
+.sys-preview-dialog {
+  width: min(94vw, 1320px);
+  height: 86vh;
+  background: var(--sys-panel);
+  color: var(--sys-fg);
+  border: 1px solid var(--sys-border);
+  border-radius: 10px;
+}
+.sys-preview-dialog::backdrop {
+  background: #020915a8;
+}
+.sys-preview-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sys-preview-dialog .sys-circuit-preview {
+  flex: 1 1 0;
+  min-height: 120px;
+}
+.sys-preview-dialog .sys-supply {
+  flex-wrap: wrap;
+}
+.sys-input-header {
+  width: 80px;
+  height: 44px;
+  position: relative;
+  color: var(--textBright);
+}

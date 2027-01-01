@@ -6,12 +6,13 @@ import {
   type SystemBoard,
   type SystemDesign,
 } from './system-model.ts'
+import { type SystemFrame, systemPartKey } from './system-simulation.ts'
 import { reading } from './system-ui.ts'
 
 type Point = { x: number; y: number }
 type Frame = Point & { zoom: number }
 type Jack = Point & { side: number }
-const WIDTH = 228
+const WIDTH = 245
 const HEADER = 68
 const STRIP = 31
 const PIN = 36
@@ -25,7 +26,7 @@ function fitBoards(boards: SystemBoard[], size: { width: number; height: number 
   const top = Math.min(...boards.map((b) => b.y))
   const w = Math.max(...boards.map((b) => b.x + WIDTH)) - left
   const h = Math.max(...boards.map((b) => b.y + height(b))) - top
-  const zoom = Math.max(0.15, Math.min(1.15, (size.width - 72) / w, (size.height - 88) / h))
+  const zoom = Math.max(0.15, Math.min(1.15, (size.width - 72) / w, (size.height - 54) / h))
   return {
     zoom,
     x: (size.width - w * zoom) / 2 - left * zoom,
@@ -33,9 +34,29 @@ function fitBoards(boards: SystemBoard[], size: { width: number; height: number 
   }
 }
 
-function path(a: Jack, b: Jack) {
+function path(a: Jack, b: Jack, boards: SystemBoard[], lane: number) {
   const dx = b.x - a.x
-  const offset = Math.max(54, Math.abs(dx) * 0.42)
+  const left = Math.min(a.x, b.x),
+    right = Math.max(a.x, b.x)
+  const obstacles = boards.filter(
+    (board) =>
+      board.x > left &&
+      board.x + WIDTH < right &&
+      board.y < Math.max(a.y, b.y) &&
+      board.y + height(board) > Math.min(a.y, b.y),
+  )
+  if (obstacles.length) {
+    const top = Math.min(...obstacles.map((b) => b.y)) - 18 - lane * 4
+    const bottom = Math.max(...obstacles.map((b) => b.y + height(b))) + 18 + lane * 4
+    const y =
+      Math.abs(a.y - top) + Math.abs(b.y - top) < Math.abs(a.y - bottom) + Math.abs(b.y - bottom)
+        ? top
+        : bottom
+    const x1 = a.x + a.side * (28 + lane * 5),
+      x2 = b.x + b.side * (28 + lane * 5)
+    return `M${a.x} ${a.y} H${x1} V${y} H${x2} V${b.y} H${b.x}`
+  }
+  const offset = Math.max(54 + lane * 16, Math.abs(dx) * 0.42)
   return `M${a.x} ${a.y} C ${a.x + a.side * offset} ${a.y}, ${b.x + b.side * offset} ${b.y}, ${b.x} ${b.y}`
 }
 
@@ -50,7 +71,15 @@ export function SystemCanvas({
   onPin,
   onMove,
   onCancel,
+  live,
 }: {
+  live?: {
+    frame: SystemFrame | undefined
+    playing: boolean
+    highlight: Set<string>
+    overlay: 'Voltage' | 'Current' | 'Loss' | 'Rise'
+    broken: Set<string>
+  }
   design: SystemDesign
   analysis: SystemAnalysis
   boardId: string | undefined
@@ -120,8 +149,12 @@ export function SystemCanvas({
   const center = (Math.min(...boards.map((b) => b.x)) + Math.max(...boards.map((b) => b.x))) / 2
   const jacks = new Map<string, Jack>()
   const issues = analysis.diagnostics
-  const broken = new Set(issues.flatMap((i) => (i.endpoint ? [endpointKey(i.endpoint)] : [])))
-  const faultyWires = new Set(issues.map((d) => d.cableId))
+  const badPins = new Set(
+    issues.flatMap((i) => (i.endpoint && !i.cableId ? [endpointKey(i.endpoint)] : [])),
+  )
+  const broken = new Set(badPins)
+  const faultyWires = new Set([...issues.map((d) => d.cableId), ...(live?.broken ?? [])])
+  const atPin = new Map<string, string[]>()
   const peers = new Map<string, number>()
   const selectedEnds = new Set<string>()
   const locations = new Map(boards.map((b) => [b.id, b.x]))
@@ -132,13 +165,22 @@ export function SystemCanvas({
       [wire.to, wire.from],
     ] as const) {
       const key = endpointKey(end)
+      atPin.set(key, [...(atPin.get(key) ?? []), wire.id])
       peers.set(key, locations.get(peer.boardId) ?? center)
-      if (wire.id === cableId) selectedEnds.add(key)
+      if (wire.id === cableId || live?.highlight.has(wire.id)) selectedEnds.add(key)
       if (faultyWires.has(wire.id)) broken.add(key)
     }
   }
   const cards = boards.map((b, i) => {
     const watts = analysis.supplyWatts.get(b.id)
+    const consumed = live?.frame?.boardWatts.get(b.id)
+    const states = live
+      ? b.circuit.nodes.flatMap((node) => {
+          const state = live.frame?.parts.get(systemPartKey(b.id, node.id))
+          if (state?.rpm === undefined && state?.on === undefined) return []
+          return [{ id: node.id, on: state.on, rpm: state.rpm }]
+        })
+      : []
     const flagged = issues.some((d) => d.boardId === b.id || d.endpoint?.boardId === b.id)
     let y = b.y + HEADER
     return (
@@ -180,8 +222,41 @@ export function SystemCanvas({
             <strong>{b.name}</strong>
             <small>
               Rev {b.revision}
-              {watts === undefined ? '' : ` · ${reading(watts, 'W')}`}
+              {watts !== undefined
+                ? ` · ${reading(watts, 'W')} out`
+                : consumed !== undefined
+                  ? ` · ${reading(consumed, 'W')} in`
+                  : ''}
             </small>
+            {states.length > 0 && (
+              <span className="lab-state">
+                {states.map(({ id, on, rpm }) => (
+                  <span
+                    key={id}
+                    data-on={on ?? !!rpm}
+                    title={
+                      id +
+                      ' · ' +
+                      (rpm === undefined ? (on ? 'on' : 'off') : `${Math.round(rpm)} rpm`)
+                    }
+                  >
+                    {rpm !== undefined && (
+                      <span
+                        className="lab-rotor"
+                        style={{
+                          animationPlayState: live?.playing && rpm ? 'running' : 'paused',
+                          animationDuration: `${60 / Math.max(1, Math.abs(rpm))}s`,
+                          animationDirection: rpm < 0 ? 'reverse' : 'normal',
+                        }}
+                      >
+                        ✣
+                      </span>
+                    )}
+                    {id} {rpm === undefined ? (on ? 'on' : 'off') : `${Math.round(rpm)} rpm`}
+                  </span>
+                ))}
+              </span>
+            )}
           </span>
           <span aria-hidden="true">{flagged ? '!' : '⠿'}</span>
         </button>
@@ -204,10 +279,28 @@ export function SystemCanvas({
               >
                 <strong>{c.name}</strong> {c.kind}
               </button>
-              {c.pins.map((pin) => {
+              {c.pins.map((pin, pinIndex) => {
                 const end = { boardId: b.id, connectorId: c.id, pinId: pin.id }
                 const key = endpointKey(end)
                 const selected = pending && endpointKey(pending) === key
+                const leads = atPin.get(key) ?? []
+                const lead =
+                  cableId && leads.includes(cableId)
+                    ? cableId
+                    : leads.length === 1
+                      ? leads[0]
+                      : undefined
+                const sample = lead ? analysis.cables.get(lead) : undefined
+                const value =
+                  live && live.overlay !== 'Voltage' && leads.length > 1 && !lead
+                    ? 'Select lead'
+                    : live?.overlay === 'Current'
+                      ? reading(sample?.currentA, 'A')
+                      : live?.overlay === 'Loss'
+                        ? reading(sample?.lossW, 'W')
+                        : live?.overlay === 'Rise'
+                          ? reading(sample?.riseC, '°C')
+                          : reading(analysis.pinVolts.get(key), 'V')
                 const side = b.x > (peers.get(key) ?? center) ? -1 : 1
                 jacks.set(key, { x: b.x + (side === 1 ? WIDTH : 0), y: y + PIN / 2, side })
                 y += PIN
@@ -221,6 +314,7 @@ export function SystemCanvas({
                     data-board-id={b.id}
                     data-connector-id={c.id}
                     data-pin-id={pin.id}
+                    data-kind={c.kind}
                     data-side={side}
                     data-issue={broken.has(key)}
                     data-hot={!!selected || selectedEnds.has(key)}
@@ -229,9 +323,11 @@ export function SystemCanvas({
                     title={`${pin.partId} / ${pin.terminal} · pad ${pin.pad} · ${pin.role}${pin.required ? ' · required' : ''}`}
                     onClick={() => onPin(end)}
                   >
-                    <strong>{pin.label}</strong>
+                    <strong title={`Pin ${pinIndex + 1} · ${pin.label}`}>
+                      {pinIndex + 1} · {pin.label}
+                    </strong>
                     <small>{pin.role}</small>
-                    <code>{reading(analysis.pinVolts.get(key), 'V')}</code>
+                    <code>{value}</code>
                   </button>
                 )
               })}
@@ -266,19 +362,45 @@ export function SystemCanvas({
       >
         <svg width="1" height="1" className="sys-leads" aria-label="Wiring">
           <title>Wiring</title>
-          {design.cables.map((c) => {
+          {design.cables.map((c, i) => {
             const a = jacks.get(endpointKey(c.from)),
               b = jacks.get(endpointKey(c.to))
             if (!a || !b) return null
             const issue =
               faultyWires.has(c.id) ||
-              broken.has(endpointKey(c.from)) ||
-              broken.has(endpointKey(c.to))
-            const d = path(a, b)
+              badPins.has(endpointKey(c.from)) ||
+              badPins.has(endpointKey(c.to))
+            const d = path(a, b, boards, i % 4)
+            const amps = analysis.cables.get(c.id)?.currentA
+            const highlighted = live?.highlight.has(c.id)
             return (
-              <g key={c.id} data-selected={cableId === c.id} data-issue={issue} data-kind={c.kind}>
+              <g
+                key={c.id}
+                data-cable-id={c.id}
+                data-selected={cableId === c.id || highlighted}
+                data-issue={issue}
+                data-kind={c.kind}
+                data-dim={!!live?.highlight.size && !highlighted && cableId !== c.id}
+              >
+                <title>
+                  {c.name} · {reading(amps, 'A')}
+                </title>
                 <path d={d} stroke="var(--sys-base)" strokeWidth={8} />
-                <path d={d} stroke="currentColor" strokeWidth={cableId === c.id ? 5 : 3} />
+                <path
+                  d={d}
+                  stroke="currentColor"
+                  strokeWidth={cableId === c.id || highlighted ? 5 : 3}
+                />
+                {live && amps !== undefined && Math.abs(amps) > 1e-9 && (
+                  <path
+                    d={d}
+                    className="lab-flow"
+                    style={{
+                      animationDirection: amps < 0 ? 'reverse' : 'normal',
+                      animationPlayState: live.playing ? 'running' : 'paused',
+                    }}
+                  />
+                )}
                 {/* biome-ignore lint/a11y/useSemanticElements: SVG hit areas follow each wire path. The wire list has matching HTML buttons. */}
                 <path
                   d={d}

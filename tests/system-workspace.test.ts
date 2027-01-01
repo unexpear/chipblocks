@@ -154,6 +154,37 @@ test('connect pins in either direction and reverse a bundle by physical pin orde
   expect(design.cables).toHaveLength(1)
 })
 
+test('model and connector controls save optional values, show heat and clear ratings', () => {
+  act(() => render(design))
+  field('Family', 'Signal')
+  field('Pitch (mm)', '2.54')
+  field('Rail or return domain', 'Logic')
+  expect(design.boards[0]?.connectors[0]).toMatchObject({ family: 'Signal', pitchMm: 2.54 })
+  expect(design.boards[0]?.connectors[0]?.pins[0]?.domain).toBe('Logic')
+  field('Family', '')
+  expect(design.boards[0]?.connectors[0]?.family).toBeUndefined()
+  act(() => control('cable').click())
+  field('Contacts (Ω)', '2')
+  field('Thermal resistance (°C/W)', '30')
+  field('Series L (H)', '1e-6')
+  field('Shunt C (F)', '2e-9')
+  expect(control('export').disabled).toBe(true)
+  field('Return for C', 'return')
+  expect(control('export').disabled).toBe(false)
+  expect(design.cables[0]).toMatchObject({
+    contactOhm: 2,
+    thermalCPerW: 30,
+    inductanceH: 1e-6,
+    capacitanceF: 2e-9,
+    capacitanceReturnId: 'return',
+  })
+  expect(host.querySelector('.sys-metrics')?.textContent).toContain('°C')
+  field('Current limit (A)', '0.001')
+  expect(control('export').disabled).toBe(true)
+  field('Current limit (A)', '')
+  expect(control('export').disabled).toBe(false)
+})
+
 test('rename, move and duplicate boards independently, then remove pins and affected wiring', () => {
   act(() => render(design))
   const before = design.boards[0]?.x ?? 0
@@ -297,4 +328,67 @@ test('a focused field participates in dirty tracking, validation and a single sa
   expect(design.cables[0]?.lengthM).toBe(35)
   expect(props.onChange).toHaveBeenCalledOnce()
   expect(fields?.pending).toBe(false)
+})
+
+test('simulation fields respect the last test time, event schedule and integer step budget', () => {
+  const design = demoSystem()
+  design.scenarios = [
+    {
+      id: 's',
+      name: 'Timed run',
+      durationMs: 100,
+      steps: 10,
+      events: [{ kind: 'open', cableId: 'feed', atMs: 70, untilMs: 75 }],
+      checks: [
+        { channel: ['current', 'feed'], mode: 'range', startMs: 79, endMs: 80, min: 0, max: 1 },
+      ],
+    },
+  ]
+  act(() => render(design))
+  button('Simulate')
+  field('Duration (ms)', '60')
+  field('Steps', '2.5')
+  expect(host.querySelectorAll('input:invalid')).toHaveLength(2)
+  expect(props.onChange).not.toHaveBeenCalled()
+  field('Duration (ms)', '95')
+  field('Steps', '20')
+  expect(props.onChange).toHaveBeenCalledTimes(2)
+})
+
+test('a simulated fault highlights only the broken lead at a shared terminal', () => {
+  const design = demoSystem()
+  const source = design.boards[0]?.connectors[0]
+  const board = design.boards[1]
+  if (!source || !board) throw new Error('missing board')
+  source.kind = 'terminal'
+  design.boards.push({ ...structuredClone(board), id: 'second' })
+  design.cables.push(
+    ...design.cables.map((c) => ({
+      ...c,
+      id: `${c.id}-other`,
+      to: { ...c.to, boardId: 'second' },
+    })),
+  )
+  design.scenarios = [
+    {
+      id: 's',
+      name: 'Fault',
+      durationMs: 100,
+      steps: 10,
+      events: [{ kind: 'open', cableId: 'feed', atMs: 0 }],
+      checks: [],
+    },
+  ]
+  act(() => render(design))
+  button('Simulate')
+  expect(host.querySelector('.sys-leads [data-cable-id="feed"]')?.getAttribute('data-issue')).toBe(
+    'true',
+  )
+  expect(
+    host.querySelector('.sys-leads [data-cable-id="feed-other"]')?.getAttribute('data-issue'),
+  ).toBe('false')
+  button('Logic')
+  field('High ≥', '')
+  button('Logic')
+  expect(control('csv').disabled).toBe(false)
 })

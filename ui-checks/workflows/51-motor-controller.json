@@ -1,0 +1,87 @@
+{
+  "name": "motor-controller",
+  "title": "Start the motor, break and repair a sensor lead, and check AC response and enclosure fit",
+  "targets": ["browser", "electron"],
+  "covers": ["start", "systemWorkspace"],
+  "viewport": { "width": 1440, "height": 940 },
+  "steps": [
+    {
+      "id": "motor-start",
+      "title": "The four boards solve and the recording advances by one millisecond",
+      "screen": "systemWorkspace",
+      "do": [
+        { "open": "start" },
+        { "click": "start.system" },
+        { "click": { "role": "button", "name": "Motor controller", "exact": true } },
+        { "click": "start.createProject" },
+        { "waitReady": "systemWorkspace" },
+        { "click": { "testid": "system-simulate" } },
+        { "click": { "testid": "system-step" } }
+      ],
+      "expect": [
+        { "type": "count", "sel": { "testid": "system-board" }, "eq": 4 },
+        { "type": "text", "sel": { "testid": "system-time" }, "matches": "1 ms" },
+        { "type": "text", "sel": { "testid": "system-value-B" }, "matches": "rpm" },
+        { "type": "enabled", "sel": "systemWorkspace.export" }
+      ]
+    },
+    {
+      "id": "sensor-open",
+      "title": "An open sensor lead fails its voltage check and blocks the assembly archive",
+      "screen": "systemWorkspace",
+      "do": [
+        { "select": { "testid": "system-target" }, "option": "Temperature signal" },
+        { "click": { "testid": "system-add-event" } },
+        { "click": { "testid": "system-lab-tests" } }
+      ],
+      "expect": [
+        { "type": "text", "sel": { "testid": "system-test-outcome" }, "matches": "3 of 4 passed" },
+        { "type": "disabled", "sel": "systemWorkspace.export" }
+      ]
+    },
+    {
+      "id": "locate",
+      "title": "The fault explanation includes the affected signal and a troubleshooting step",
+      "screen": "systemWorkspace",
+      "do": { "click": { "testid": "system-lab-why" } },
+      "expect": [
+        {
+          "type": "text",
+          "sel": { "css": ".sys-lab aside" },
+          "matches": "Disconnect wire · Temperature signal"
+        },
+        { "type": "text", "sel": { "css": ".sys-lab aside" }, "matches": "Probe both ends" }
+      ]
+    },
+    {
+      "id": "repair",
+      "title": "Undoing the disconnect restores the sensor reading and all four tests",
+      "screen": "systemWorkspace",
+      "do": [
+        { "click": { "testid": "system-undo" } },
+        { "click": { "testid": "system-lab-tests" } }
+      ],
+      "expect": [
+        { "type": "text", "sel": { "testid": "system-test-outcome" }, "matches": "4 of 4 passed" },
+        { "type": "enabled", "sel": "systemWorkspace.export" }
+      ]
+    },
+    {
+      "id": "frequency",
+      "title": "Measure the system frequency response",
+      "screen": "systemWorkspace",
+      "do": [{ "click": { "testid": "system-ac" } }, { "click": { "testid": "system-ac-run" } }],
+      "expect": [{ "type": "visible", "sel": { "testid": "system-ac-result" } }]
+    },
+    {
+      "id": "fit",
+      "title": "Open the physical assembly with the validated cable routes",
+      "screen": "systemWorkspace",
+      "do": { "click": { "testid": "system-3d" } },
+      "expect": [
+        { "type": "visible", "sel": { "testid": "system-assembly-scene" } },
+        { "type": "enabled", "sel": "systemWorkspace.export" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,282 @@
+.sys-modes {
+  flex-wrap: wrap;
+}
+.sys-modes button {
+  border-color: transparent;
+  background: transparent;
+}
+.sys-body.sys-lab {
+  min-height: 590px;
+}
+.sys-lab .sys-viewport {
+  min-height: 175px;
+}
+.sys-lab .sys-tools,
+.lab-controls,
+.lab-entry,
+.lab-timeline,
+.lab-probes,
+.lab-axis {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.lab-controls {
+  flex-wrap: wrap;
+}
+.lab-controls button,
+.sys-lab nav button {
+  padding: 5px 9px;
+}
+.lab-controls select {
+  width: auto;
+  max-width: 155px;
+}
+.lab-controls input[type="number"] {
+  width: 75px;
+}
+.lab-controls .sys-primary {
+  min-width: 64px;
+}
+.lab-strip {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--sys-faint);
+}
+.lab-strip button:last-child,
+.lab-scope .lab-controls button:last-child {
+  margin-left: auto;
+}
+.lab-timeline {
+  padding: 8px 12px;
+  background: var(--sys-raised);
+}
+.lab-timeline code {
+  min-width: 86px;
+  text-align: center;
+  color: var(--sys-teal);
+}
+.lab-play {
+  flex: 1;
+}
+.lab-play input[type="range"] {
+  flex: 1;
+  padding: 0;
+  min-width: 85px;
+  accent-color: var(--sys-teal);
+}
+.lab-scope {
+  padding: 9px 14px 6px;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: 1fr auto;
+  background: var(--sys-panel);
+}
+.lab-probes select {
+  font-size: 12px;
+  flex: 1;
+  padding-inline: 6px;
+}
+.lab-probes select:first-child {
+  border-left: 3px solid var(--sys-teal);
+}
+.lab-probes select:last-child {
+  border-left: 3px solid var(--sys-warn);
+}
+.lab-lane {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 103px minmax(0, 1fr) 88px;
+  align-items: center;
+  color: var(--sys-teal);
+  gap: 6px;
+}
+.lab-lane[data-channel="B"] {
+  color: var(--sys-warn);
+}
+.lab-lane code:last-child {
+  text-align: right;
+  color: var(--sys-soft);
+  font-size: 11px;
+  line-height: 2.3;
+}
+.lab-lane strong {
+  display: block;
+}
+.sys-lab .lab-plot {
+  height: 58px;
+  display: block;
+  padding: 0;
+  border-radius: 3px;
+  background-color: var(--sys-base);
+  color: inherit;
+  background-image:
+    linear-gradient(to right, var(--sys-faint) 1px, transparent 1px),
+    linear-gradient(to top, var(--sys-faint) 1px, transparent 1px);
+  background-size: 10% 50%;
+}
+.lab-plot svg {
+  width: 100%;
+  height: 100%;
+}
+.lab-axis {
+  grid-column: 1 / -1;
+  justify-content: space-between;
+  padding: 0 94px 0 109px;
+  color: var(--sys-soft);
+  font-size: 11px;
+}
+.lab-entry,
+.lab-cause,
+.lab-part,
+.lab-form {
+  padding: 10px;
+  border-radius: 7px;
+  border: 1px solid var(--sys-faint);
+  background: var(--sys-base);
+}
+.lab-entry {
+  font-size: 12px;
+  justify-content: space-between;
+}
+.lab-entry span {
+  min-width: 0;
+}
+.lab-entry button {
+  flex: none;
+  font-size: 12px;
+  padding-inline: 7px;
+}
+.lab-form,
+.lab-part,
+.lab-cause {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.lab-cause[data-active="true"],
+.lab-part[data-highlight="true"] {
+  border-color: var(--sys-accent);
+}
+.sys-lab [data-pass="true"] {
+  color: var(--sys-ok);
+}
+.sys-lab [data-pass="false"],
+.lab-form [role="alert"] {
+  color: var(--sys-danger);
+}
+.sys-lab .sys-grip .lab-state {
+  display: flex;
+  overflow: hidden;
+  gap: 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.sys-lab .lab-state [data-on="true"] {
+  color: var(--sys-ok);
+  font-weight: 700;
+}
+.sys-lab .lab-state [data-on="true"]::before {
+  content: "● ";
+  font-size: 9px;
+}
+.lab-rotor {
+  display: inline-block;
+  animation: lab-turn linear infinite;
+}
+.lab-flow {
+  stroke: var(--sys-base);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 3 17;
+  animation: lab-travel 0.55s linear infinite;
+  pointer-events: none;
+}
+.sys-leads g[data-dim="true"] {
+  opacity: 0.27;
+}
+.sys-pin[data-kind="header"]::after {
+  border-radius: 1px;
+}
+.sys-pin[data-kind="plug"]::after {
+  border-radius: 2px;
+  transform: translateY(-50%) rotate(45deg);
+}
+.sys-pin[data-kind="terminal"]::after {
+  border-radius: 3px;
+  outline: 1px solid var(--sys-panel);
+  outline-offset: -4px;
+}
+.sys-pin code {
+  flex: none;
+}
+.sys-pin small {
+  flex: none;
+}
+.sys-pin strong {
+  min-width: 0;
+}
+@keyframes lab-travel {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+@keyframes lab-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lab-flow,
+  .lab-rotor {
+    animation: none;
+  }
+}
+@container (max-width: 1160px) {
+  .lab-scope {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lab-lane {
+    grid-template-columns: 95px minmax(0, 1fr) 75px;
+  }
+  .lab-axis {
+    padding: 0 81px 0 101px;
+  }
+  .lab-axis span:nth-child(2) {
+    display: none;
+  }
+  .lab-controls {
+    gap: 4px;
+  }
+  .sys-modes {
+    gap: 3px;
+  }
+  .sys-header .sys-actions button {
+    padding-inline: 6px;
+  }
+  .sys-title {
+    min-width: 116px;
+  }
+}
+@container (max-width: 815px) {
+  .sys-body.sys-lab main {
+    height: auto;
+  }
+  .sys-lab .sys-viewport {
+    min-height: 350px;
+  }
+  .lab-scope {
+    padding-inline: 8px;
+  }
+  .lab-probes select {
+    width: 50%;
+  }
+}
+.lab-strip select:first-child {
+  max-width: 210px;
+}
+@container (max-width: 1160px) {
+  .sys-body.sys-lab {
+    min-height: 730px;
+  }
+}
