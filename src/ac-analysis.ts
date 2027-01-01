@@ -1267,6 +1267,7 @@ function solveAtOmega(
   inputSource: string,
   outputNet: string,
   omega: number,
+  referenceNet?: string,
 ): Complex | null {
   const { ground, nodeIndex, vsources, dim } = topo
   if (dim === 0) return { re: 0, im: 0 }
@@ -1274,11 +1275,15 @@ function solveAtOmega(
   // Unknown input source or output net → NaN, not a misleading 0 (a real ground output stays 0).
   if (!vsources.some((vs) => vs.id === inputSource)) return null
   if (idx(outputNet) < 0 && outputNet !== ground) return null
+  if (referenceNet !== undefined && referenceNet !== ground && idx(referenceNet) < 0) return null
   const solution = solveSystem(world, topo, inputSource, omega)
   if (solution === null) return null
   const outIdx = idx(outputNet)
-  if (outIdx < 0) return { re: 0, im: 0 }
-  return readComplex(solution, outIdx)
+  const out = outIdx < 0 ? { re: 0, im: 0 } : readComplex(solution, outIdx)
+  if (referenceNet === undefined || referenceNet === ground) return out
+  // Differential probes subtract phasors before taking magnitude and phase.
+  const ref = readComplex(solution, idx(referenceNet))
+  return { re: out.re - ref.re, im: out.im - ref.im }
 }
 
 /**
@@ -1308,6 +1313,8 @@ export type AcPoint = { frequencyHz: number; gain: number; gainDb: number; phase
 export type AcOptions = {
   inputSource: string
   outputNet: string
+  /** Negative probe net. Defaults to the solve's reference node. */
+  referenceNet?: string
   /** Per-instance junction temperatures (°C) — the op-point + BJT/MOSFET/diode small-signal honor
    *  them; absent → every part at the standard 25 °C. */
   temperaturesC?: Map<string, number>
@@ -1336,6 +1343,7 @@ export function acResponse(world: World, opts: AcOptions, frequencyHz: number): 
     opts.inputSource,
     opts.outputNet,
     2 * Math.PI * frequencyHz,
+    opts.referenceNet,
   )
   return toPoint(frequencyHz, vout)
 }
@@ -1386,7 +1394,8 @@ export function acTestResponse(
   const topology = buildTopology(world, opts.temperaturesC, undefined, deadline)
   if (
     !topology?.vsources.some((source) => source.id === opts.inputSource) ||
-    !world.nets.has(opts.outputNet)
+    !world.nets.has(opts.outputNet) ||
+    (opts.referenceNet !== undefined && !world.nets.has(opts.referenceNet))
   )
     return {
       points: [],
@@ -1422,7 +1431,14 @@ export function acTestResponse(
     points.push(
       toPoint(
         frequency,
-        solveAtOmega(world, topology, opts.inputSource, opts.outputNet, 2 * Math.PI * frequency),
+        solveAtOmega(
+          world,
+          topology,
+          opts.inputSource,
+          opts.outputNet,
+          2 * Math.PI * frequency,
+          opts.referenceNet,
+        ),
       ),
     )
   }
@@ -1450,7 +1466,14 @@ export function acSweep(world: World, opts: AcSweepOptions): AcPoint[] {
   const points: AcPoint[] = []
   for (let s = 0; s <= steps; s++) {
     const f = opts.fStartHz * 10 ** ((s / steps) * decades)
-    const vout = solveAtOmega(world, topo, opts.inputSource, opts.outputNet, 2 * Math.PI * f)
+    const vout = solveAtOmega(
+      world,
+      topo,
+      opts.inputSource,
+      opts.outputNet,
+      2 * Math.PI * f,
+      opts.referenceNet,
+    )
     points.push(toPoint(f, vout))
   }
   return points
