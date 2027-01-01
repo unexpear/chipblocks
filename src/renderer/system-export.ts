@@ -1,24 +1,34 @@
 import { buildZip, type ZipEntry } from '../zip-store.ts'
 import { buildManufacturingZip, manufacturingProblems } from './pcb-fab.ts'
 import { serializeSpiceNetlist } from './spice-netlist.ts'
+import { assemblyProblems, assemblyReport } from './system-assembly.ts'
 import { type AssemblyBoard, systemBoardFab } from './system-fab.ts'
 import { assemblyDocuments, type Schedule, wireSchedule } from './system-fab-documents.ts'
 import type { SystemAnalysis, SystemDesign } from './system-model.ts'
+import { scenarioReport } from './system-scenarios.ts'
 import { type BoardOperatingPoint, systemOperatingPoint } from './system-solve.ts'
 
 type OperatingPoints = ReadonlyMap<string, BoardOperatingPoint>
-type Preparation = { boards: AssemblyBoard[]; problems: string[]; wires: Schedule }
+type TestReport = ReturnType<typeof scenarioReport>
+type Preparation = {
+  boards: AssemblyBoard[]
+  problems: string[]
+  wires: Schedule
+  tests?: TestReport
+}
 type SystemZip = { bytes: Uint8Array; problems: string[] }
 
 function prepare(
   design: SystemDesign,
   analysis: SystemAnalysis,
   points?: OperatingPoints,
+  report?: TestReport,
 ): Preparation {
   const problems = analysis.diagnostics.filter((f) => f.severity === 'error').map((f) => f.message)
   const boards: AssemblyBoard[] = []
   if (analysis.status !== 'solved' && !problems.length)
     problems.push('A complete system DC solution is required before export.')
+  problems.push(...assemblyProblems(design))
   if (problems.length) return { boards, problems, wires: [] }
   const solved = points ?? systemOperatingPoint(design).boards
   for (const [index, source] of design.boards.entries()) {
@@ -39,7 +49,10 @@ function prepare(
   }
   if (problems.length) return { boards, problems, wires: [] }
   try {
-    return { boards, problems, wires: wireSchedule(design, boards, analysis) }
+    const wires = wireSchedule(design, boards, analysis)
+    if (!design.scenarios?.length) return { boards, problems, wires }
+    const tests = report ?? scenarioReport(design)
+    return { boards, problems: tests.problems, wires, tests }
   } catch (error) {
     return { boards, problems: [error instanceof Error ? error.message : String(error)], wires: [] }
   }
@@ -49,8 +62,9 @@ export function systemExportProblems(
   design: SystemDesign,
   analysis: SystemAnalysis,
   points?: OperatingPoints,
+  report?: TestReport,
 ): string[] {
-  return prepare(design, analysis, points).problems
+  return prepare(design, analysis, points, report).problems
 }
 
 function refused(problems: string[]): SystemZip {
@@ -62,7 +76,7 @@ function refused(problems: string[]): SystemZip {
 export function buildSystemZip(design: SystemDesign, when: Date): SystemZip {
   try {
     const point = systemOperatingPoint(design)
-    const { boards, problems, wires } = prepare(design, point.analysis, point.boards)
+    const { boards, problems, wires, tests } = prepare(design, point.analysis, point.boards)
     if (problems.length) return refused(problems)
     const files: ZipEntry[] = []
     const spiceNotes: string[] = []
@@ -79,7 +93,10 @@ export function buildSystemZip(design: SystemDesign, when: Date): SystemZip {
         return refused(fab.validation.problems.map((p) => `${ref} (${source.name}) — ${p}`))
       files.push({ name: `boards/${ref}.zip`, data: fab.bytes })
     }
-    const docs = assemblyDocuments(wires, point.analysis, boards, spiceNotes, when)
+    const docs = assemblyDocuments(wires, point.analysis, boards, spiceNotes, when, design)
+    const encoder = new TextEncoder()
+    docs.push({ name: 'assembly-fit.txt', data: encoder.encode(assemblyReport(design)) })
+    if (tests) docs.push({ name: 'system-tests.txt', data: encoder.encode(tests.text) })
     return { bytes: buildZip([...docs, ...files], when), problems: [] }
   } catch (error) {
     return refused([`Could not build the system archive. ${String(error)}`])

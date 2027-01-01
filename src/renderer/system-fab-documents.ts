@@ -64,18 +64,20 @@ export function wireSchedule(
   analysis: SystemAnalysis,
 ) {
   return design.cables.map((cable, i) => {
-    const { resistanceOhm, currentA, dropV } = analysis.cables.get(cable.id) ?? {}
+    const { resistanceOhm, currentA, dropV, lossW, riseC } = analysis.cables.get(cable.id) ?? {}
     if (
       resistanceOhm === undefined ||
       currentA === undefined ||
       dropV === undefined ||
-      ![resistanceOhm, currentA, dropV].every(Number.isFinite)
+      lossW === undefined ||
+      ![resistanceOhm, currentA, dropV, lossW].every(Number.isFinite) ||
+      (cable.thermalCPerW !== undefined && !Number.isFinite(riseC))
     )
       throw new Error(`${cable.name} has incomplete cable readings.`)
     return {
       ref: `W${i + 1}`,
       cable,
-      reading: { resistanceOhm, currentA, dropV },
+      reading: { resistanceOhm, currentA, dropV, lossW, riseC },
       from: endOfWire(design, boards, analysis, cable.from),
       to: endOfWire(design, boards, analysis, cable.to),
     }
@@ -157,6 +159,134 @@ function wiringCsv(wires: Schedule) {
   return [header.join(','), ...rows, ''].join('\n')
 }
 
+function cutList(wires: Schedule) {
+  const header = [
+    'Ref',
+    'Cable',
+    'Type',
+    'Copper AWG',
+    'Cut length per lead (m)',
+    'From',
+    'To',
+    'Contacts total (ohm)',
+    'Limit (A)',
+    'Series L (H)',
+    'To-end C (F)',
+    'Return for C',
+    'Thermal resistance (deg C/W)',
+    'DC loss (W)',
+    'DC rise (deg C)',
+  ]
+  const names = new Map(wires.map((w) => [w.cable.id, w.ref]))
+  const rows = wires.map(({ ref, cable, from, to, reading }) =>
+    [
+      ref,
+      cable.name,
+      cable.kind,
+      cable.gaugeAwg,
+      cable.lengthM,
+      from.pad,
+      to.pad,
+      cable.contactOhm ?? '',
+      cable.maxCurrentA ?? '',
+      cable.inductanceH ?? '',
+      cable.capacitanceF ?? '',
+      cable.capacitanceF && cable.capacitanceReturnId
+        ? (names.get(cable.capacitanceReturnId) ?? '')
+        : '',
+      cable.thermalCPerW ?? '',
+      reading.lossW,
+      reading.riseC ?? '',
+    ]
+      .map(csv)
+      .join(','),
+  )
+  return [header.join(','), ...rows, ''].join('\n')
+}
+
+function connectorPins(boards: AssemblyBoard[], wires: Schedule, analysis: SystemAnalysis) {
+  const header = [
+    'Board',
+    'Revision',
+    'Connector',
+    'Kind',
+    'Family',
+    'Pitch (mm)',
+    'Pin order',
+    'Label',
+    'Role',
+    'Required',
+    'Domain',
+    'Designator',
+    'Pad',
+    'Terminal',
+    'Conductors',
+    'Nominal (V)',
+    'Limit (A)',
+    'DC reference board',
+    'DC reading (V)',
+  ]
+  const rows: string[] = []
+  const leads = new Map<string, string[]>()
+  for (const { ref, cable } of wires)
+    for (const end of [cable.from, cable.to]) {
+      const key = endpointKey(end)
+      leads.set(key, [...(leads.get(key) ?? []), ref])
+    }
+  for (const { ref, source, inputs } of boards) {
+    const reference = boards.find((b) => b.source.id === analysis.domains?.get(source.id))
+    const placements = new Map(
+      inputs.board.placements.map((p) => [p.partId, p.designator ?? p.partId]),
+    )
+    for (const connector of source.connectors)
+      for (const [i, pin] of connector.pins.entries()) {
+        const key = endpointKey({ boardId: source.id, connectorId: connector.id, pinId: pin.id })
+        rows.push(
+          [
+            ref,
+            source.revision,
+            connector.name,
+            connector.kind,
+            connector.family ?? '',
+            connector.pitchMm ?? '',
+            i + 1,
+            pin.label,
+            pin.role,
+            pin.required ? 'Yes' : 'No',
+            pin.domain ?? '',
+            placements.get(pin.partId) ?? pin.partId,
+            pin.pad,
+            pin.terminal,
+            leads.get(key)?.join(' ') ?? '',
+            pin.voltageV ?? '',
+            pin.maxCurrentA ?? '',
+            reference?.ref ?? '',
+            analysis.pinVolts.get(key) ?? '',
+          ]
+            .map(csv)
+            .join(','),
+        )
+      }
+  }
+  return [header.join(','), ...rows, ''].join('\n')
+}
+
+function externalDevices(boards: AssemblyBoard[]) {
+  return boards.flatMap(({ ref, inputs }) =>
+    inputs.bomRows.flatMap((row) => {
+      if (row.footprintId !== 'PinHeader_1x02_P2.54mm_Vertical') return []
+      const name = `${ref}.${singleLine(row.reference)}`
+      if (row.definition === 'dc_motor')
+        return [`   ${name}  Wire the external DC motor to the two-pin header. Pin 1 is motor +.`]
+      if (row.definition === 'switch_spst_toggle')
+        return [
+          `   ${name}  Wire the external toggle switch to the two-pin header. Pin 1 is the switch input.`,
+        ]
+      return []
+    }),
+  )
+}
+
 function xml(text: string) {
   return singleLine(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
@@ -206,6 +336,7 @@ export function assemblyDocuments(
   boards: AssemblyBoard[],
   spiceNotes: string[],
   when: Date,
+  design: SystemDesign,
 ): ZipEntry[] {
   const ratings = boards.flatMap(({ source }) =>
     source.connectors.flatMap((connector) =>
@@ -216,6 +347,7 @@ export function assemblyDocuments(
       ),
     ),
   )
+  const connectors = boards.flatMap((b) => b.source.connectors)
   const instructions = [
     'ChipBlocks system assembly',
     '',
@@ -226,16 +358,22 @@ export function assemblyDocuments(
       ({ source, ref }) =>
         `   ${ref}  ${singleLine(source.name)}  rev ${source.revision}  boards/${ref}.zip`,
     ),
+    ...externalDevices(boards),
     '',
-    '2. With power disconnected, label each conductor and connect the listed pads.',
-    '   Match the physical pad numbers to wiring.csv and wiring.svg. Check pin 1',
-    '   from the mating face. Cable lengths are per conductor.',
+    '2. Check assembly-fit.txt before mounting boards. Verify actual cable paths,',
+    '   service slack and termination allowances against cut-list.csv before cutting.',
+    '   Each row is one conductor. No extra length is added for stripping or slack.',
+    '',
+    '3. With power disconnected, label each conductor and connect the listed pads.',
+    '   Match physical pad numbers to wiring.csv and wiring.svg. Check pin 1',
+    '   from the mating face. Pin order in connector-pins.csv follows the editor.',
+    '   Use the Pad column for the actual footprint contact.',
     ...wires.map(
       ({ ref, cable, from, to }) =>
         `   ${ref}  ${singleLine(cable.name)}  ${spec(cable)}  ${singleLine(from.pad)} → ${singleLine(to.pad)}`,
     ),
     '',
-    '3. Check continuity, isolation and polarity against wiring.csv.',
+    '4. Check continuity, isolation and polarity against wiring.csv.',
     '   A load header modeled as a power source in a standalone circuit is',
     '   an input here. Do not connect a second supply to that header.',
     '   Review actual component, cable and contact ratings before applying power.',
@@ -259,6 +397,12 @@ export function assemblyDocuments(
     `${ratings.filter((p) => p.maxCurrentA !== undefined).length} of ${ratings.length} wired pins have a current limit.`,
     `${ratings.filter((p) => p.voltageV !== undefined).length} of ${ratings.length} wired pins have a nominal voltage.`,
     'Blank ratings in wiring.csv were not checked.',
+    `${connectors.filter((c) => c.family).length} of ${connectors.length} connectors declare a family.`,
+    `${connectors.filter((c) => c.pitchMm).length} of ${connectors.length} connectors declare a pitch.`,
+    'Family and pitch checks require declarations at both ends and exclude bare terminals.',
+    'Connector names describe pad groups. Verify mating parts and actual header orientation.',
+    'Use the DC reference board column in connector-pins.csv for each voltage.',
+    'Only compare voltages within the same reference group.',
     '',
     'DC cable readings',
     'Signs follow the From → To direction in wiring.csv. Drop equals V(from) − V(to).',
@@ -267,13 +411,26 @@ export function assemblyDocuments(
         `${ref}  ${singleLine(cable.name)}  ${formatEng(reading.resistanceOhm, 'Ω')}  ${formatEng(reading.currentA, 'A', { signed: true })}  ${formatEng(reading.dropV, 'V', { signed: true })}`,
     ),
     '',
+    'Cable model coverage',
+    `${wires.filter((w) => w.cable.maxCurrentA !== undefined).length} of ${wires.length} conductors have a current limit.`,
+    `${wires.filter((w) => w.cable.contactOhm !== undefined).length} of ${wires.length} include declared contact resistance.`,
+    `${wires.filter((w) => w.cable.thermalCPerW !== undefined).length} of ${wires.length} include estimated DC temperature rise.`,
+    'See cut-list.csv for losses including declared contacts. Copper uses 20 °C resistivity.',
+    'Rise uses the supplied thermal resistance for the whole lead. No thermal feedback.',
+    'Blank cable values omit the corresponding effect or limit check.',
+    '',
     `System warnings (${analysis.diagnostics.length})`,
     ...analysis.diagnostics.map((d) => `  [${singleLine(d.code)}] ${singleLine(d.message)}`),
     '',
     ...(spiceNotes.length ? [...spiceNotes.map(singleLine), ''] : []),
     'Scope',
-    'This DC operating point does not check transient behavior, cable heating,',
-    'contact resistance, mechanical fit or real connector ratings.',
+    'The DC operating point alone does not verify transient behavior or real ratings.',
+    design.assembly
+      ? 'See assembly-fit.txt for layout checks and their limits.'
+      : 'No saved enclosure layout. Mechanical fit remains unverified.',
+    design.scenarios?.length
+      ? 'See system-tests.txt for simulated scenarios, checks and omissions.'
+      : 'No system scenarios saved. Transient behavior remains unverified.',
     'Check each board report for package caveats and SPICE omissions.',
     'A board netlist describes its standalone schematic. The system analysis',
     'treats externally supplied power headers as loads.',
@@ -285,6 +442,8 @@ export function assemblyDocuments(
     { name: 'bom.csv', data: encoder.encode(combinedBom(boards, wires)) },
     { name: 'wiring.csv', data: encoder.encode(wiringCsv(wires)) },
     { name: 'wiring.svg', data: encoder.encode(wiringSvg(wires)) },
+    { name: 'cut-list.csv', data: encoder.encode(cutList(wires)) },
+    { name: 'connector-pins.csv', data: encoder.encode(connectorPins(boards, wires, analysis)) },
     { name: 'validation-report.txt', data: encoder.encode(reports.join('\n')) },
   ]
 }

@@ -107,7 +107,10 @@ describe('Multi-board assembly export', () => {
       'bom.csv',
       'wiring.csv',
       'wiring.svg',
+      'cut-list.csv',
+      'connector-pins.csv',
       'validation-report.txt',
+      'assembly-fit.txt',
       'boards/B1.zip',
       'boards/B2.zip',
     ])
@@ -188,6 +191,56 @@ describe('Multi-board assembly export', () => {
     const blocked = buildSystemZip(design, WHEN)
     expect(blocked.problems.join(' ')).toMatch(/above .*rating/)
     expect(blocked.bytes.byteLength).toBe(0)
+  })
+
+  test('assembly instructions include model coverage, actual return, limits and revision by pad', () => {
+    const design = demoSystem()
+    const wire = design.cables[0],
+      connector = design.boards[0]?.connectors[0]
+    if (!wire || !connector) throw new Error('Missing demo wiring')
+    connector.family = '=1+2'
+    connector.pitchMm = 2.54
+    Object.assign(wire, {
+      contactOhm: 0.1,
+      capacitanceF: 1e-9,
+      capacitanceReturnId: 'return',
+      maxCurrentA: 1,
+      thermalCPerW: 30,
+    })
+    const archive = unpack(buildSystemZip(design, WHEN).bytes)
+    expect(archive.text('cut-list.csv')).toMatch(
+      /"W1".*"B1.V1 pad 1","B2.V1 pad 1",0.1,1,"",1e-9,"W2",30/,
+    )
+    expect(archive.text('connector-pins.csv')).toContain(`"B1",1,"J1","header","'=1+2",2.54,1`)
+    expect(archive.text('validation-report.txt')).toContain(
+      '1 of 2 conductors have a current limit.',
+    )
+    expect(archive.text('assembly-fit.txt')).toContain('unverified')
+    expect(archive.text('assembly.txt')).toContain('cut-list.csv')
+    wire.maxCurrentA = 0.001
+    expect(buildSystemZip(design, WHEN).bytes).toHaveLength(0)
+  })
+
+  test('recomputes saved scenario results before publishing and blocks newly failed limits', () => {
+    const design = demoSystem()
+    const check = {
+      mode: 'range' as const,
+      channel: ['current', 'feed'] as ['current', string],
+      min: 0,
+      max: 0.1,
+      startMs: 0,
+      endMs: 1,
+    }
+    design.scenarios = [
+      { id: 'bench', name: 'Bench check', durationMs: 1, steps: 10, events: [], checks: [check] },
+    ]
+    const first = buildSystemZip(design, WHEN)
+    expect(first.problems).toEqual([])
+    expect(unpack(first.bytes).text('system-tests.txt')).toContain('PASS')
+    check.max = 0.001
+    const blocked = buildSystemZip(design, WHEN)
+    expect(blocked.bytes).toHaveLength(0)
+    expect(blocked.problems.join(' ')).toContain('Bench check')
   })
 
   test('each archive follows its own saved board, layer stack and revision', () => {
