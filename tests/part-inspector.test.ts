@@ -70,6 +70,27 @@ const render = (definition: string, parameters: Parameters, reading?: PartReadin
     }),
   )
 
+describe('power source symbols and physical pins', () => {
+  const source = (count: number) =>
+    render('power_source', {
+      ...defaultParameters('power_source'),
+      terminal_count: { value: { kind: 'scalar', amount: count, unit: 'count' } },
+    })
+
+  test('a one-lead symbol explains the negative pad and its required ground connection', () => {
+    expect(source(1)).toContain('terminal_negative')
+    expect(source(1)).toContain('copper path to ground')
+  })
+
+  test.each([3, 4, 5, 6])('all %i leads appear in the tapped package drawing', (count) => {
+    const html = source(count)
+    expect(html).toContain(`Provisional · ${count} pads`)
+    expect(html).toContain(`tap_${count - 2}`)
+    expect(html).toContain(`Pad ${count}`)
+    expect(html).not.toContain('PinHeader_1x02')
+  })
+})
+
 describe('live rating headroom', () => {
   test('a Zener uses its declared power limit', () => {
     const html = render('diode_zener_silicon', defaultParameters('diode_zener_silicon'), {

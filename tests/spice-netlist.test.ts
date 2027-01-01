@@ -172,6 +172,33 @@ describe('formatSpiceValue — tidy engineering output', () => {
 describe('serializeSpiceNetlist — canvas → netlist', () => {
   const defs = (nodes: SavedNode[]) => nodes.map((n) => n.definition).sort()
 
+  test('exports a tapped source as separate sections and joins equal wire labels', () => {
+    const circuit = parseSpiceNetlist('* tapped\nV1 1 0 DC 5\nR1 1 0 1k\n.end').circuit
+    const source = byId(circuit.nodes, 'V1')
+    const feed = circuit.wires.find((w) => w.source === 'V1' && w.target === 'R1')
+    if (!source || !feed) throw new Error('Missing source or feed')
+    source.parameters = {
+      ...source.parameters,
+      terminal_count: { value: { kind: 'scalar', amount: 3, unit: 'count' } },
+    }
+    for (const id of ['L1', 'L2']) {
+      circuit.nodes.push({
+        id,
+        definition: 'net_label',
+        x: 0,
+        y: 0,
+        parameters: { net_name: { value: 'tap' } },
+      })
+    }
+    circuit.wires.push({ ...feed, id: 'label', source: 'L2', sourceHandle: 'reference_terminal' })
+    feed.sourceHandle = 'tap_1'
+    feed.target = 'L1'
+    feed.targetHandle = 'reference_terminal'
+    const { netlist, unsupported } = serializeSpiceNetlist(circuit)
+    expect(unsupported).toEqual([])
+    expect(netlist).toMatch(/^V1 n\d+ (\d+) DC 5\nV2 \1 0 DC 5\nR1 \1 0 1k$/m)
+  })
+
   test('round-trips a parsed netlist back to the same circuit', () => {
     const deck = '* RC\nV1 in 0 DC 5\nR1 in out 1k\nC1 out 0 100n\n.end'
     const first = parseSpiceNetlist(deck).circuit

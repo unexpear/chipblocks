@@ -126,6 +126,8 @@ export type BoardPart = {
   id: string
   definition: string
   footprintId?: string
+  /** A one-lead symbol needs its hidden return wired to board ground. */
+  needsGroundReturn?: boolean
   /**
    * Chip/cell pins when this part carries honest pin/pad data (a circuit block's ports, a cell
    * abstract, top-level chip I/O). When present, deriveBoard uses chip-level author-OR-derive

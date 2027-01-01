@@ -110,7 +110,7 @@ import { ConnectPointsOverlay, PendingWirePreview } from './canvas-overlays.tsx'
 import { CanvasScrollbars } from './canvas-scrollbars.tsx'
 import { groundedComponent } from './canvas-to-world.ts'
 import { loadCatalogWorld } from './catalog-loader.ts'
-import { applyChipFootprintEdit, chipPinsFromBlock } from './chip-footprint.ts'
+import { applyChipFootprintEdit } from './chip-footprint.ts'
 import {
   type CircuitFile,
   deserializeCircuit,
@@ -136,7 +136,7 @@ import { DistortionPanel } from './distortion-panel.tsx'
 import { DockablePanel } from './dockable-panel.tsx'
 import { DrawProgressCard } from './draw-progress.tsx'
 import type { Footprint } from './footprint.ts'
-import { applyUserOwnedFootprintEdit, footprintForPart } from './footprint-assignment.ts'
+import { applyUserOwnedFootprintEdit } from './footprint-assignment.ts'
 import { FootprintEditor } from './footprint-editor.tsx'
 import { chipdbTextOf, compileToIce40, ICE40_ONE_TILE_POOL } from './fpga-compile.ts'
 import { type ChipDescriptionFile, identifyBitstream, openFpgaDesign } from './fpga-open.ts'
@@ -225,6 +225,7 @@ import {
   type BoardPoint,
   type BoardProfile,
   type BoardSide,
+  boardPackage,
   canAssignBoardFootprint,
   computeRatsnest,
   deriveBoard,
@@ -11013,21 +11014,11 @@ function Canvas({
               void persistAuthoredFootprint(footprint)
               const node = nodesRef.current.find((n) => n.id === partId)
               if (node === undefined) return
-              const data = node.data as DeviceNodeData & {
-                block?: { ports: { id: string; label: string; name?: string }[] }
-              }
-              const base = {
-                definition: data.definition,
-                ...(data.footprintId ? { footprintId: data.footprintId } : {}),
-              }
-              // Chip/block keep-matching: when the node carries honest ports, prefer the chip path
-              // so an authored package write-back stays consistent with chip-level author-or-derive.
-              const block = data.block
-              const next =
-                data.definition === 'block' && block !== undefined && block.ports.length > 0
-                  ? applyChipFootprintEdit(base, chipPinsFromBlock(block), footprint)
-                  : applyUserOwnedFootprintEdit(base, footprint)
-              if (next.footprintId !== undefined && next.footprintId !== data.footprintId) {
+              const part = boardPartOfNode(node)
+              const next = part.chipPins
+                ? applyChipFootprintEdit(part, part.chipPins, footprint)
+                : applyUserOwnedFootprintEdit(part, footprint)
+              if (next.footprintId !== undefined && next.footprintId !== part.footprintId) {
                 onEditFootprint(partId, next.footprintId)
               }
             }}
@@ -11757,11 +11748,11 @@ function Canvas({
                       setNewFootprintOpen(true)
                     }}
                     onEditOwnedFootprint={() => {
-                      if (!selectedPart) return
-                      const fp = footprintForPart(selectedPart.definition, selectedPart.footprintId)
+                      if (!selectedNode) return
+                      const fp = boardPackage(boardPartOfNode(selectedNode))?.footprint
                       if (fp === undefined || !isUserFootprint(fp.id)) return
                       setNewFootprintOpen(false)
-                      setOwnedFootprintEdit({ partId: selectedPart.id, initial: fp })
+                      setOwnedFootprintEdit({ partId: selectedNode.id, initial: fp })
                     }}
                     {...(selectedPart &&
                     pcbBoard.placements.some((p) => p.partId === selectedPart.id)

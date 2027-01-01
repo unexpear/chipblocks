@@ -26,7 +26,7 @@ import {
   type CanvasTerminal,
   canvasToWorld,
 } from '../canvas-to-world.ts'
-import { expandMultiLeadSources } from '../multi-tap-source.ts'
+import { expandMultiLeadSources, railReturnBonds } from '../multi-tap-source.ts'
 import type { Point } from '../net-edge.tsx'
 import type { DeviceNodeData } from '../symbols.tsx'
 import { getUserPart, subscribeUserParts } from '../user-parts.ts'
@@ -364,17 +364,19 @@ export function canvasWorld(
     flatEdges.length !== edgeList.length ||
     lowered.edges !== canvasEdges
   ) {
-    // Keep only the drawing's electrical endpoints. Lower them with the same net rules on
-    // demand at the board boundary, without adding package pins to the solver's equations.
+    // Keep the package pins and any physical return required by a one-lead source.
+    const nodes = nodeList.map(toCanvasNode)
     world.schematic = {
-      nodes: nodeList.map(toCanvasNode),
-      edges: edgeList.map(({ id, source, sourceHandle, target, targetHandle }) => ({
-        id,
-        source,
-        sourceHandle: sourceHandle ?? null,
-        target,
-        targetHandle: targetHandle ?? null,
-      })),
+      nodes,
+      edges: [...edgeList, ...railReturnBonds(nodes)].map(
+        ({ id, source, sourceHandle, target, targetHandle }) => ({
+          id,
+          source,
+          sourceHandle: sourceHandle ?? null,
+          target,
+          targetHandle: targetHandle ?? null,
+        }),
+      ),
     }
   }
   return {

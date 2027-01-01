@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { BoardPackagePicker } from '../src/renderer/board-package-picker.tsx'
+import { boardPartOfNode } from '../src/renderer/board-parts.ts'
 import { INVERTER_BLOCK } from '../src/renderer/builtin-blocks.ts'
 import { chipPinsFromBlock } from '../src/renderer/chip-footprint.ts'
 import { deserializeCircuit, serializeCircuit } from '../src/renderer/circuit-file.ts'
@@ -41,6 +42,34 @@ afterEach(() => {
 })
 
 const gate = { id: 'U', definition: 'block', chipPins: chipPinsFromBlock(INVERTER_BLOCK) }
+
+test('a tapped source keeps all four physical pins on assignment and reload', () => {
+  const parameters = { terminal_count: { value: { kind: 'scalar', amount: 4, unit: 'count' } } }
+  const data = { definition: 'power_source', parameters }
+  const part = boardPartOfNode({ id: 'supply', data })
+  expect(boardPackage(part)?.footprint.id).toBe('provisional_4pad')
+  const options = boardFootprintOptions(part)
+  const header = options.find((fp) => fp.id === 'PinHeader_1x04_P2.54mm_Vertical')
+  if (!header) throw new Error('Missing tapped supply header')
+  expect(options.every((fp) => fp.pads.length >= 4)).toBe(true)
+  const saved = serializeCircuit(
+    [{ id: part.id, position: { x: 0, y: 0 }, data: { ...data, footprintId: header.id } }],
+    [],
+  )
+  const loaded = deserializeCircuit(JSON.stringify(saved))
+  if (!loaded.ok || !loaded.file.nodes[0]) throw new Error('Missing source')
+  const restored = boardPartOfNode({ id: part.id, data: loaded.file.nodes[0] })
+  const placed = deriveBoard([restored]).placements[0]
+  expect(placed?.footprintId).toBe(header.id)
+  expect(placed?.padMap).toEqual(
+    new Map([
+      ['terminal_positive', '1'],
+      ['tap_1', '2'],
+      ['tap_2', '3'],
+      ['terminal_negative', '4'],
+    ]),
+  )
+})
 
 function authoredPackage(count = 4) {
   return draftToFootprint({

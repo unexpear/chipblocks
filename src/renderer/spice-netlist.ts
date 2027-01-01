@@ -5,8 +5,14 @@ import {
   type SavedNode,
   type SavedWire,
 } from './circuit-file.ts'
+import { railReturnBonds } from './multi-tap-source.ts'
 import { buildNets, endpointKey } from './output-contention.ts'
-import { ANNOTATION_DEFINITIONS, defaultParameters } from './part-defaults.ts'
+import {
+  ANNOTATION_DEFINITIONS,
+  defaultParameters,
+  sourceTerminalCount,
+  sourceTerminalIds,
+} from './part-defaults.ts'
 
 /**
  * SPICE netlist import (circuit-io, format #1). Parses a plain SPICE deck into a CircuitFile — the same
@@ -521,7 +527,10 @@ const EXPORT_CARDS: Record<string, ExportCard> = {
 export function serializeSpiceNetlist(circuit: CircuitFile): SpiceExportResult {
   const unsupported: string[] = []
   const warnings: string[] = []
-  const { rootOf } = buildNets(circuit.wires)
+  const { rootOf } = buildNets(
+    [...circuit.wires, ...railReturnBonds(circuit.nodes)],
+    circuit.nodes.map((data) => ({ id: data.id, data })),
+  )
 
   const groundRoots = new Set<string>()
   for (const node of circuit.nodes) {
@@ -561,7 +570,12 @@ export function serializeSpiceNetlist(circuit: CircuitFile): SpiceExportResult {
   let modelDeviceExported = false
 
   for (const node of circuit.nodes) {
-    if (node.definition === 'ground' || node.definition === 'junction') continue
+    if (
+      node.definition === 'ground' ||
+      node.definition === 'junction' ||
+      node.definition === 'net_label'
+    )
+      continue
     // A text annotation's faithful SPICE form IS a comment — not an unsupported element; the
     // graphic shapes (line / rect / circle) have nothing to say in a netlist and are skipped.
     if (node.definition === 'text_note' || node.definition === 'text_box') {
@@ -584,7 +598,11 @@ export function serializeSpiceNetlist(circuit: CircuitFile): SpiceExportResult {
       continue
     }
     const name = nextName(card.prefix)
-    const nets = card.terminals.map((t) => netOf(node.id, t))
+    const terminals =
+      card.kind === 'source'
+        ? sourceTerminalIds(Math.max(2, sourceTerminalCount(node.parameters)))
+        : card.terminals
+    const nets = terminals.map((t) => netOf(node.id, t))
     if (card.kind === 'passive') {
       const value = amountOf(node, card.valueKey)
       if (value === undefined) {
@@ -600,7 +618,10 @@ export function serializeSpiceNetlist(circuit: CircuitFile): SpiceExportResult {
         ac > 0
           ? `SIN(${formatSpiceValue(dc)} ${formatSpiceValue(ac)} ${formatSpiceValue(freq)})`
           : `DC ${formatSpiceValue(dc)}`
-      cards.push(`${name} ${nets.join(' ')} ${drive}`)
+      for (let i = 1; i < nets.length; i++) {
+        const section = i === 1 ? name : nextName(card.prefix)
+        cards.push(`${section} ${nets[i - 1]} ${nets[i]} ${drive}`)
+      }
     } else {
       modelDeviceExported = true
       if (card.prefix === 'M') {

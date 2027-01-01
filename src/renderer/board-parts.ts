@@ -2,6 +2,7 @@ import type { Node } from '@xyflow/react'
 import type { BlockData } from './blocks.ts'
 import { chipPinsFromBlock } from './chip-footprint.ts'
 import { BOM_VALUE_PARAMS } from './footprint-assignment.ts'
+import { sourceTerminalCount, sourceTerminalIds } from './part-defaults.ts'
 import type { Board, BoardPart } from './pcb-board.ts'
 import type { BomRow } from './pcb-fab.ts'
 import type { DeviceNodeData } from './symbols.tsx'
@@ -12,13 +13,17 @@ export function boardPartOfNode(n: { id: string; data: unknown }): BoardPart {
     block?: { ports: { id: string; label: string; name?: string }[] }
   }
   const block = data.block
+  const leads = data.definition === 'power_source' ? sourceTerminalCount(data.parameters) : 0
   const chipPins =
     data.definition === 'block' && block !== undefined && block.ports.length > 0
       ? chipPinsFromBlock(block)
-      : undefined
+      : leads > 2
+        ? sourceTerminalIds(leads).map((id) => ({ id, name: id }))
+        : undefined
   return {
     id: n.id,
     definition: data.definition,
+    ...(leads === 1 ? { needsGroundReturn: true } : {}),
     ...(data.footprintId ? { footprintId: data.footprintId } : {}),
     ...(chipPins !== undefined ? { chipPins } : {}),
   }

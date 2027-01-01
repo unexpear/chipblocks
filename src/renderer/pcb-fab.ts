@@ -356,10 +356,12 @@ function assemblyProblems({ board, parts, ratsnest, bomRows }: FabReadinessInput
   const schematic = new Map(parts?.map((part) => [part.id, part]))
   if (parts && schematic.size !== parts.length) problems.push('Duplicate schematic part IDs.')
   const pads = new Map<string, PadBox>()
+  const padCount = new Map<string, number>()
   for (const box of ratsnest.padBoxes) {
     checkAttribute('net', box.net)
     if (pads.has(box.pad)) problems.push(`Duplicate pad ${box.pad} in the routing data.`)
     pads.set(box.pad, box)
+    padCount.set(box.net, (padCount.get(box.net) ?? 0) + 1)
   }
   const references = new Map<string, BomRow>()
   for (const row of bomRows) {
@@ -392,6 +394,14 @@ function assemblyProblems({ board, parts, ratsnest, bomRows }: FabReadinessInput
     // Derive the expected map independently. Comparing only the placed map to its own ratsnest
     // misses a swapped pair and silently accepts a missing pad for a currently unwired terminal.
     const source = schematic.get(placement.partId)
+    if (source?.needsGroundReturn) {
+      const negative = placement.padMap?.get('terminal_negative')
+      const pad = negative && pads.get(`${source.id}/${negative}`)
+      if (!pad || (padCount.get(pad.net) ?? 0) < 2)
+        problems.push(
+          `${ref} needs a physical ground return. Ground the load on this board or use two leads and wire the negative terminal.`,
+        )
+    }
     if (parts && !source) problems.push(`${ref} is missing from the schematic.`)
     if (source && row && row.definition !== source.definition)
       problems.push(`The BOM and schematic disagree on the part for ${ref}.`)

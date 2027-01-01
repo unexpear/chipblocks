@@ -18,6 +18,8 @@ import { getUserPart } from './user-parts.ts'
 /** Capture both ends of the schematic → pad assignment so a revision can't silently retarget a cable. */
 export function availablePins(board: SystemBoard): PinTarget[] {
   return board.circuit.nodes.flatMap((n) => {
+    // The system input model can replace only a two-terminal source.
+    if (n.definition === 'power_source' && sourceTerminalCount(n.parameters) !== 2) return []
     const pkg = boardPackage(boardPartOfNode({ id: n.id, data: n }))
     if (!pkg) return []
     return Array.from(pkg.padMap, ([terminal, pad]) => ({

@@ -1,4 +1,5 @@
 import type { CanvasEdgeLike, CanvasNodeLike } from './blocks.ts'
+import type { CanvasNode } from './canvas-to-world.ts'
 import type { Parameters } from './part-defaults.ts'
 import { sourceTerminalCount } from './part-defaults.ts'
 
@@ -30,6 +31,29 @@ import { sourceTerminalCount } from './part-defaults.ts'
  */
 
 export type LeadAlias = { outer: string; inner: string }
+
+function railReturn(source: string, ground: string) {
+  return {
+    id: `${source}.rail_return`,
+    source,
+    sourceHandle: 'terminal_negative',
+    target: ground,
+    targetHandle: 'reference_terminal',
+    data: { internalBond: true },
+  }
+}
+
+/** The PCB and exported netlist need the same hidden return as the solver,
+ * using only ground symbols and sources visible at the package boundary. */
+export function railReturnBonds(nodes: readonly CanvasNode[]) {
+  const ground = nodes.find((n) => n.definition === 'ground')
+  if (!ground) return []
+  return nodes.flatMap((n) =>
+    n.definition === 'power_source' && sourceTerminalCount(n.parameters) === 1
+      ? [railReturn(n.id, ground.id)]
+      : [],
+  )
+}
 
 /**
  * The probe aliases a multi-lead source's ORIGINAL leads resolve to after
@@ -91,16 +115,8 @@ export function expandMultiLeadSources(
       // The rail lead: the source itself stays; its hidden − side bonds to
       // ground (when there is one — otherwise it is honestly floating).
       outNodes.push(node)
-      if (groundId !== undefined && groundId !== node.id) {
-        outEdges.push({
-          id: `${node.id}.rail_return`,
-          source: node.id,
-          sourceHandle: 'terminal_negative',
-          target: groundId,
-          targetHandle: 'reference_terminal',
-          data: { internalBond: true },
-        } as CanvasEdgeLike)
-      }
+      if (groundId !== undefined && groundId !== node.id)
+        outEdges.push(railReturn(node.id, groundId))
       continue
     }
 

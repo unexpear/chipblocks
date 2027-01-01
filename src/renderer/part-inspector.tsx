@@ -1,7 +1,8 @@
 import { type CSSProperties, useEffect, useRef, useState } from 'react'
 import { acLossParameters } from '../ac-analysis.ts'
 import { BoardPackagePicker } from './board-package-picker.tsx'
-import { footprintForPart, footprintOptions } from './footprint-assignment.ts'
+import { boardPartOfNode } from './board-parts.ts'
+import { footprintOptions } from './footprint-assignment.ts'
 import { FootprintView } from './footprint-view.tsx'
 import {
   defaultParameters,
@@ -12,6 +13,7 @@ import {
   sourceWaveform,
 } from './part-defaults.ts'
 import type { PartReading } from './part-readings.ts'
+import { boardPackage } from './pcb-board.ts'
 import type { PlacedPadEdit } from './placement-pad-edit.ts'
 import { THEME } from './theme.ts'
 import { HelpTip } from './tooltip.tsx'
@@ -743,10 +745,12 @@ export function PartInspector({
           with the PICKER to choose among the part's options (0402/0603/0805, SOT-23/TO-92). */}
       {(() => {
         // A custom part with no available land still needs a way to create its first one.
-        const picker = getUserPart(selected.definition) ? (
-          <BoardPackagePicker part={selected} onAssign={onFootprint} onNew={onNewFootprint} />
-        ) : null
-        const fp = footprintForPart(selected.definition, selected.footprintId)
+        const part = boardPartOfNode({ id: selected.id, data: selected })
+        const picker =
+          getUserPart(part.definition) || part.chipPins || part.needsGroundReturn ? (
+            <BoardPackagePicker part={part} onAssign={onFootprint} onNew={onNewFootprint} />
+          ) : null
+        const fp = boardPackage(part)?.footprint
         if (fp === undefined) return picker
         const options = picker ? [] : footprintOptions(selected.definition)
         return (
@@ -1097,10 +1101,10 @@ export function PartInspector({
                 {leads !== 2 ? (
                   <div style={sourceNote}>
                     {leads === 1
-                      ? 'rail lead — the return is bonded to the circuit’s ground'
-                      : `tapped stack: ${leads - 1} sections of ${
+                      ? 'The symbol hides the negative lead. On the PCB, the negative pad needs a copper path to ground.'
+                      : `This stack has ${leads - 1} sections of ${
                           amountOf(selected.parameters, 'nominal_voltage') ?? '?'
-                        } V each; tap_1 sits one section under the +`}
+                        } V each. Tap 1 sits one section below the positive lead.`}
                   </div>
                 ) : null}
               </div>

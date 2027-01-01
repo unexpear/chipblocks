@@ -4,6 +4,10 @@ This phase connects package assignment, copper routing, board checks, project pe
 and desktop export. The [verification results](PROJECT-STATUS.md#verification-gates) cover
 the whole app. The examples below exercise the board workflow directly.
 
+A one-lead power source shows a ground symbol for its internal return. The board still needs
+a physical return from its negative pad. Check that the routed copper includes that connection.
+A tapped source needs a package with a pad for each lead. Provisional footprints block export.
+
 ## Two ways to verify the workflow
 
 **A packaged circuit.** Group a resistor with two external pins and wire the output to another
