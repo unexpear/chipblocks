@@ -83,6 +83,7 @@ type Props = Pick<
 > & {
   tabId: string
   projects: SystemTabs
+  commitFields: () => boolean
 }
 export function SystemProject(props: Props) {
   const { projects, tabId, design } = props
@@ -132,15 +133,18 @@ export function SystemProject(props: Props) {
     }
   }
   function save() {
+    if (!props.commitFields()) return
     if (window.chipblocks?.requestCircuitSave)
       return window.chipblocks.requestCircuitSave(tabId, false)
     try {
-      download(JSON.stringify(systemFile(design), null, 2), `${props.name}.chipblocks`)
+      download(JSON.stringify(systemFile(latest.current), null, 2), `${props.name}.chipblocks`)
     } catch (error) {
       note(String(error))
     }
   }
   async function exportAssembly() {
+    if (!props.commitFields()) return
+    const design = latest.current
     try {
       const result = buildSystemZip(design, new Date())
       if (result.problems.length) return note(result.problems.join(' '))

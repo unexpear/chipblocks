@@ -68,6 +68,14 @@ Opening the board by itself restores the standalone source. The example supply r
 an external source at a header. The PCB files do not manufacture a battery or regulator.
 The assembly needs an actual source and mating hardware.
 
+The system checks each embedded board's block settings before solving. A passive pin alone
+cannot supply a load. The power path check follows connections through the design and
+excludes the shared return. Actual conduction depends on the devices' operating states.
+The spacing check includes solved voltages at pads reached only through a cable.
+
+Save and export validate the field being edited. Press Escape to cancel an unfinished
+entry. Correct invalid input before leaving the inspector, since changing panels discards it.
+
 The solver uses a common wired return and the [copper model at 20 °C](src/wire-gauge.ts).
 It calculates the resistance of each conductor as resistivity times length divided by area.
 It checks the DC operating point against modeled device ratings and the limits entered

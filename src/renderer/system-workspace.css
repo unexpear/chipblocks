@@ -99,6 +99,10 @@
   width: 100%;
   font-size: 13px;
 }
+.cb-system input:invalid {
+  border-color: var(--sys-danger);
+  outline-color: var(--sys-danger);
+}
 .cb-system button:not(:disabled) {
   cursor: pointer;
 }

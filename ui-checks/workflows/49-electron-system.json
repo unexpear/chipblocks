@@ -78,8 +78,9 @@
         { "click": { "css": "[data-testid='system-cable'][data-cable-id='feed']" } },
         { "click": { "testid": "system-reverse" } },
         { "waitFor": { "type": "enabled", "sel": "systemWorkspace.export" } },
+        { "fill": { "testid": "system-length" }, "value": "35" },
         { "dialog": { "save": "{files}/Assembly.chipblocks" } },
-        { "click": "systemWorkspace.save" }
+        { "menu": "File ▸ Save Circuit" }
       ],
       "expect": [
         {
@@ -90,6 +91,7 @@
             { "at": "system.boards[0].connectors[0].pins[0].role", "eq": "supply" },
             { "at": "system.boards[1].connectors[0].pins[0].role", "eq": "load" },
             { "at": "system.boards[1].circuit.nodes[1].definition", "eq": "resistor" },
+            { "at": "system.cables[0].lengthM", "eq": 35 },
             { "at": "system.cables[0].to.pinId", "eq": "1" },
             { "at": "system.cables[1].to.pinId", "eq": "2" }
           ]

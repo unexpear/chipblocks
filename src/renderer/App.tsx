@@ -32,6 +32,7 @@ import { floorplanToLef } from './lef.ts'
 import { floorplanToLib } from './liberty.ts'
 import { namedCellLvs, summarizeLvs } from './lvs.ts'
 import { floorplanToOasis, writeOasis } from './oasis.ts'
+import { SystemFieldContext, useSystemFields } from './system-fields.ts'
 import type { SystemDesign } from './system-model.ts'
 import { bindSystem, SystemProject, type SystemTabs, startSystem } from './system-project.tsx'
 import { isLight, loadTheme, THEME, type ThemeName } from './theme.ts'
@@ -2744,6 +2745,12 @@ function Canvas({
   }, [project.template, project.loaded])
   const libraryIds = useRef(initial.libraryIds)
   const [system, setSystem] = useState(initial.system)
+  const {
+    track,
+    pending: editingSystem,
+    commit: commitFields,
+    hasPending: hasFieldDraft,
+  } = useSystemFields()
   const systemRef = useRef(system)
   systemRef.current = system
   const circuitActive = active && !system
@@ -4365,8 +4372,8 @@ function Canvas({
     [drawing, savedDraft, draft, pendingSave],
   )
   useLayoutEffect(() => {
-    if (!drawing) onEdited(tabId, edited, pendingSave !== null, !!system)
-  }, [tabId, onEdited, edited, drawing, pendingSave, system])
+    if (!drawing) onEdited(tabId, edited || editingSystem, pendingSave !== null, !!system)
+  }, [tabId, onEdited, edited, drawing, pendingSave, system, editingSystem])
 
   useEffect(() => {
     if (!active) return
@@ -4389,25 +4396,31 @@ function Canvas({
         })
         return
       }
+      if (!commitFields()) return
+      const savingDraft = latestDraft.current
       const version = designVersion.current
       let file: CircuitFile
       try {
-        file = projectFile(draft, libraryIds.current)
+        file = projectFile(savingDraft, libraryIds.current)
       } catch (error) {
         setNetlistReport({ kind: 'refused', title: 'Not saved', reason: String(error) })
         return
       }
-      setPendingSave(draft)
+      setPendingSave(savingDraft)
       void bridge.saveCircuitData(JSON.stringify(file, null, 2), request).then(
         (r) => {
           setPendingSave(null)
           if (designVersion.current !== version) return
           const effect = circuitSaveEffect(r)
           if (effect.kind === 'remember') {
-            setSavedDraft(draft)
+            setSavedDraft(savingDraft)
             const name = projectNameFromPath(effect.path)
             onRenameTab(tabId, name)
-            if (request.closeAfterSave && !hasProjectEdits(draft, latestDraft.current)) {
+            if (
+              request.closeAfterSave &&
+              !hasFieldDraft() &&
+              !hasProjectEdits(savingDraft, latestDraft.current)
+            ) {
               onCloseTab(tabId)
             }
             recordRecentProject({
@@ -4430,7 +4443,7 @@ function Canvas({
         },
       )
     })
-  }, [active, tabId, draft, onRenameTab, onCloseTab, pendingSave])
+  }, [active, tabId, commitFields, hasFieldDraft, onRenameTab, onCloseTab, pendingSave])
 
   // "Save as Template" (File menu): stash the CURRENT canvas as a reusable starter in the personal
   // templates library (~/.chipblocks/user-templates.json), so it shows up in the browser's "My templates"
@@ -4460,9 +4473,10 @@ function Canvas({
         })
         return
       }
+      if (!commitFields()) return
       let circuit: CircuitFile
       try {
-        circuit = projectFile(draft, libraryIds.current)
+        circuit = projectFile(latestDraft.current, libraryIds.current)
       } catch (error) {
         setNetlistReport({
           kind: 'refused',
@@ -4516,7 +4530,7 @@ function Canvas({
         window.dispatchEvent(new CustomEvent('chipblocks:user-templates'))
       })
     })
-  }, [active, draft, project.name])
+  }, [active, commitFields, project.name])
 
   const changeStackup = (patch: Partial<StackupOptions>) => {
     checkpointAction('board-stackup')
@@ -9963,23 +9977,26 @@ function Canvas({
   if (system)
     return (
       <div data-workspace-mode="system" style={{ height: '100%', position: 'relative' }}>
-        <SystemProject
-          design={system}
-          name={project.name}
-          light={light}
-          active={active}
-          projects={projects}
-          tabId={tabId}
-          saving={pendingSave !== null}
-          onUndo={doUndo}
-          onRedo={doRedo}
-          canUndo={undoHistory.current.past.length > 0}
-          canRedo={undoHistory.current.future.length > 0}
-          onChange={(next) => {
-            checkpointAction('system')
-            setSystem(next)
-          }}
-        />
+        <SystemFieldContext.Provider value={track}>
+          <SystemProject
+            commitFields={commitFields}
+            design={system}
+            name={project.name}
+            light={light}
+            active={active}
+            projects={projects}
+            tabId={tabId}
+            saving={pendingSave !== null}
+            onUndo={doUndo}
+            onRedo={doRedo}
+            canUndo={undoHistory.current.past.length > 0}
+            canRedo={undoHistory.current.future.length > 0}
+            onChange={(next) => {
+              checkpointAction('system')
+              setSystem(next)
+            }}
+          />
+        </SystemFieldContext.Provider>
         {netlistReport && (
           <NetlistReportCard report={netlistReport} onDismiss={() => setNetlistReport(null)} />
         )}

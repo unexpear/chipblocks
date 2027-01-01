@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useCallback, useContext, useState } from 'react'
 import { parseProvisionalFootprintId } from './footprint.ts'
 import { availablePins } from './system-boards.ts'
+import { SystemFieldContext } from './system-fields.ts'
 import {
   type Endpoint,
   endpointKey,
@@ -34,6 +35,13 @@ function Field({
   optional?: boolean
   testId?: string
 }) {
+  const track = useContext(SystemFieldContext)
+  const register = useCallback(
+    (input: HTMLInputElement | null) => {
+      if (input && track) return () => track(input, false)
+    },
+    [track],
+  )
   const numeric = min !== undefined
   const initial = value === undefined ? '' : String(value)
   return (
@@ -41,6 +49,14 @@ function Field({
       {label}
       <input
         key={initial}
+        ref={register}
+        onInput={(e) => {
+          const input = e.currentTarget
+          input.setCustomValidity(
+            !numeric && !input.value.trim() ? 'Enter a name or press Escape to cancel.' : '',
+          )
+          track?.(input, !input.validity.valid || input.value.trim() !== initial)
+        }}
         type={numeric ? 'number' : 'text'}
         data-testid={testId}
         defaultValue={initial}
@@ -52,6 +68,7 @@ function Field({
         placeholder={optional ? 'Unset' : undefined}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
+            e.currentTarget.setCustomValidity('')
             e.currentTarget.value = initial
             e.currentTarget.blur()
           }
@@ -65,9 +82,10 @@ function Field({
             (!v && !optional) ||
             (numeric && v && !Number.isFinite(Number(v)))
           ) {
-            input.value = initial
+            track?.(input, true)
             return
           }
+          track?.(input, false)
           input.value = v
           if (v !== initial) commit(v)
         }}

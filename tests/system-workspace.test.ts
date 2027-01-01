@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { demoSystem } from '../src/renderer/system-demo.ts'
+import { SystemFieldContext, useSystemFields } from '../src/renderer/system-fields.ts'
 import type { SystemDesign } from '../src/renderer/system-model.ts'
 import { solveSystem } from '../src/renderer/system-solve.ts'
 import { SystemWorkspace, type SystemWorkspaceProps } from '../src/renderer/system-workspace.tsx'
@@ -255,4 +256,45 @@ test('provisional pad targets stay labeled and selectable for simulation', () =>
   button('+ Pin')
   expect(design.boards[0]?.connectors[0]?.pins.at(-1)?.partId).toBe('F1')
   expect(host.textContent).toContain('Provisional pad for simulation')
+})
+
+test('a focused field participates in dirty tracking, validation and a single save checkpoint', () => {
+  let fields: ReturnType<typeof useSystemFields> | undefined
+  function Tab() {
+    fields = useSystemFields()
+    return createElement(
+      SystemFieldContext.Provider,
+      { value: fields.track },
+      createElement(SystemWorkspace, { ...props, design }),
+    )
+  }
+  props.onChange = vi.fn((next: SystemDesign) => {
+    design = next
+    root.render(createElement(Tab))
+  })
+  act(() => root.render(createElement(Tab)))
+  act(() => control('cable').click())
+  const input = host.querySelector<HTMLInputElement>('[data-testid="system-length"]')
+  if (!input) throw new Error('Missing length field')
+  const type = (text: string) =>
+    act(() => {
+      input.focus()
+      input.value = text
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  type('0')
+  expect(fields?.pending).toBe(true)
+  act(() => expect(fields?.commit()).toBe(false))
+  expect(design.cables[0]?.lengthM).toBe(0.3)
+  act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  expect(fields?.pending).toBe(false)
+  expect(input.value).toBe('0.3')
+  type('3')
+  type('35')
+  expect(fields?.pending).toBe(true)
+  expect(props.onChange).not.toHaveBeenCalled()
+  act(() => expect(fields?.commit()).toBe(true))
+  expect(design.cables[0]?.lengthM).toBe(35)
+  expect(props.onChange).toHaveBeenCalledOnce()
+  expect(fields?.pending).toBe(false)
 })
