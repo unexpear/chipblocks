@@ -853,8 +853,8 @@ describe('provisional lands', () => {
 
     const routing = routeBoard(ratsnest)
     const copper = gerberTopCopper(board, ratsnest, routing, WHEN)
-    expect(copper).toContain('%TO.P,probe_1,1*%')
-    expect(copper).toContain('%TO.P,probe_1,2*%')
+    expect(copper).toContain('%TO.P,U1,1*%')
+    expect(copper).toContain('%TO.P,U1,2*%')
     const drill = excellonDrill(board, routing, WHEN)
     expect(drill).toContain('ComponentDrill')
     expect(drill).toContain('T1C1.000')

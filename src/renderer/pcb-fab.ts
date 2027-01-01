@@ -369,8 +369,8 @@ function assemblyProblems({ board, parts, ratsnest, bomRows }: FabReadinessInput
   const placed = new Set<string>()
   const partIds = new Set<string>()
   for (const placement of board.placements) {
-    checkAttribute('part', placement.partId)
     const ref = placement.designator ?? placement.partId
+    checkAttribute('part', ref)
     if (placed.has(ref)) problems.push(`Duplicate placement reference ${ref}.`)
     if (partIds.has(placement.partId))
       problems.push(`Part ${placement.partId} is placed more than once.`)

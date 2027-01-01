@@ -76,6 +76,28 @@ const TH_BOARD: Board = {
 }
 const EMPTY_RATSNEST: Ratsnest = { airwires: [], padBoxes: [] }
 
+test('all layer attributes use the assembly references and preserve pad net associations', () => {
+  const defs: [string, string][] = [
+    ['resistor_3', 'resistor'],
+    ['led_2', 'led'],
+  ]
+  const board = deriveBoard(parts(defs))
+  const ratsnest = computeRatsnest(
+    world(defs, [['resistor_3', 'terminal_a', 'led_2', 'anode']]),
+    board,
+  )
+  const copper = gerberTopCopper(board, ratsnest, routeBoard(ratsnest), WHEN)
+  const net = ratsnest.airwires[0]?.net
+  expect(net).toBeDefined()
+  expect(copper).toContain(`%TO.P,R3,1*%\n%TO.N,${net}*%`)
+  expect(copper).toContain(`%TO.P,D2,2*%\n%TO.N,${net}*%`)
+  for (const layer of [gerberMask, gerberPaste, gerberFabrication, gerberSilkscreen]) {
+    const file = layer(board, 'Top', WHEN)
+    expect(file).toContain('%TO.C,R3*%')
+    expect(file).not.toMatch(/%TO\.C,(resistor_3|led_2)/)
+  }
+})
+
 describe('top copper', () => {
   const { board, ratsnest, routing } = routedPair()
   const gerber = gerberTopCopper(board, ratsnest, routing, WHEN)

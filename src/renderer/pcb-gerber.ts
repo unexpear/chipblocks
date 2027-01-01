@@ -212,6 +212,7 @@ export function padNets(ratsnest: Ratsnest): Map<string, string> {
   return new Map(ratsnest.padBoxes.map((b) => [b.pad, b.net]))
 }
 
+type PadFlash = { partId: string; reference: string; padId: string; at: BoardPoint; code: number }
 type PadFilter = (pad: Pad) => boolean
 const ALL_PADS: PadFilter = () => true
 const THROUGH_HOLE_ONLY: PadFilter = (pad) => pad.type === 'through_hole'
@@ -224,9 +225,8 @@ function planFlashes(
   filter: PadFilter,
   aperFunction: string | null,
   problems?: string[],
-): { partId: string; padId: string; at: { x: number; y: number }; code: number }[] {
-  const flashes: { partId: string; padId: string; at: { x: number; y: number }; code: number }[] =
-    []
+): PadFlash[] {
+  const flashes: PadFlash[] = []
   for (const placement of board.placements) {
     const fp = footprintByPlacement(placement)
     if (fp === undefined) {
@@ -239,6 +239,7 @@ function planFlashes(
       if (!filter(pad)) continue
       flashes.push({
         partId: placement.partId,
+        reference: placement.designator ?? placement.partId,
         padId: pad.id,
         at: placePoint(placement, pad.center),
         code: apertures.code(padApertureBody(pad, placement.rotation), aperFunction),
@@ -250,10 +251,7 @@ function planFlashes(
 
 /** Emit one layer's flashes grouped per part, with the X2 object attributes the samples carry:
  *  copper layers tag every flash %TO.P,ref,pad% + %TO.N,net%; mask layers tag the part %TO.C,ref%. */
-function flashBody(
-  flashes: readonly { partId: string; padId: string; at: { x: number; y: number }; code: number }[],
-  nets: Map<string, string> | null,
-): string[] {
+function flashBody(flashes: readonly PadFlash[], nets: Map<string, string> | null): string[] {
   const lines: string[] = []
   let currentCode = -1
   let currentPart: string | null = null
@@ -267,7 +265,7 @@ function flashBody(
           lines.push(`D${f.code}*`)
           currentCode = f.code
         }
-        lines.push(`%TO.C,${safeField(f.partId)}*%`)
+        lines.push(`%TO.C,${safeField(f.reference)}*%`)
       }
     }
     if (nets !== null) {
@@ -275,7 +273,7 @@ function flashBody(
         lines.push(`D${f.code}*`)
         currentCode = f.code
       }
-      lines.push(`%TO.P,${safeField(f.partId)},${safeField(f.padId)}*%`)
+      lines.push(`%TO.P,${safeField(f.reference)},${safeField(f.padId)}*%`)
       const net = nets.get(`${f.partId}/${f.padId}`)
       if (net !== undefined) lines.push(`%TO.N,${safeField(net)}*%`)
     } else if (f.code !== currentCode) {
@@ -481,7 +479,8 @@ export function gerberSilkscreen(
       problems?.push(unresolvedFootprintProblem(placement))
       continue
     }
-    body.push(`%TO.C,${safeField(placement.partId)}*%`)
+    const designator = placement.designator ?? placement.partId
+    body.push(`%TO.C,${safeField(designator)}*%`)
     for (const s of fp.silkscreen) {
       draw(
         apertures.code(`C,${apNum(s.width)}`, null),
@@ -489,7 +488,6 @@ export function gerberSilkscreen(
         placePoint(placement, s.to),
       )
     }
-    const designator = placement.designator ?? placement.partId
     const text = strokeText(designator, silkReferenceAnchor(placement, fp), SILK_TEXT.heightMm)
     if (text.missing.length > 0) {
       body.push(
@@ -541,7 +539,8 @@ export function gerberFabrication(
       continue
     }
     if (fp.fabrication.length === 0) continue
-    body.push(`%TO.C,${safeField(placement.partId)}*%`)
+    const designator = placement.designator ?? placement.partId
+    body.push(`%TO.C,${safeField(designator)}*%`)
     for (const s of fp.fabrication) {
       draw(
         apertures.code(`C,${apNum(s.width)}`, null),
