@@ -75,6 +75,7 @@ function build(display: BlockData, drivenPorts: string[] = []) {
       sourceHandle: e.sourceHandle ?? null,
       targetHandle: e.targetHandle ?? null,
     })),
+    flat.portTarget.values(),
   )
   const solution = solveDCRobust(world)
   return {

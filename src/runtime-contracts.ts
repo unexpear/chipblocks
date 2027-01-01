@@ -275,7 +275,8 @@ export type RuntimeCausalEvent = {
 }
 
 export function analysisStateForStatus(status: string): AnalysisState {
-  if (status === 'solved' || status === 'unsupported-element') return 'complete'
+  if (status === 'solved') return 'complete'
+  if (status === 'unsupported-element') return 'waiting'
   if (status === 'too-large' || status === 'over-budget' || status === 'invalid-circuit')
     return 'blocked'
   if (

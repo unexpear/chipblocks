@@ -35,6 +35,7 @@ function solve(nodes: CanvasNodeLike[], edges: CanvasEdgeLike[]) {
       sourceHandle: e.sourceHandle ?? null,
       targetHandle: e.targetHandle ?? null,
     })),
+    flat.portTarget.values(),
   )
   const solution = solveDCRobust(world)
   return {

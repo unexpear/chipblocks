@@ -108,7 +108,10 @@ function commonEmitter(beta: number): World {
     id: 'q1',
     kind_ref: 'primitive_device',
     definition: 'transistor_bjt_npn',
-    parameters: { forward_beta: scalar(beta, '1') },
+    parameters: {
+      saturation_current: scalar(1e-14, 'ampere'),
+      forward_current_gain: scalar(beta, 'dimensionless'),
+    },
     connects: [
       { terminal: 'base', net: 'base' },
       { terminal: 'collector', net: 'coll' },
@@ -122,6 +125,7 @@ describe('solveDCByPseudoTransient — real-circuit final answer', () => {
   test('lands on the same operating point as a direct solve (within tolerance)', () => {
     const truth = solveDC(commonEmitter(150))
     expect(truth.status).toBe('solved')
+    expect(truth.branches.get('q1')).toBeGreaterThan(0.01)
     const ptr = solveDCByPseudoTransient(commonEmitter(150))
     expect(ptr.status).toBe('solved')
     expect(maxNodeDiff(ptr, truth)).toBeLessThan(SOLVER_TOLERANCE_V)
@@ -220,6 +224,7 @@ describe('adaptive pseudo-capacitance from circuit scale', () => {
   test('adaptive coast still ungapped-converges to the direct OP', () => {
     const truth = solveDC(commonEmitter(150))
     expect(truth.status).toBe('solved')
+    expect(truth.branches.get('q1')).toBeGreaterThan(0.01)
     const ptr = solveDCByPseudoTransient(commonEmitter(150))
     expect(ptr.status).toBe('solved')
     expect(maxNodeDiff(ptr, truth)).toBeLessThan(SOLVER_TOLERANCE_V)

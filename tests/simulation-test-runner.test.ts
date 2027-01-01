@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { acTestResponse } from '../src/ac-analysis.ts'
 import type { World } from '../src/cross-fk-validator.ts'
+import { solveDC } from '../src/dc-solver.ts'
 import { NAND2_BLOCK } from '../src/renderer/builtin-blocks.ts'
 import * as traceEngine from '../src/renderer/run-trace.ts'
 import {
@@ -9,6 +10,7 @@ import {
 } from '../src/renderer/simulation-test-runner.ts'
 import type { SimulationAssertion } from '../src/simulation-assertions.ts'
 import { simulationPreflight } from '../src/simulation-preflight.ts'
+import { solveTransient } from '../src/transient-solver.ts'
 
 const scalar = (amount: number, unit: string) => ({ value: { kind: 'scalar', amount, unit } })
 
@@ -346,6 +348,75 @@ describe('isolated simulation tests and topology preflight', () => {
     expect(simulationPreflight(world).map((finding) => finding.code)).toEqual(
       expect.arrayContaining(['duplicate-terminal', 'source-shorted']),
     )
+  })
+  test.each([
+    'zero resistance',
+    'missing resistance',
+    'missing terminal',
+  ])('an omitted load cannot turn a failed current check into a pass (%s)', (reason) => {
+    const world = loadedSource()
+    const load = world.instances.get('load')
+    if (!load) throw new Error('missing load')
+    const noCurrent: SimulationAssertion = {
+      ...voltageTest,
+      signal: 'current:source',
+      unit: 'ampere',
+      expected: { kind: 'near', value: 0, absolute: 1e-8, relative: 0 },
+    }
+    const dc = { kind: 'dc', projectAmbientC: 25 } as const
+    expect(runElectricalTestCopy(world, dc, [noCurrent]).reports[0]?.status).toBe('fail')
+    if (reason === 'missing terminal') {
+      load.connects?.pop()
+      world.nets.get('ground')?.members.pop()
+    } else {
+      load.parameters = reason === 'zero resistance' ? { resistance: scalar(0, 'ohm') } : {}
+    }
+    const solved = solveDC(world)
+    expect(solved.status).toBe('unsupported-element')
+    expect(solved.analysis?.why?.state).toBe('waiting')
+    expect(solved.analysis?.diagnostics[0]?.target?.blockId).toBe('load')
+    expect(solved.warnings).toHaveLength(1)
+    const result = runElectricalTestCopy(world, dc, [noCurrent])
+    expect(result.passed).toBe(false)
+    expect(result.reports[0]?.status).toBe('unavailable')
+    const transient = runElectricalTestCopy(
+      world,
+      { kind: 'transient', timeStep: 0.001, duration: 0.01, projectAmbientC: 25 },
+      [voltageTest],
+    )
+    expect(transient.passed).toBe(false)
+    expect(transient.reports[0]?.status).toBe('unavailable')
+  })
+  test('invalid coupling prevents certifying a transient even when the rest solves', () => {
+    const world = loadedSource()
+    const connects = ['primary_a', 'primary_b', 'secondary_a', 'secondary_b'].map((terminal) => ({
+      terminal,
+      net: terminal.endsWith('_a') ? 'supply' : 'ground',
+      of: 'transformer',
+    }))
+    for (const { terminal, net } of connects)
+      world.nets.get(net)?.members.push({ instance: 'transformer', terminal })
+    world.instances.set('transformer', {
+      id: 'transformer',
+      kind_ref: 'primitive_device',
+      definition: 'transformer',
+      connects,
+      parameters: {
+        primary_inductance: scalar(0.1, 'henry'),
+        secondary_inductance: scalar(10, 'henry'),
+        coupling_coefficient: scalar(1.01, 'dimensionless'),
+      },
+    })
+    const run = { kind: 'transient', timeStep: 0.001, duration: 0.01, projectAmbientC: 25 } as const
+    const solved = solveTransient(world, run)
+    expect(solved.series[4]?.nodes.get('supply')).toBeCloseTo(1)
+    expect(solved.status).toBe('unsupported-element')
+    expect(solved.analysis?.why?.state).toBe('waiting')
+    const testResult = runElectricalTestCopy(world, run, [
+      { ...voltageTest, measurement: { kind: 'point', at: 0.004 } },
+    ])
+    expect(testResult.passed).toBe(false)
+    expect(testResult.reports[0]?.status).toBe('unavailable')
   })
   test('unsupported devices cannot certify a plausible supported-subcircuit result', () => {
     const world = loadedSource()

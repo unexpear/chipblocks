@@ -20,7 +20,12 @@ import {
   blockPortAliases,
   flattenBlocks,
 } from '../blocks.ts'
-import { type CanvasEdge, type CanvasNode, canvasToWorld } from '../canvas-to-world.ts'
+import {
+  type CanvasEdge,
+  type CanvasNode,
+  type CanvasTerminal,
+  canvasToWorld,
+} from '../canvas-to-world.ts'
 import { expandMultiLeadSources } from '../multi-tap-source.ts'
 import type { Point } from '../net-edge.tsx'
 import type { DeviceNodeData } from '../symbols.tsx'
@@ -243,7 +248,8 @@ export function userPartAliases(nodeList: Node[]): { outer: string; inner: strin
 function applyUserPartBehaviours(
   nodes: CanvasNode[],
   edges: CanvasEdge[],
-): { nodes: CanvasNode[]; edges: CanvasEdge[] } {
+  ports: CanvasTerminal[],
+): { nodes: CanvasNode[]; edges: CanvasEdge[]; ports: CanvasTerminal[] } {
   const behaviours = new Map<string, { definition: string; pinToTerminal: Map<string, string> }>()
   for (const node of nodes) {
     const behaviour = getUserPart(node.definition)?.behavesAs
@@ -254,7 +260,7 @@ function applyUserPartBehaviours(
     }
     behaviours.set(node.id, { definition: behaviour.definition, pinToTerminal })
   }
-  if (behaviours.size === 0) return { nodes, edges }
+  if (behaviours.size === 0) return { nodes, edges, ports }
 
   const loweredNodes = nodes.map((node) => {
     const behaviour = behaviours.get(node.id)
@@ -285,7 +291,10 @@ function applyUserPartBehaviours(
       sourceHandle: remap(edge.source, edge.sourceHandle),
       targetHandle: remap(edge.target, edge.targetHandle),
     }))
-  return { nodes: loweredNodes, edges: loweredEdges }
+  const loweredPorts = ports
+    .filter(({ nodeId, handleId }) => !onUnmappedPin(nodeId, handleId))
+    .map(({ nodeId, handleId }) => ({ nodeId, handleId: remap(nodeId, handleId) ?? handleId }))
+  return { nodes: loweredNodes, edges: loweredEdges, ports: loweredPorts }
 }
 
 /** The board needs external package pins even when the solver expands or renames them. */
@@ -303,6 +312,7 @@ export function canvasWorld(
   nodeList: Node[],
   edgeList: Edge[],
   routedGeoms?: Map<string, Point[]>,
+  digitalLoads: CanvasTerminal[] = [],
 ): {
   world: CanvasWorld
   drawn: Map<string, { lengthM: number; ohms: number }>
@@ -343,8 +353,11 @@ export function canvasWorld(
     resistanceOhms: drawn.get(e.id)?.ohms ?? 0,
   }))
   // Give behaviour-carrying user parts their real device physics before lowering.
-  const lowered = applyUserPartBehaviours(flatNodes.map(toCanvasNode), canvasEdges)
-  const world: CanvasWorld = canvasToWorld(lowered.nodes, lowered.edges)
+  const lowered = applyUserPartBehaviours(flatNodes.map(toCanvasNode), canvasEdges, [
+    ...flat.portTarget.values(),
+    ...digitalLoads,
+  ])
+  const world: CanvasWorld = canvasToWorld(lowered.nodes, lowered.edges, lowered.ports)
   if (
     flat.portTarget.size ||
     expanded.aliases.length ||

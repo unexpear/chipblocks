@@ -173,7 +173,14 @@ describe('the SPDT selector', () => {
     // Position A touches the wired throw → 9 V / 100 Ω flows.
     expect(Math.abs(solveDC(twoWireSpdt('throw_a')).branches.get('ra') ?? 0)).toBeCloseTo(0.09, 6)
     // Position B selects the UNWIRED throw → open, no current.
-    expect(Math.abs(solveDC(twoWireSpdt('throw_b')).branches.get('ra') ?? 1)).toBeLessThan(1e-9)
+    const open = twoWireSpdt('throw_b')
+    const dc = solveDC(open)
+    expect(dc.status).toBe('solved')
+    expect(dc.branches.get('sw')).toBe(0)
+    expect(Math.abs(dc.branches.get('ra') ?? 1)).toBeLessThan(1e-9)
+    const transient = solveTransient(open, { timeStep: 0.001, duration: 0.01 })
+    expect(transient.status).toBe('solved')
+    expect(transient.series[1]?.currents?.get('sw/common')).toBe(0)
   })
 
   test('the default position (absent param) is throw A', () => {

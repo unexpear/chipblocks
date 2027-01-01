@@ -69,6 +69,7 @@ import {
   identifyGround,
   KELVIN_OFFSET,
   LIGHT_CURRENT_DEFINITIONS,
+  lightBranchCurrent,
   lightCurrentTerminals,
   type MosfetElement,
   PHOTON_EV_NM,
@@ -84,6 +85,7 @@ import {
   type ScreenGridTube,
   SILICON_BANDGAP_EV,
   SOLVER_GMIN,
+  spdtOpenThrow,
   stampBjtCompanion,
   stampCccs,
   stampConductance,
@@ -97,7 +99,7 @@ import {
   type TriodeElement,
   type TunnelDiode,
 } from './dc-solver.ts'
-import { type DenseVector, zerosMatrix, zerosVector } from './dense-linear.ts'
+import { type DenseMatrix, type DenseVector, zerosMatrix, zerosVector } from './dense-linear.ts'
 import {
   companionModel,
   deriveSaturationCurrent,
@@ -159,7 +161,6 @@ import {
 } from './induction-motor-single-phase.ts'
 import { readEnumParam, readScalarParam } from './instance-params.ts'
 import { ldrResistance } from './light.ts'
-import { mathInstance as math } from './mathjs-instance.ts'
 import { mosfetOperatingPoint } from './mosfet-model.ts'
 import {
   generatorEmf,
@@ -191,6 +192,7 @@ import {
   tooLargeMessage,
 } from './solver-budget.ts'
 import { NR_MAX_ITERATIONS } from './solver-constants.ts'
+import { solverCoverage } from './solver-coverage.ts'
 import { SparseSession } from './sparse-linear.ts'
 import { propagationDelayS } from './transmission-line-model.ts'
 import { tunnelDiodeCompanion, tunnelDiodeCurrent } from './tunnel-diode-model.ts'
@@ -606,53 +608,20 @@ function recordLineSample(
   while (line.history.length > 2 && (line.history[1]?.t ?? t) < t - line.tau) line.history.shift()
 }
 
-/** A transformer (two magnetically-coupled windings) resolved for the time loop. */
+/** The final winding is the secondary. A tapped primary has two series halves. */
 type TransformerElement = {
   id: string
   pA: string
   pB: string
-  sA: string
-  sB: string
-  iPA: number | undefined
-  iPB: number | undefined
-  iSA: number | undefined
-  iSB: number | undefined
-  l1: number // primary self-inductance (H)
-  l2: number // secondary self-inductance (H)
-  m: number // mutual inductance k·√(L1·L2)
-  r1: number // primary winding resistance (Ω)
-  r2: number // secondary winding resistance (Ω)
-  rCore: number // core-loss resistance across the changing-flux branch (Ω); 0 ⇒ lossless
-  satFluxVs: number // saturation flux linkage (V·s); Infinity ⇒ not rated
-  i1Prev: number // primary inductive-branch current (pA → pB) at the previous step
-  i2Prev: number // secondary inductive-branch current (sA → sB) at the previous step
-  fluxVs: number // running ∫v_primary·dt (V·s) — the core's real flux linkage
-  saturationWarned: boolean
-}
-
-/**
- * A center-tapped transformer: THREE coupled windings on one core — two primary
- * halves (primary_a→primary_ct, primary_ct→primary_b) + the secondary. Each half
- * carries a quarter of the end-to-end primary inductance (L ∝ N²).
- */
-type CtTransformerElement = {
-  id: string
-  /** Winding terminal nets, [from, to] × 3: P-half-1, P-half-2, secondary. */
-  nets: [[string, string], [string, string], [string, string]]
-  idx: [
-    [number | undefined, number | undefined],
-    [number | undefined, number | undefined],
-    [number | undefined, number | undefined],
-  ]
-  /** 3×3 inductance matrix [[Lh, Mpp, Mps], [Mpp, Lh, Mps], [Mps, Mps, L2]]. */
+  idx: [number | undefined, number | undefined][]
   lMatrix: number[][]
-  /** Per-winding series resistance (each half gets primary_resistance/2). */
-  r: [number, number, number]
-  rCore: number // core-loss resistance across the changing-flux branch (Ω); 0 ⇒ lossless
-  satFluxVs: number // saturation flux linkage (V·s); Infinity ⇒ not rated
-  iPrev: [number, number, number]
-  fluxVs: number // running ∫v_full_primary·dt (V·s)
+  r: number[]
+  rCore: number
+  satFluxVs: number
+  iPrev: number[]
+  fluxVs: number
   saturationWarned: boolean
+  firstAux: number
 }
 
 /** A diode-family element resolved for the per-step Newton-Raphson loop. */
@@ -1687,17 +1656,17 @@ function resolveTransmissionLine(
 function resolveTransformer(
   inst: Instance,
   nodeIndex: Map<string, number>,
-  warnings: string[],
+  skip: (message: string) => void,
 ): TransformerElement | null {
   const l1 = readScalarParam(inst, 'primary_inductance')
   const l2 = readScalarParam(inst, 'secondary_inductance')
   const k = readScalarParam(inst, 'coupling_coefficient')
   if (l1 === undefined || l2 === undefined || k === undefined || l1 <= 0 || l2 <= 0) {
-    warnings.push(`Skipped transformer '${inst.id}' (missing/invalid inductances or coupling)`)
+    skip(`Skipped transformer '${inst.id}' (missing/invalid inductances or coupling)`)
     return null
   }
   if (k <= 0 || k > 1) {
-    warnings.push(`Skipped transformer '${inst.id}' (coupling_coefficient must be 0 < k ≤ 1)`)
+    skip(`Skipped transformer '${inst.id}' (coupling_coefficient must be 0 < k ≤ 1)`)
     return null
   }
   const net = (terminal: string) => inst.connects?.find((c) => c.terminal === terminal)?.net
@@ -1705,95 +1674,47 @@ function resolveTransformer(
   const pB = net('primary_b')
   const sA = net('secondary_a')
   const sB = net('secondary_b')
-  if (pA === undefined || pB === undefined || sA === undefined || sB === undefined) {
-    warnings.push(`Skipped transformer '${inst.id}' (missing winding terminal connects)`)
+  const ct = inst.definition === 'transformer_center_tapped' ? net('primary_ct') : undefined
+  if (
+    pA === undefined ||
+    pB === undefined ||
+    sA === undefined ||
+    sB === undefined ||
+    (inst.definition === 'transformer_center_tapped' && ct === undefined)
+  ) {
+    skip(`Skipped transformer '${inst.id}' (missing winding terminal connects)`)
     return null
   }
+  const r1 = readScalarParam(inst, 'primary_resistance') ?? 0
+  const r2 = readScalarParam(inst, 'secondary_resistance') ?? 0
+  // Half the turns give a quarter of the end-to-end inductance.
+  const inductances = ct === undefined ? [l1, l2] : [l1 / 4, l1 / 4, l2]
+  const windings: [string, string][] =
+    ct === undefined
+      ? [
+          [pA, pB],
+          [sA, sB],
+        ]
+      : [
+          [pA, ct],
+          [ct, pB],
+          [sA, sB],
+        ]
   return {
     id: inst.id,
     pA,
     pB,
-    sA,
-    sB,
-    iPA: nodeIndex.get(pA),
-    iPB: nodeIndex.get(pB),
-    iSA: nodeIndex.get(sA),
-    iSB: nodeIndex.get(sB),
-    l1,
-    l2,
-    m: k * Math.sqrt(l1 * l2),
-    r1: readScalarParam(inst, 'primary_resistance') ?? 0,
-    r2: readScalarParam(inst, 'secondary_resistance') ?? 0,
+    idx: windings.map(([a, b]) => [nodeIndex.get(a), nodeIndex.get(b)]),
+    lMatrix: inductances.map((a, i) =>
+      inductances.map((b, j) => (i === j ? a : k * Math.sqrt(a * b))),
+    ),
+    r: ct === undefined ? [r1, r2] : [r1 / 2, r1 / 2, r2],
     rCore: readScalarParam(inst, 'core_loss_resistance') ?? 0,
     satFluxVs: readScalarParam(inst, 'saturation_flux_linkage') ?? Number.POSITIVE_INFINITY,
-    i1Prev: 0,
-    i2Prev: 0,
+    iPrev: windings.map(() => 0),
     fluxVs: 0,
     saturationWarned: false,
-  }
-}
-
-function resolveCtTransformer(
-  inst: Instance,
-  nodeIndex: Map<string, number>,
-  warnings: string[],
-): CtTransformerElement | null {
-  const l1 = readScalarParam(inst, 'primary_inductance')
-  const l2 = readScalarParam(inst, 'secondary_inductance')
-  const k = readScalarParam(inst, 'coupling_coefficient')
-  if (l1 === undefined || l2 === undefined || k === undefined || l1 <= 0 || l2 <= 0) {
-    warnings.push(`Skipped CT transformer '${inst.id}' (missing/invalid inductances or coupling)`)
-    return null
-  }
-  if (k <= 0 || k > 1) {
-    warnings.push(`Skipped CT transformer '${inst.id}' (coupling_coefficient must be 0 < k ≤ 1)`)
-    return null
-  }
-  const net = (terminal: string) => inst.connects?.find((c) => c.terminal === terminal)?.net
-  const pA = net('primary_a')
-  const ct = net('primary_ct')
-  const pB = net('primary_b')
-  const sA = net('secondary_a')
-  const sB = net('secondary_b')
-  if (
-    pA === undefined ||
-    ct === undefined ||
-    pB === undefined ||
-    sA === undefined ||
-    sB === undefined
-  ) {
-    warnings.push(`Skipped CT transformer '${inst.id}' (missing winding terminal connects)`)
-    return null
-  }
-  // Each half has a quarter of the end-to-end inductance (half the turns, L ∝ N²);
-  // halves couple to each other (Mpp) and to the secondary (Mps) through the core.
-  const lHalf = l1 / 4
-  const mPP = k * lHalf
-  const mPS = k * Math.sqrt(lHalf * l2)
-  const rHalf = (readScalarParam(inst, 'primary_resistance') ?? 0) / 2
-  return {
-    id: inst.id,
-    nets: [
-      [pA, ct],
-      [ct, pB],
-      [sA, sB],
-    ],
-    idx: [
-      [nodeIndex.get(pA), nodeIndex.get(ct)],
-      [nodeIndex.get(ct), nodeIndex.get(pB)],
-      [nodeIndex.get(sA), nodeIndex.get(sB)],
-    ],
-    lMatrix: [
-      [lHalf, mPP, mPS],
-      [mPP, lHalf, mPS],
-      [mPS, mPS, l2],
-    ],
-    r: [rHalf, rHalf, readScalarParam(inst, 'secondary_resistance') ?? 0],
-    rCore: readScalarParam(inst, 'core_loss_resistance') ?? 0,
-    satFluxVs: readScalarParam(inst, 'saturation_flux_linkage') ?? Number.POSITIVE_INFINITY,
-    iPrev: [0, 0, 0],
-    fluxVs: 0,
-    saturationWarned: false,
+    firstAux: 0,
   }
 }
 
@@ -1814,149 +1735,6 @@ export function transformerSaturationFactor(fluxVs: number, satFluxVs: number): 
     TRANSFORMER_SATURATED_FRACTION +
     (1 - TRANSFORMER_SATURATED_FRACTION) / (1 + overdrive ** TRANSFORMER_SATURATION_SHARPNESS)
   )
-}
-
-/**
- * The center-tapped transformer's backward-Euler companion. The two primary halves and the secondary
- * are the inductive unknowns; a fourth unknown is the core-loss current across the changing-flux path
- * spanning both primary halves. As with the two-winding transformer, the returned G/Ih relation is for
- * total terminal currents, while J/Jh advances only the inductive branch history.
- */
-type CtTransformerCompanion = {
-  G: number[][]
-  ih: number[]
-  J: number[][]
-  jh: number[]
-}
-
-function ctTransformerStep(tr: CtTransformerElement, dt: number): CtTransformerCompanion {
-  const saturationFactor = transformerSaturationFactor(tr.fluxVs, tr.satFluxVs)
-  const inductive = tr.lMatrix.map((row) => row.map((value) => (saturationFactor * value) / dt))
-  const history = inductive.map((row) =>
-    row.reduce(
-      (sum, coefficient, column) => sum + coefficient * (tr.iPrev[column as 0 | 1 | 2] ?? 0),
-      0,
-    ),
-  )
-  const coreConductance = tr.rCore > 0 ? 1 / tr.rCore : 0
-  const system = [
-    [
-      (inductive[0]?.[0] ?? 0) + (tr.r[0] ?? 0),
-      inductive[0]?.[1] ?? 0,
-      inductive[0]?.[2] ?? 0,
-      tr.r[0] ?? 0,
-    ],
-    [
-      inductive[1]?.[0] ?? 0,
-      (inductive[1]?.[1] ?? 0) + (tr.r[1] ?? 0),
-      inductive[1]?.[2] ?? 0,
-      tr.r[1] ?? 0,
-    ],
-    [inductive[2]?.[0] ?? 0, inductive[2]?.[1] ?? 0, (inductive[2]?.[2] ?? 0) + (tr.r[2] ?? 0), 0],
-    [
-      -coreConductance * ((inductive[0]?.[0] ?? 0) + (inductive[1]?.[0] ?? 0)),
-      -coreConductance * ((inductive[0]?.[1] ?? 0) + (inductive[1]?.[1] ?? 0)),
-      -coreConductance * ((inductive[0]?.[2] ?? 0) + (inductive[1]?.[2] ?? 0)),
-      1,
-    ],
-  ]
-  const inverse = math.inv(system) as number[][]
-  const solve = (rightHandSide: number[]) =>
-    inverse.map((row) =>
-      row.reduce((sum, coefficient, column) => sum + coefficient * (rightHandSide[column] ?? 0), 0),
-    )
-  const unitVoltage = [solve([1, 0, 0, 0]), solve([0, 1, 0, 0]), solve([0, 0, 1, 0])]
-  const historySolution = solve([
-    history[0] ?? 0,
-    history[1] ?? 0,
-    history[2] ?? 0,
-    -coreConductance * ((history[0] ?? 0) + (history[1] ?? 0)),
-  ])
-  const terminalCurrent = (solution: number[]) => [
-    (solution[0] ?? 0) + (solution[3] ?? 0),
-    (solution[1] ?? 0) + (solution[3] ?? 0),
-    solution[2] ?? 0,
-  ]
-  const terminalSolutions = unitVoltage.map(terminalCurrent)
-  return {
-    G: [0, 1, 2].map((output) => terminalSolutions.map((solution) => solution[output] ?? 0)),
-    ih: terminalCurrent(historySolution),
-    J: [0, 1, 2].map((output) => unitVoltage.map((solution) => solution[output] ?? 0)),
-    jh: [historySolution[0] ?? 0, historySolution[1] ?? 0, historySolution[2] ?? 0],
-  }
-}
-
-/**
- * The transformer's backward-Euler companion for one step. The winding copper is in series with the
- * coupled inductive branch, while core loss is a conductance across that changing-flux branch. Putting
- * the core resistor directly across the copper-inclusive terminals would make it draw V/R under a DC
- * winding drop, even though real eddy-current and hysteresis loss needs changing flux.
- *
- * The three unknowns are the primary inductive current, secondary inductive current, and core-loss current:
- *
- *   v = R·i_terminal + L/Δt·(i_inductive − i_prev)
- *   i_terminal = i_inductive + [i_core, 0]
- *   i_core = v_inductive_primary / R_core
- *
- * Solving this augmented system also keeps perfectly coupled transformers (k = 1) well-defined whenever
- * their declared winding/core resistances make the physical circuit well-posed.
- *
- * Past core saturation L1/L2/M are all scaled by the same flux-dependent factor, so k is preserved and
- * the magnetizing inductance collapses — the primary draws a large magnetizing current, the real inrush.
- */
-type TransformerCompanion = {
-  g11: number
-  g12: number
-  g21: number
-  g22: number
-  ih1: number
-  ih2: number
-  j11: number
-  j12: number
-  j21: number
-  j22: number
-  jh1: number
-  jh2: number
-}
-
-function transformerStep(tr: TransformerElement, dt: number): TransformerCompanion {
-  const saturationFactor = transformerSaturationFactor(tr.fluxVs, tr.satFluxVs)
-  const l1 = saturationFactor * tr.l1
-  const l2 = saturationFactor * tr.l2
-  const mutualInductance = saturationFactor * tr.m
-  const inductive11 = l1 / dt
-  const inductive12 = mutualInductance / dt
-  const inductive22 = l2 / dt
-  const history1 = inductive11 * tr.i1Prev + inductive12 * tr.i2Prev
-  const history2 = inductive12 * tr.i1Prev + inductive22 * tr.i2Prev
-  const coreConductance = tr.rCore > 0 ? 1 / tr.rCore : 0
-  const system = [
-    [tr.r1 + inductive11, inductive12, tr.r1],
-    [inductive12, tr.r2 + inductive22, 0],
-    [-coreConductance * inductive11, -coreConductance * inductive12, 1],
-  ]
-  const inverse = math.inv(system) as number[][]
-  const solve = (rightHandSide: number[]) =>
-    inverse.map((row) =>
-      row.reduce((sum, coefficient, column) => sum + coefficient * (rightHandSide[column] ?? 0), 0),
-    )
-  const unitVoltage1 = solve([1, 0, 0])
-  const unitVoltage2 = solve([0, 1, 0])
-  const history = solve([history1, history2, -coreConductance * history1])
-  return {
-    g11: (unitVoltage1[0] ?? 0) + (unitVoltage1[2] ?? 0),
-    g12: (unitVoltage2[0] ?? 0) + (unitVoltage2[2] ?? 0),
-    g21: unitVoltage1[1] ?? 0,
-    g22: unitVoltage2[1] ?? 0,
-    ih1: (history[0] ?? 0) + (history[2] ?? 0),
-    ih2: history[1] ?? 0,
-    j11: unitVoltage1[0] ?? 0,
-    j12: unitVoltage2[0] ?? 0,
-    j21: unitVoltage1[1] ?? 0,
-    j22: unitVoltage2[1] ?? 0,
-    jh1: history[0] ?? 0,
-    jh2: history[1] ?? 0,
-  }
 }
 
 /**
@@ -2385,83 +2163,43 @@ function nameplateMismatchNote(
 }
 
 /**
- * Stamp a transformer's coupled backward-Euler companion: a 2×2 conductance block
- * across (primary, secondary) winding voltages plus per-winding history sources.
+ * Keep the winding currents as MNA unknowns. For perfect coupling and no winding
+ * resistance, the inductance matrix is singular on its own. The external loads
+ * supply the remaining equations, so the whole circuit can still have a unique solution.
+ *
+ * V = R·I_terminal + L·(I_inductive − I_previous)/dt.
+ * Core loss spans the full primary inside its copper resistance. The loss
+ * current flows through both primary halves but never into the secondary.
  */
 function stampTransformerCompanion(
   tr: TransformerElement,
   dt: number,
-  // biome-ignore lint/suspicious/noExplicitAny: mathjs Matrix is polymorphic
-  M: any,
-  // biome-ignore lint/suspicious/noExplicitAny: mathjs Matrix is polymorphic
-  b: any,
+  M: DenseMatrix,
+  b: DenseVector,
 ): void {
-  const { g11, g12, g21, g22, ih1, ih2 } = transformerStep(tr, dt)
-  const add = (i: number | undefined, j: number | undefined, val: number) => {
-    if (i !== undefined && j !== undefined) M.set([i, j], (M.get([i, j]) ?? 0) + val)
-  }
-  const addB = (i: number | undefined, val: number) => {
-    if (i !== undefined) b.set([i, 0], (b.get([i, 0]) ?? 0) + val)
-  }
-  // Each winding current contributes to its own two nodes' KCL rows, with
-  // conductance terms on BOTH windings' voltages (the magnetic coupling).
-  const ports: Array<{
-    a: number | undefined
-    b: number | undefined
-    gSelf: number
-    gOther: number
-    oA: number | undefined
-    oB: number | undefined
-    ih: number
-  }> = [
-    { a: tr.iPA, b: tr.iPB, gSelf: g11, gOther: g12, oA: tr.iSA, oB: tr.iSB, ih: ih1 },
-    { a: tr.iSA, b: tr.iSB, gSelf: g22, gOther: g21, oA: tr.iPA, oB: tr.iPB, ih: ih2 },
-  ]
-  for (const p of ports) {
-    add(p.a, p.a, p.gSelf)
-    add(p.a, p.b, -p.gSelf)
-    add(p.b, p.b, p.gSelf)
-    add(p.b, p.a, -p.gSelf)
-    add(p.a, p.oA, p.gOther)
-    add(p.a, p.oB, -p.gOther)
-    add(p.b, p.oA, -p.gOther)
-    add(p.b, p.oB, p.gOther)
-    addB(p.a, -p.ih)
-    addB(p.b, p.ih)
-  }
-}
-
-/**
- * Stamp a CT transformer's coupled companion: a 3×3 conductance block across the
- * three winding voltages plus per-winding history sources.
- */
-function stampCtTransformerCompanion(
-  tr: CtTransformerElement,
-  dt: number,
-  // biome-ignore lint/suspicious/noExplicitAny: mathjs Matrix is polymorphic
-  M: any,
-  // biome-ignore lint/suspicious/noExplicitAny: mathjs Matrix is polymorphic
-  b: any,
-): void {
-  const { G, ih } = ctTransformerStep(tr, dt)
-  const add = (i: number | undefined, j: number | undefined, val: number) => {
-    if (i !== undefined && j !== undefined) M.set([i, j], (M.get([i, j]) ?? 0) + val)
-  }
-  const addB = (i: number | undefined, val: number) => {
-    if (i !== undefined) b.set([i, 0], (b.get([i, 0]) ?? 0) + val)
-  }
-  for (let w = 0; w < 3; w++) {
-    const [aW, bW] = tr.idx[w as 0 | 1 | 2]
-    for (let v = 0; v < 3; v++) {
-      const g = G[w]?.[v] ?? 0
-      const [aV, bV] = tr.idx[v as 0 | 1 | 2]
-      add(aW, aV, g)
-      add(aW, bV, -g)
-      add(bW, aV, -g)
-      add(bW, bV, g)
+  const scale = transformerSaturationFactor(tr.fluxVs, tr.satFluxVs) / dt
+  const secondary = tr.idx.length - 1
+  const core = tr.firstAux + tr.idx.length
+  let corePathOhms = tr.rCore
+  for (const [i, [from, to]] of tr.idx.entries()) {
+    const row = tr.firstAux + i
+    const ohms = tr.r[i] ?? 0
+    let history = 0
+    for (const [j, inductance] of (tr.lMatrix[i] ?? []).entries()) {
+      const coefficient = scale * inductance
+      history += coefficient * (tr.iPrev[j] ?? 0)
+      M.set([row, tr.firstAux + j], -coefficient - (i === j ? ohms : 0))
     }
-    addB(aW, -(ih[w] ?? 0))
-    addB(bW, ih[w] ?? 0)
+    stampFixedVoltage(from, to, -history, row, M, b)
+    if (i < secondary && tr.rCore > 0) {
+      M.set([row, core], -ohms)
+      M.set([core, row], -ohms)
+      corePathOhms += ohms
+    }
+  }
+  if (tr.rCore > 0) {
+    stampFixedVoltage(tr.idx[0]?.[0], tr.idx[secondary - 1]?.[1], 0, core, M, b)
+    M.set([core, core], -corePathOhms)
   }
 }
 
@@ -2636,21 +2374,7 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
   warnings.push(...pruned.notes)
   const world = pruned.world
 
-  // Honesty check (the DC solver's, mirrored): surface any instance whose definition NO transient pass
-  // models, instead of silently treating it as an open circuit and reporting a maybe-wrong 'solved'.
-  // The supported part of the circuit still runs through time; the status flags the skip.
-  let hasUnsupported = false
-  for (const inst of world.instances.values()) {
-    // Only primitive devices are circuit elements the solver stamps; interface / material instances
-    // (a solder joint, a material sample) are catalog metadata, legitimately not stamped.
-    if (inst.kind_ref !== 'primitive_device') continue
-    if (!TRANSIENT_SUPPORTED_DEFINITIONS.has(inst.definition)) {
-      warnings.push(
-        `Unsupported element '${inst.id}' (${inst.definition}) — not modeled; treated as an open circuit`,
-      )
-      hasUnsupported = true
-    }
-  }
+  const coverage = solverCoverage(world, TRANSIENT_SUPPORTED_DEFINITIONS, warnings)
 
   const nodeIndex = assignNodeIndices(world.nets, ground)
   const N = nodeIndex.size
@@ -2692,7 +2416,6 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
   const generators: GeneratorElement[] = []
   const lines: TransmissionLineElement[] = []
   const transformers: TransformerElement[] = []
-  const ctTransformers: CtTransformerElement[] = []
   const diodes: DiodeElement[] = []
   const tunnelDiodes: TunnelDiode[] = []
   const shockleyDiodes: ShockleyTransient[] = []
@@ -2766,33 +2489,35 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
         })
       }
     }
-    if (inst.definition === 'power_source' && inst.connects?.length === 2) {
+    if (inst.definition === 'power_source') {
       const src = resolveSource(inst, nodeIndex)
       if (src !== null) sources.push(src)
-      else warnings.push(`Skipped source '${inst.id}' (missing voltage or terminal connects)`)
+      else coverage.skip(`Skipped source '${inst.id}' (missing voltage or terminal connects)`)
     } else if (inst.definition === 'capacitor') {
       const cap = resolveCapacitor(inst, nodeIndex)
       if (cap !== null) caps.push(cap)
-      else warnings.push(`Skipped capacitor '${inst.id}' (missing capacitance or connects)`)
+      else coverage.skip(`Skipped capacitor '${inst.id}' (missing capacitance or connects)`)
     } else if (inst.definition === 'diode_varactor') {
       const v = resolveVaractor(inst, nodeIndex)
       if (v !== null) caps.push(v)
-      else warnings.push(`Skipped varactor '${inst.id}' (missing capacitance params or connects)`)
+      else coverage.skip(`Skipped varactor '${inst.id}' (missing capacitance params or connects)`)
     } else if (inst.definition === 'inductor' || inst.definition === 'electromagnet') {
       const ind = resolveInductor(inst, nodeIndex)
       if (ind !== null) inductors.push(ind)
-      else warnings.push(`Skipped ${inst.definition} '${inst.id}' (missing inductance or connects)`)
+      else coverage.skip(`Skipped ${inst.definition} '${inst.id}' (missing inductance or connects)`)
     } else if (inst.definition === 'induction_motor') {
       // The dq DYNAMIC model — flux + rotor-speed states behind a Norton companion at the port
       // (induction-motor-dq.ts). The rotor genuinely spins up when a rotor_inertia is given.
       const im = resolveInductionMotorDq(inst, nodeIndex, world, dt)
       if (im === null) {
-        warnings.push(
+        coverage.skip(
           `Skipped induction motor '${inst.id}' (needs both terminals wired and physical equivalent-circuit values: R1 > 0, Xm > 0, X1/X2 >= 0 with X1 + X2 > 0)`,
         )
       } else {
-        warnings.push(...im.notes)
-        if (im.element !== undefined) {
+        if (im.element === undefined) {
+          coverage.skip(im.notes.join(' '))
+        } else {
+          warnings.push(...im.notes)
           dqMotors.push(im.element)
           if (im.stalled) {
             warnings.push(
@@ -2808,12 +2533,14 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
       // (reversal) and lost phases (single-phasing) are marched as physics, not synthesized.
       const im = resolveInductionMotor3(inst, nodeIndex, world)
       if (im === null) {
-        warnings.push(
+        coverage.skip(
           `Skipped three-phase induction motor '${inst.id}' (needs at least two wired terminals and physical equivalent-circuit values: R1 > 0, Xm > 0, X1/X2 >= 0 with X1 + X2 > 0)`,
         )
       } else {
-        warnings.push(...im.notes)
-        if (im.element !== undefined) {
+        if (im.element === undefined) {
+          coverage.skip(im.notes.join(' '))
+        } else {
+          warnings.push(...im.notes)
           dq3Motors.push(im.element)
           if (im.stalled) {
             warnings.push(
@@ -2829,12 +2556,14 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
       // real and inside the element (induction-motor-single-phase.ts).
       const im = resolveInductionMotorSp(inst, nodeIndex, world)
       if (im === null) {
-        warnings.push(
+        coverage.skip(
           `Skipped single-phase induction motor '${inst.id}' (needs both terminals wired and physical winding values: R_main/R_aux/R2 > 0, Xm > 0, leakage reactances >= 0 with a nonzero total per axis, turns ratio > 0)`,
         )
       } else {
-        warnings.push(...im.notes)
-        if (im.element !== undefined) {
+        if (im.element === undefined) {
+          coverage.skip(im.notes.join(' '))
+        } else {
+          warnings.push(...im.notes)
           spMotors.push(im.element)
           if (im.stalled) {
             warnings.push(
@@ -2850,12 +2579,14 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
       // main↔shading coupling giving a weak self-start (induction-motor-shaded-pole.ts).
       const im = resolveInductionMotorShadedPole(inst, nodeIndex, world)
       if (im === null) {
-        warnings.push(
+        coverage.skip(
           `Skipped shaded-pole induction motor '${inst.id}' (needs both terminals wired and physical winding values: R1/R2/R3 > 0, Xm > 0, 0 < X13 < Xm, leakage reactances >= 0)`,
         )
       } else {
-        warnings.push(...im.notes)
-        if (im.element !== undefined) {
+        if (im.element === undefined) {
+          coverage.skip(im.notes.join(' '))
+        } else {
+          warnings.push(...im.notes)
           shadedPoleMotors.push(im.element)
           if (im.stalled) {
             warnings.push(
@@ -2869,12 +2600,12 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
     } else if (inst.definition === 'dc_motor') {
       const motor = resolveMotor(inst, nodeIndex)
       if (motor !== null) motors.push(motor)
-      else warnings.push(`Skipped DC motor '${inst.id}' (missing R_a / k / friction / L_a / J)`)
+      else coverage.skip(`Skipped DC motor '${inst.id}' (missing R_a / k / friction / L_a / J)`)
     } else if (inst.definition === 'generator') {
       const gen = resolveGenerator(inst, nodeIndex)
       if (gen !== null) generators.push(gen)
       else
-        warnings.push(`Skipped generator '${inst.id}' (missing k / R_a / drive speed / connects)`)
+        coverage.skip(`Skipped generator '${inst.id}' (missing k / R_a / drive speed / connects)`)
     } else if (inst.definition === 'alternator') {
       const alt = resolveAlternator(inst, nodeIndex)
       if (alt !== null) sources.push(alt)
@@ -2882,7 +2613,7 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
         const unwired = ['terminal_positive', 'terminal_negative'].filter(
           (t) => inst.connects?.find((c) => c.terminal === t)?.net === undefined,
         )
-        warnings.push(
+        coverage.skip(
           unwired.length > 0
             ? `Alternator '${inst.id}': ${unwired.join(' and ')} not wired — not solved.`
             : `Skipped alternator '${inst.id}' (missing flux linkage / winding resistance / pole pairs / drive speed)`,
@@ -2892,51 +2623,53 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
       const alts = resolveThreePhaseAlternator(inst, nodeIndex)
       if (alts !== null) {
         sources.push(...alts.sources)
-        warnings.push(...alts.notes)
+        if (alts.sources.length === 0)
+          coverage.skip(`Skipped three-phase alternator '${inst.id}' — ${alts.notes.join(' ')}`)
+        else warnings.push(...alts.notes)
       } else
-        warnings.push(
+        coverage.skip(
           `Skipped three-phase alternator '${inst.id}' (missing flux linkage / winding resistance / pole pairs / drive speed)`,
         )
     } else if (inst.definition === 'transmission_line') {
       const line = resolveTransmissionLine(inst, nodeIndex)
       if (line !== null) lines.push(line)
-      else warnings.push(`Skipped transmission line '${inst.id}' (missing Z₀ / length / connects)`)
-    } else if (inst.definition === 'transformer') {
-      const tr = resolveTransformer(inst, nodeIndex, warnings)
+      else coverage.skip(`Skipped transmission line '${inst.id}' (missing Z₀ / length / connects)`)
+    } else if (
+      inst.definition === 'transformer' ||
+      inst.definition === 'transformer_center_tapped'
+    ) {
+      const tr = resolveTransformer(inst, nodeIndex, coverage.skip)
       if (tr !== null) transformers.push(tr)
-    } else if (inst.definition === 'transformer_center_tapped') {
-      const tr = resolveCtTransformer(inst, nodeIndex, warnings)
-      if (tr !== null) ctTransformers.push(tr)
     } else if (DIODE_DEFINITIONS.has(inst.definition)) {
       const d = resolveDiode(inst, nodeIndex, vT, options.temperaturesC?.get(inst.id))
       if (d !== null) diodes.push(d)
-      else warnings.push(`Skipped diode '${inst.id}' (missing calibration or anode/cathode)`)
+      else coverage.skip(`Skipped diode '${inst.id}' (missing calibration or anode/cathode)`)
     } else if (
       inst.definition === 'transistor_bjt_npn' ||
       inst.definition === 'transistor_bjt_pnp'
     ) {
       const bjt = resolveBjt(inst, options.temperaturesC?.get(inst.id))
       if (bjt !== null) bjts.push(bjt)
-      else warnings.push(`Skipped transistor '${inst.id}' (missing parameters or terminals)`)
+      else coverage.skip(`Skipped transistor '${inst.id}' (missing parameters or terminals)`)
     } else if (
       inst.definition === 'transistor_mosfet_nmos' ||
       inst.definition === 'transistor_mosfet_pmos'
     ) {
       const fet = resolveMosfet(inst, options.temperaturesC?.get(inst.id))
       if (fet !== null) mosfets.push(fet)
-      else warnings.push(`Skipped MOSFET '${inst.id}' (missing parameters or terminals)`)
+      else coverage.skip(`Skipped MOSFET '${inst.id}' (missing parameters or terminals)`)
     } else if (
       inst.definition === 'transistor_jfet_n_channel' ||
       inst.definition === 'transistor_jfet_p_channel'
     ) {
       const fet = resolveJfet(inst, options.temperaturesC?.get(inst.id))
       if (fet !== null) mosfets.push(fet)
-      else warnings.push(`Skipped JFET '${inst.id}' (missing parameters or terminals)`)
+      else coverage.skip(`Skipped JFET '${inst.id}' (missing parameters or terminals)`)
     } else if (inst.definition === 'diode_constant_current') {
       const fet = resolveCrd(inst, options.temperaturesC?.get(inst.id))
       if (fet !== null) mosfets.push(fet)
       else
-        warnings.push(
+        coverage.skip(
           `Skipped constant-current diode '${inst.id}' (missing parameters or terminals)`,
         )
     } else if (inst.definition === 'diode_tunnel') {
@@ -2947,43 +2680,43 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
         tunnelTemp !== undefined ? thermalVoltage(tunnelTemp + KELVIN_OFFSET) : vT
       const td = resolveTunnelDiode(inst, tunnelThermalV)
       if (td !== null) tunnelDiodes.push(td)
-      else warnings.push(`Skipped tunnel diode '${inst.id}' (missing parameters or anode/cathode)`)
+      else coverage.skip(`Skipped tunnel diode '${inst.id}' (missing parameters or anode/cathode)`)
     } else if (inst.definition === 'vacuum_diode') {
       const vd = resolveVacuumDiode(inst, nodeIndex)
       if (vd !== null) vacuumDiodes.push(vd)
-      else warnings.push(`Skipped vacuum diode '${inst.id}' (missing rated operating point)`)
+      else coverage.skip(`Skipped vacuum diode '${inst.id}' (missing rated operating point)`)
     } else if (inst.definition === 'triode') {
       const tri = resolveTriode(inst)
       if (tri !== null) triodes.push(tri)
-      else warnings.push(`Skipped triode '${inst.id}' (missing μ / operating point / terminals)`)
+      else coverage.skip(`Skipped triode '${inst.id}' (missing μ / operating point / terminals)`)
     } else if (inst.definition === 'tetrode' || inst.definition === 'pentode') {
       const tube = resolveScreenGridTube(inst)
       if (tube !== null) screenTubes.push(tube)
       else
-        warnings.push(
+        coverage.skip(
           `Skipped ${inst.definition} '${inst.id}' (missing μ / operating point / terminals)`,
         )
     } else if (inst.definition === 'diode_shockley') {
       const sh = resolveShockleyTransient(inst, nodeIndex, vT)
       if (sh !== null) shockleyDiodes.push(sh)
       else
-        warnings.push(`Skipped Shockley diode '${inst.id}' (missing parameters or anode/cathode)`)
+        coverage.skip(`Skipped Shockley diode '${inst.id}' (missing parameters or anode/cathode)`)
     } else if (inst.definition === 'scr') {
       const sh = resolveShockleyTransient(inst, nodeIndex, vT)
       if (sh !== null) shockleyDiodes.push(sh)
-      else warnings.push(`Skipped SCR '${inst.id}' (missing parameters or terminals)`)
+      else coverage.skip(`Skipped SCR '${inst.id}' (missing parameters or terminals)`)
     } else if (inst.definition === 'arc_lamp' || inst.definition === 'neon_lamp') {
       const lamp = resolveGasDischargeTransient(inst, nodeIndex)
       if (lamp !== null) gasLamps.push(lamp)
       else
-        warnings.push(
+        coverage.skip(
           `Skipped gas-discharge lamp '${inst.id}' (missing parameters or anode/cathode)`,
         )
     } else if (inst.definition === 'crt') {
       const crt = resolveCrtTransient(inst, nodeIndex)
       if (crt !== null) crts.push(crt)
       else
-        warnings.push(`Skipped CRT '${inst.id}' (missing beam/deflection params or anode/cathode)`)
+        coverage.skip(`Skipped CRT '${inst.id}' (missing beam/deflection params or anode/cathode)`)
     } else if (inst.definition === 'wire') {
       const short = resolveShort(
         inst,
@@ -2993,7 +2726,7 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
         readScalarParam(inst, 'resistance') ?? 0,
       )
       if (short !== null) sources.push(short)
-      else warnings.push(`Skipped wire '${inst.id}' (missing terminal connects)`)
+      else coverage.skip(`Skipped wire '${inst.id}' (missing terminal connects)`)
     } else if (inst.definition === 'fuse') {
       // Intact → a 0 V link carrying its small cold element resistance, like a
       // wire; blown → omitted entirely, a real open circuit. The blow itself is
@@ -3007,7 +2740,7 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
           readScalarParam(inst, 'element_resistance') ?? 0,
         )
         if (short !== null) sources.push(short)
-        else warnings.push(`Skipped fuse '${inst.id}' (missing terminal connects)`)
+        else coverage.skip(`Skipped fuse '${inst.id}' (missing terminal connects)`)
       }
     } else if (inst.definition === 'relay') {
       // Coil (a resistor across coil_a/coil_b) + contacts (common shorted to the
@@ -3040,34 +2773,36 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
       if (readEnumParam(inst, 'state') !== 'open') {
         const short = resolveShort(inst, nodeIndex, 'terminal_in', 'terminal_out', 0)
         if (short !== null) sources.push(short)
-        else warnings.push(`Skipped switch '${inst.id}' (missing terminal connects)`)
+        else coverage.skip(`Skipped switch '${inst.id}' (missing terminal connects)`)
       }
     } else if (inst.definition === 'switch_spdt') {
       // The selected common→throw pair shorts; the other throw stays open.
       const throwTerminal = readEnumParam(inst, 'position') === 'throw_b' ? 'throw_b' : 'throw_a'
       const short = resolveShort(inst, nodeIndex, 'common', throwTerminal, 0)
       if (short !== null) sources.push(short)
-      else warnings.push(`Skipped SPDT '${inst.id}' (missing common/throw connects)`)
+      else if (!spdtOpenThrow(inst))
+        coverage.skip(`Skipped SPDT '${inst.id}' (missing common/throw connects)`)
     } else if (inst.definition === 'diode_zener_silicon') {
       // Forward conduction PLUS reverse-breakdown regulation (clamps at V_Z),
       // solved in the same per-step Newton loop as the diodes.
       const z = resolveTransientZener(inst, nodeIndex, vT, options.temperaturesC?.get(inst.id))
       if (z !== null) zeners.push(z)
-      else warnings.push(`Skipped zener '${inst.id}' (missing zener_voltage or forward_voltage)`)
+      else coverage.skip(`Skipped zener '${inst.id}' (missing zener_voltage or forward_voltage)`)
     }
   }
   const S = sources.length
   // Standalone CCCS parts each need one aux branch (the 0 V control-current sense). They
   // sit right after the sources, so the capacitor / IC aux block shifts past them by C.
-  const cccsList = [...world.instances.values()].filter(
-    (inst) => inst.definition === 'cccs' && inst.connects?.length === 4,
-  )
+  const cccsList = [...world.instances.values()].filter((inst) => inst.definition === 'cccs')
   const C = cccsList.length
 
-  // The size ceiling (solver-budget.ts), against the LARGEST system this run will build — the t = 0
-  // solve, which carries the extra initial-condition rows. Same reasoning as the DC solver: one Newton
-  // iteration is atomic, so past this point a single uninterruptible step outlives any time budget.
-  const largestSystem = N + S + C + caps.length + icList.length
+  // Initial-condition rows and winding-current rows are used in different solves.
+  let windingRows = 0
+  for (const tr of transformers) {
+    tr.firstAux = N + S + C + windingRows
+    windingRows += tr.idx.length + (tr.rCore > 0 ? 1 : 0)
+  }
+  const largestSystem = N + S + C + Math.max(windingRows, caps.length + icList.length)
   const maxUnknowns = options.maxUnknowns ?? MAX_MNA_UNKNOWNS
   if (largestSystem > maxUnknowns) {
     const sizeWarning = tooLargeMessage(largestSystem, maxUnknowns)
@@ -3111,12 +2846,13 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
     mosfets.length === 0 &&
     motors.length === 0 &&
     crts.length === 0 &&
+    transformers.every((tr) => !Number.isFinite(tr.satFluxVs)) &&
     caps.every((c) => c.varactor === undefined)
   const solveInstant = (
     mode: 'initial' | 'step',
     t: number,
   ): { nodes: Map<string, number>; x: number[][] } | null => {
-    const extraAux = mode === 'initial' ? caps.length + icList.length : 0
+    const extraAux = mode === 'initial' ? caps.length + icList.length : windingRows
     const size = N + S + C + extraAux
     const M = zerosMatrix(size)
     const b = zerosVector(size)
@@ -3130,14 +2866,20 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
         inst.definition === 'thermistor' ||
         inst.definition === 'incandescent_bulb' ||
         inst.definition === 'photoresistor'
-      )
-        stampResistor(inst, nodeIndex, M)
-      else if (inst.definition === 'potentiometer') stampPotentiometer(inst, nodeIndex, M)
-      else if (inst.definition === 'vccs') stampVccs(inst, nodeIndex, M)
-      else if (LIGHT_CURRENT_DEFINITIONS.has(inst.definition)) {
+      ) {
+        if (!stampResistor(inst, nodeIndex, M) && mode === 'initial')
+          coverage.skip(`Skipped resistor stamp for instance '${inst.id}' (missing R or connects)`)
+      } else if (inst.definition === 'potentiometer') {
+        if (!stampPotentiometer(inst, nodeIndex, M) && mode === 'initial')
+          coverage.skip(`Skipped potentiometer '${inst.id}' (missing resistance or connects)`)
+      } else if (inst.definition === 'vccs') {
+        if (!stampVccs(inst, nodeIndex, M) && mode === 'initial')
+          coverage.skip(`Skipped VCCS '${inst.id}' (missing transconductance or connects)`)
+      } else if (LIGHT_CURRENT_DEFINITIONS.has(inst.definition)) {
         // A photodiode / phototransistor injects its constant light-driven current.
         const [from, to] = lightCurrentTerminals(inst.definition)
-        stampLightCurrentSource(inst, nodeIndex, M, b, from, to)
+        if (!stampLightCurrentSource(inst, nodeIndex, M, b, from, to))
+          coverage.skip(`Skipped ${inst.definition} '${inst.id}' (missing terminal connects)`)
       }
     }
     for (let s = 0; s < S; s++) {
@@ -3150,7 +2892,9 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
     // output coupling — time-independent, so the same DC stamp serves at every step.
     for (let i = 0; i < C; i++) {
       // biome-ignore lint/style/noNonNullAssertion: i is bound by C
-      stampCccs(cccsList[i]!, nodeIndex, N + S + i, M, b)
+      const cccs = cccsList[i]!
+      if (!stampCccs(cccs, nodeIndex, N + S + i, M, b) && mode === 'initial')
+        coverage.skip(`Skipped CCCS '${cccs.id}' (missing gain or connects)`)
     }
     if (mode === 'initial') {
       for (let j = 0; j < caps.length; j++) {
@@ -3171,16 +2915,7 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
       for (const m of spMotors) stampFixedCurrent(m.iA, m.iB, 0, b)
       for (const m of shadedPoleMotors) stampFixedCurrent(m.iA, m.iB, 0, b)
       // Same for the three-phase machine: every winding starts at zero current (no stamp needed).
-      for (const tr of transformers) {
-        stampFixedCurrent(tr.iPA, tr.iPB, tr.i1Prev, b)
-        stampFixedCurrent(tr.iSA, tr.iSB, tr.i2Prev, b)
-      }
-      for (const tr of ctTransformers) {
-        for (let w = 0; w < 3; w++) {
-          const [a, b2] = tr.idx[w as 0 | 1 | 2]
-          stampFixedCurrent(a, b2, tr.iPrev[w as 0 | 1 | 2] ?? 0, b)
-        }
-      }
+      // All transformer winding currents also start at zero.
     } else {
       for (const cap of caps) stampCapacitorCompanion(cap, dt, M, b)
       for (const ind of inductors) stampInductorCompanion(ind, dt, M, b)
@@ -3190,7 +2925,6 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
       for (const m of spMotors) stampSpMotorCompanion(m, dt, M, b)
       for (const m of shadedPoleMotors) stampShadedPoleMotorCompanion(m, dt, M, b)
       for (const tr of transformers) stampTransformerCompanion(tr, dt, M, b)
-      for (const tr of ctTransformers) stampCtTransformerCompanion(tr, dt, M, b)
     }
     // Transmission lines present Z₀ at each end in BOTH modes (at t = 0 their wave-sources
     // are zero — the far end has heard nothing yet), so they stamp outside the if/else.
@@ -3336,12 +3070,23 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
     // Dependent sources: a VCCS sources g·V_control out of output_positive; a CCCS sources
     // f·I_c, where I_c is its sense aux current at N+S+i.
     for (const inst of world.instances.values()) {
+      if (inst.definition === 'switch_spdt' && spdtOpenThrow(inst)) {
+        for (const c of inst.connects ?? []) into.set(`${inst.id}/${c.terminal}`, 0)
+      }
+      if (LIGHT_CURRENT_DEFINITIONS.has(inst.definition)) {
+        const current = lightBranchCurrent(inst, nodes)
+        const [from, to] = lightCurrentTerminals(inst.definition)
+        if (current !== undefined) through(inst.id, from, to, current)
+      }
       if (inst.definition !== 'vccs') continue
       const g = readScalarParam(inst, 'transconductance')
       const cp = inst.connects?.find((c) => c.terminal === 'control_positive')?.net
       const cn = inst.connects?.find((c) => c.terminal === 'control_negative')?.net
-      if (g !== undefined && cp !== undefined && cn !== undefined)
-        through(inst.id, 'output_positive', 'output_negative', g * (volts(cp) - volts(cn)))
+      if (g !== undefined && cp !== undefined && cn !== undefined) {
+        into.set(`${inst.id}/control_positive`, 0)
+        into.set(`${inst.id}/control_negative`, 0)
+        through(inst.id, 'output_negative', 'output_positive', g * (volts(cp) - volts(cn)))
+      }
     }
     for (let i = 0; i < C; i++) {
       // biome-ignore lint/style/noNonNullAssertion: i is bound by C
@@ -3350,8 +3095,8 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
       through(cccs.id, 'control_positive', 'control_negative', iAux)
       through(
         cccs.id,
-        'output_positive',
         'output_negative',
+        'output_positive',
         (readScalarParam(cccs, 'current_gain') ?? 0) * iAux,
       )
     }
@@ -3453,45 +3198,19 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
     }
 
     for (const gen of generators) {
-      // Delivered current I = (E − V_terminal)/R_a — the same in both modes (no state).
+      // Current into the positive terminal is the negative of delivered current.
       const v = volts(gen.netA) - volts(gen.netB)
-      through(gen.id, gen.termA, gen.termB, (gen.emf - v) / gen.armatureOhms)
+      through(gen.id, gen.termA, gen.termB, (v - gen.emf) / gen.armatureOhms)
     }
 
     for (const tr of transformers) {
-      let i1: number
-      let i2: number
-      if (mode === 'initial') {
-        i1 = tr.i1Prev
-        i2 = tr.i2Prev
-      } else {
-        const { g11, g12, g21, g22, ih1, ih2 } = transformerStep(tr, dt)
-        const v1 = volts(tr.pA) - volts(tr.pB)
-        const v2 = volts(tr.sA) - volts(tr.sB)
-        i1 = g11 * v1 + g12 * v2 + ih1
-        i2 = g21 * v1 + g22 * v2 + ih2
-      }
-      into.set(`${tr.id}/primary_a`, i1)
-      into.set(`${tr.id}/primary_b`, -i1)
-      through(tr.id, 'secondary_a', 'secondary_b', i2)
-    }
-
-    for (const tr of ctTransformers) {
-      let i: [number, number, number]
-      if (mode === 'initial') {
-        i = tr.iPrev
-      } else {
-        const { G, ih } = ctTransformerStep(tr, dt)
-        const v = tr.nets.map(([from, to]) => volts(from) - volts(to))
-        i = [0, 1, 2].map(
-          (w) => (G[w] ?? []).reduce((acc, g, j) => acc + g * (v[j] ?? 0), 0) + (ih[w] ?? 0),
-        ) as [number, number, number]
-      }
-      // Windings: pA→ct, ct→pB, sA→sB; the center tap carries both halves.
-      into.set(`${tr.id}/primary_a`, i[0] ?? 0)
-      into.set(`${tr.id}/primary_ct`, -(i[0] ?? 0) + (i[1] ?? 0))
-      into.set(`${tr.id}/primary_b`, -(i[1] ?? 0))
-      through(tr.id, 'secondary_a', 'secondary_b', i[2] ?? 0)
+      const secondary = tr.idx.length - 1
+      const amps = (i: number) => (mode === 'initial' ? 0 : (x[tr.firstAux + i]?.[0] ?? 0))
+      const core = tr.rCore > 0 ? amps(tr.idx.length) : 0
+      into.set(`${tr.id}/primary_a`, amps(0) + core)
+      into.set(`${tr.id}/primary_b`, -(amps(secondary - 1) + core))
+      if (secondary === 2) into.set(`${tr.id}/primary_ct`, amps(1) - amps(0))
+      through(tr.id, 'secondary_a', 'secondary_b', amps(secondary))
     }
 
     for (const d of diodes) {
@@ -3855,33 +3574,12 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
     }
     for (const line of lines) recordLineSample(line, t, nodes)
     for (const tr of transformers) {
-      // Same: this step's winding currents from the companion at the OLD history.
-      const { j11, j12, j21, j22, jh1, jh2 } = transformerStep(tr, dt)
+      for (let i = 0; i < tr.idx.length; i++) tr.iPrev[i] = solved.x[tr.firstAux + i]?.[0] ?? 0
       const v1 = (nodes.get(tr.pA) ?? 0) - (nodes.get(tr.pB) ?? 0)
-      const v2 = (nodes.get(tr.sA) ?? 0) - (nodes.get(tr.sB) ?? 0)
-      tr.i1Prev = j11 * v1 + j12 * v2 + jh1
-      tr.i2Prev = j21 * v1 + j22 * v2 + jh2
       // The core's real flux linkage IS the primary's volt-second integral —
       // exceeding the rated capacity is genuine core saturation (too-low
       // frequency, overvoltage, DC bias, or switch-on inrush all get here).
       tr.fluxVs += v1 * dt
-      if (!tr.saturationWarned && Math.abs(tr.fluxVs) > tr.satFluxVs) {
-        tr.saturationWarned = true
-        warnings.push(
-          `Transformer core saturated at t = ${t.toPrecision(3)} s: |∫v·dt| exceeded ` +
-            `${tr.satFluxVs} V·s — the magnetizing inductance collapses past here and the ` +
-            'magnetizing current spikes (real core saturation).',
-        )
-      }
-    }
-    for (const tr of ctTransformers) {
-      const { J, jh } = ctTransformerStep(tr, dt) // OLD history
-      const v = tr.nets.map(([from, to]) => (nodes.get(from) ?? 0) - (nodes.get(to) ?? 0))
-      tr.iPrev = [0, 1, 2].map(
-        (w) => (J[w] ?? []).reduce((acc, g, j) => acc + g * (v[j] ?? 0), 0) + (jh[w] ?? 0),
-      ) as [number, number, number]
-      // Shared core: flux from the FULL primary's volt-seconds (both halves).
-      tr.fluxVs += ((nodes.get(tr.nets[0][0]) ?? 0) - (nodes.get(tr.nets[1][1]) ?? 0)) * dt
       if (!tr.saturationWarned && Math.abs(tr.fluxVs) > tr.satFluxVs) {
         tr.saturationWarned = true
         warnings.push(
@@ -3924,7 +3622,7 @@ export function solveTransient(inputWorld: World, options: TransientOptions): Tr
     )
   }
 
-  const status = hasUnsupported ? 'unsupported-element' : 'solved'
+  const status = coverage.status
   return {
     status,
     series,

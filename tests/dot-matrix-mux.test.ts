@@ -70,6 +70,7 @@ function solveMux(matrix: typeof DOT_MATRIX_MUX_8X8, highPorts: string[], lowPor
       sourceHandle: e.sourceHandle ?? null,
       targetHandle: e.targetHandle ?? null,
     })),
+    flat.portTarget.values(),
   )
   const solution = solveDCRobust(world)
   // flattenBlocks namespaces inner ids as `blockId.innerId`, so find the real LED node by its suffix.
@@ -106,7 +107,9 @@ describe('multiplexed LED matrix — real hardware, row+column wiring (not one p
   })
 
   test('row HIGH + column LOW lights exactly that one pixel', () => {
-    const { px } = solveMux(DOT_MATRIX_MUX_8X8, ['row_2'], ['col_3'])
+    const { px, solution } = solveMux(DOT_MATRIX_MUX_8X8, ['row_2'], ['col_3'])
+    expect(solution.status).toBe('solved')
+    expect(solution.branches.get('d.colres_4')).toBeCloseTo(0, 10)
     expect(px(2, 3)).toBeGreaterThan(LIT) // the addressed pixel glows
     expect(px(2, 4)).toBeLessThan(LIT) // same row, column undriven → dark
     expect(px(3, 3)).toBeLessThan(LIT) // same column, row undriven → dark (diode blocks reverse)

@@ -278,6 +278,7 @@ function stiffMatrixRowWorld(row: number, cols: readonly number[]) {
       sourceHandle: e.sourceHandle ?? null,
       targetHandle: e.targetHandle ?? null,
     })),
+    flat.portTarget.values(),
   )
 }
 

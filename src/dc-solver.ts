@@ -74,6 +74,7 @@ import {
   tooLargeMessage,
 } from './solver-budget.ts'
 import { NR_MAX_ITERATIONS } from './solver-constants.ts'
+import { solverCoverage } from './solver-coverage.ts'
 import { SparseSession } from './sparse-linear.ts'
 import { acrossVolts, STANDARD_AMBIENT_C } from './thermal-model.ts'
 import {
@@ -100,6 +101,16 @@ import { pruneFloatingCircuits } from './world-components.ts'
  */
 export function switchIsClosed(inst: Instance): boolean {
   return readEnumParam(inst, 'state') !== 'open'
+}
+
+/** A selector wired as an on/off switch has no path on its unused throw. */
+export function spdtOpenThrow(inst: Instance): boolean {
+  const wiredThrow = readEnumParam(inst, 'position') === 'throw_b' ? 'throw_a' : 'throw_b'
+  return (
+    inst.connects?.length === 2 &&
+    inst.connects.some((c) => c.terminal === 'common') &&
+    inst.connects.some((c) => c.terminal === wiredThrow)
+  )
 }
 
 /**
@@ -499,42 +510,10 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
   warnings.push(...pruned.notes)
   const world = pruned.world
 
-  // Honesty check: surface any instance whose definition the solver doesn't model, instead of
-  // silently dropping it as an open circuit and reporting a maybe-wrong 'solved'. The supported part
-  // of the circuit is still solved; the status flags that an element was skipped.
-  let hasUnsupported = false
-  for (const inst of world.instances.values()) {
-    // Only primitive devices are circuit elements the solver stamps; interface / material instances
-    // (a solder joint, a material sample) are catalog metadata, legitimately not stamped.
-    if (inst.kind_ref !== 'primitive_device') continue
-    if (!DC_SUPPORTED_DEFINITIONS.has(inst.definition)) {
-      warnings.push(
-        `Unsupported element '${inst.id}' (${inst.definition}) — not modeled; treated as an open circuit`,
-      )
-      hasUnsupported = true
-    }
-  }
+  const coverage = solverCoverage(world, DC_SUPPORTED_DEFINITIONS, warnings)
 
   const nodeIndex = assignNodeIndices(world.nets, ground)
   const N = nodeIndex.size
-
-  // A circuit with only the ground net has no unknowns — return trivially.
-  if (N === 0) {
-    return {
-      status: hasUnsupported ? 'unsupported-element' : 'solved',
-      nodes: new Map([[ground, 0]]),
-      branches: new Map(),
-      ground,
-      warnings,
-      iterations: 1,
-      converged: true,
-      analysis: runtimeAnalysisWithWhy(
-        'dc',
-        hasUnsupported ? 'unsupported-element' : 'solved',
-        warnings,
-      ),
-    }
-  }
 
   const thermalV = thermalVoltage()
 
@@ -570,9 +549,13 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
   const screenTubes: ScreenGridTube[] = []
 
   for (const inst of world.instances.values()) {
+    // Catalog examples without any connections are outside the electrical model.
+    if (!inst.connects?.length) continue
     if (inst.definition === 'transistor_bjt_npn' || inst.definition === 'transistor_bjt_pnp') {
       const bjt = resolveBjt(inst, options?.temperaturesC?.get(inst.id))
       if (bjt !== null) bjts.push(bjt)
+      else
+        coverage.skip(`Skipped ${inst.definition} '${inst.id}' (missing parameters or terminals)`)
       continue
     }
     if (
@@ -581,6 +564,8 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
     ) {
       const fet = resolveMosfet(inst, options?.temperaturesC?.get(inst.id))
       if (fet !== null) mosfets.push(fet)
+      else
+        coverage.skip(`Skipped ${inst.definition} '${inst.id}' (missing parameters or terminals)`)
       continue
     }
     if (
@@ -589,11 +574,15 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
     ) {
       const fet = resolveJfet(inst, options?.temperaturesC?.get(inst.id))
       if (fet !== null) mosfets.push(fet)
+      else
+        coverage.skip(`Skipped ${inst.definition} '${inst.id}' (missing parameters or terminals)`)
       continue
     }
     if (inst.definition === 'diode_constant_current') {
       const fet = resolveCrd(inst, options?.temperaturesC?.get(inst.id))
       if (fet !== null) mosfets.push(fet)
+      else
+        coverage.skip(`Skipped ${inst.definition} '${inst.id}' (missing parameters or terminals)`)
       continue
     }
     if (inst.definition === 'triode') {
@@ -601,7 +590,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
       // the same companion shape as a MOSFET (gridTubeOperatingPoint).
       const tri = resolveTriode(inst)
       if (tri !== null) triodes.push(tri)
-      else warnings.push(`Skipped triode '${inst.id}' (missing μ / operating point / terminals)`)
+      else coverage.skip(`Skipped triode '${inst.id}' (missing μ / operating point / terminals)`)
       continue
     }
     if (inst.definition === 'tetrode' || inst.definition === 'pentode') {
@@ -611,7 +600,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
       const tube = resolveScreenGridTube(inst)
       if (tube !== null) screenTubes.push(tube)
       else
-        warnings.push(
+        coverage.skip(
           `Skipped ${inst.definition} '${inst.id}' (missing μ / operating point / terminals)`,
         )
       continue
@@ -623,7 +612,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
       if (inst.connects?.length === 4) {
         linearVoltageSources.push({ inst, kind: 'transformer_secondary' })
         linearVoltageSources.push({ inst, kind: 'transformer_primary' })
-      }
+      } else coverage.skip(`Skipped transformer '${inst.id}' (missing winding terminal connects)`)
       continue
     }
     if (inst.definition === 'transformer_center_tapped') {
@@ -633,7 +622,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
         linearVoltageSources.push({ inst, kind: 'transformer_secondary' })
         linearVoltageSources.push({ inst, kind: 'transformer_ct_half_b' })
         linearVoltageSources.push({ inst, kind: 'transformer_ct_half_a' })
-      }
+      } else coverage.skip(`Skipped transformer '${inst.id}' (missing winding terminal connects)`)
       continue
     }
     if (inst.definition === 'switch_spdt') {
@@ -646,7 +635,8 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
       const wired = (t: string) => inst.connects?.some((c) => c.terminal === t) ?? false
       if (wired('common') && wired(throwTerminal)) {
         linearVoltageSources.push({ inst, kind: 'switch_spdt' })
-      }
+      } else if (!spdtOpenThrow(inst))
+        coverage.skip(`Skipped SPDT '${inst.id}' (missing common/throw connects)`)
       continue
     }
     if (inst.definition === 'relay') {
@@ -670,12 +660,25 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
       // A current-controlled current source — 4 terminals: a control-current sense (a 0 V
       // branch) plus the f·I_c output. The sense needs an aux branch current, so it rides
       // the linear-voltage-source pass (kind 'cccs'), like the transformer windings.
-      if (inst.connects?.length === 4) linearVoltageSources.push({ inst, kind: 'cccs' })
+      linearVoltageSources.push({ inst, kind: 'cccs' })
       continue
     }
     // The SCR is the one 3-terminal device dispatched in this section (its anode-cathode latch plus
     // a gate); every other branch below is 2-terminal. Let it through the 2-terminal guard.
-    if (inst.connects?.length !== 2 && inst.definition !== 'scr') continue
+    if (inst.connects?.length !== 2 && inst.definition !== 'scr') {
+      if (
+        inst.definition === 'power_source' ||
+        inst.definition === 'wire' ||
+        inst.definition === 'inductor' ||
+        inst.definition === 'electromagnet' ||
+        SHOCKLEY_DIODE_DEFINITIONS.has(inst.definition) ||
+        inst.definition === 'diode_zener_silicon' ||
+        inst.definition === 'diode_tunnel' ||
+        inst.definition === 'vacuum_diode'
+      )
+        coverage.skip(`Skipped ${inst.definition} '${inst.id}' (missing terminal connects)`)
+      continue
+    }
 
     if (inst.definition === 'power_source') {
       linearVoltageSources.push({ inst, kind: 'power_source' })
@@ -693,6 +696,8 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
         tunnelTemp !== undefined ? thermalVoltage(tunnelTemp + KELVIN_OFFSET) : thermalV
       const td = resolveTunnelDiode(inst, tunnelThermalV)
       if (td !== null) tunnelDiodes.push(td)
+      else
+        coverage.skip(`Skipped ${inst.definition} '${inst.id}' (missing parameters or terminals)`)
     } else if (inst.definition === 'diode_shockley' || inst.definition === 'scr') {
       // A latching thyristor — the Shockley diode and the SCR's anode-cathode path. Conducting → an
       // ordinary forward diode; blocking → open. The breakover / gate-trigger / holding-current
@@ -717,13 +722,13 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
       // reverse voltage at V_Z).
       const zener = resolveZener(inst, thermalV, options?.temperaturesC?.get(inst.id))
       if (zener !== null) zeners.push(zener)
-      else warnings.push(`Skipped zener '${inst.id}' (missing zener_voltage or forward_voltage)`)
+      else coverage.skip(`Skipped zener '${inst.id}' (missing zener_voltage or forward_voltage)`)
     } else if (inst.definition === 'vacuum_diode') {
       // Fleming valve — the Child-Langmuir space-charge law I = perveance·V^1.5,
       // solved through the same Newton loop as the diodes (vacuumDiodeCompanion).
       const vd = resolveVacuumDiode(inst)
       if (vd !== null) vacuumDiodes.push(vd)
-      else warnings.push(`Skipped vacuum diode '${inst.id}' (missing rated operating point)`)
+      else coverage.skip(`Skipped vacuum diode '${inst.id}' (missing rated operating point)`)
     } else if (
       inst.definition === 'switch_spst_toggle' ||
       inst.definition === 'switch_spst_momentary'
@@ -791,15 +796,16 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
       ) {
         const ok = stampResistor(inst, nodeIndex, M)
         if (!ok)
-          warnings.push(`Skipped resistor stamp for instance '${inst.id}' (missing R or connects)`)
+          coverage.skip(`Skipped resistor stamp for instance '${inst.id}' (missing R or connects)`)
       } else if (inst.definition === 'potentiometer') {
         const ok = stampPotentiometer(inst, nodeIndex, M)
         if (!ok)
-          warnings.push(`Skipped potentiometer '${inst.id}' (missing resistance or connects)`)
+          coverage.skip(`Skipped potentiometer '${inst.id}' (missing resistance or connects)`)
       } else if (LIGHT_CURRENT_DEFINITIONS.has(inst.definition)) {
         // A photodiode / phototransistor injects a light-driven current (+ shunt).
         const [from, to] = lightCurrentTerminals(inst.definition)
-        stampLightCurrentSource(inst, nodeIndex, M, b, from, to)
+        if (!stampLightCurrentSource(inst, nodeIndex, M, b, from, to))
+          coverage.skip(`Skipped ${inst.definition} '${inst.id}' (missing terminal connects)`)
       } else if (inst.definition === 'scr') {
         // The SCR's gate-cathode resistance — the current path that lets the gate trigger fire it.
         const gate = inst.connects?.find((c) => c.terminal === 'gate')?.net
@@ -811,12 +817,12 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
         // A DC motor is, at steady state, the linear resistor R_eff = R_a + k²/B (the
         // back-EMF raises the effective resistance), plus a constant load-current source.
         if (!stampMotor(inst, nodeIndex, M, b))
-          warnings.push(`Skipped DC motor '${inst.id}' (missing R_a / k / friction or connects)`)
+          coverage.skip(`Skipped DC motor '${inst.id}' (missing R_a / k / friction or connects)`)
       } else if (inst.definition === 'generator') {
         // A generator spun at a fixed speed is a Thévenin source — EMF E = k·ω behind R_a —
         // stamped as its Norton equivalent (1/R_a + a current source E/R_a out of the +).
         if (!stampGenerator(inst, nodeIndex, M, b))
-          warnings.push(
+          coverage.skip(
             `Skipped generator '${inst.id}' (missing k / R_a / drive speed or connects)`,
           )
       } else if (inst.definition === 'induction_motor') {
@@ -828,6 +834,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
         const bNet = inst.connects?.find((c) => c.terminal === 'terminal_b')?.net
         if (r1 !== undefined && r1 > 0 && aNet !== undefined && bNet !== undefined)
           stampConductance(nodeIndex, M, aNet, bNet, r1)
+        else coverage.skip(`Skipped induction motor '${inst.id}' (missing resistance or terminals)`)
       } else if (inst.definition === 'induction_motor_three_phase') {
         // At DC (at rest) each equivalent-wye winding is its referred stator R1 to the star
         // point (the params reader refers a delta stator to its exact equivalent wye — the Y→Δ
@@ -864,7 +871,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
             if (pa !== undefined && pb !== undefined) stampConductance(nodeIndex, M, pa, pb, 2 * r1)
           }
         } else if ((inst.connects ?? []).length >= 2) {
-          warnings.push(
+          coverage.skip(
             `Skipped three-phase induction motor '${inst.id}' at DC (needs stator_resistance > 0)`,
           )
         }
@@ -884,7 +891,8 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
           stampConductance(nodeIndex, M, aNet, bNet, rMain)
           if (auxInCircuit && rAux !== undefined && rAux > 0)
             stampConductance(nodeIndex, M, aNet, bNet, rAux)
-        }
+        } else
+          coverage.skip(`Skipped induction motor '${inst.id}' (missing resistance or terminals)`)
       } else if (inst.definition === 'induction_motor_shaded_pole') {
         // At DC (at rest) the shorted shading ring carries no steady current, so the port sees
         // only the MAIN winding's resistance R1 — the same limit the transient march settles to.
@@ -893,7 +901,8 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
         const bNet = inst.connects?.find((c) => c.terminal === 'terminal_b')?.net
         if (rMain !== undefined && rMain > 0 && aNet !== undefined && bNet !== undefined) {
           stampConductance(nodeIndex, M, aNet, bNet, rMain)
-        }
+        } else
+          coverage.skip(`Skipped induction motor '${inst.id}' (missing resistance or terminals)`)
       } else if (inst.definition === 'alternator') {
         // An alternator's EMF averages to ZERO over a cycle — at DC it is just its winding
         // resistance (the sine lives in the transient solve; the DC panel shows the steady part).
@@ -902,6 +911,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
         const nNet = inst.connects?.find((c) => c.terminal === 'terminal_negative')?.net
         if (rw !== undefined && rw > 0 && pNet !== undefined && nNet !== undefined)
           stampConductance(nodeIndex, M, pNet, nNet, rw)
+        else coverage.skip(`Skipped alternator '${inst.id}' (missing resistance or terminals)`)
       } else if (inst.definition === 'alternator_three_phase') {
         // Same at DC: three windings, each phase → neutral, each just its winding resistance.
         const rw = readScalarParam(inst, 'winding_resistance')
@@ -911,12 +921,15 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
             const pNet = inst.connects?.find((c) => c.terminal === phase)?.net
             if (pNet !== undefined) stampConductance(nodeIndex, M, pNet, neutral, rw)
           }
-        }
+        } else
+          coverage.skip(
+            `Skipped three-phase alternator '${inst.id}' (missing resistance or neutral)`,
+          )
       } else if (inst.definition === 'crt') {
         // A CRT's electron gun is a fixed beam-current load on the anode (EHT); the X/Y deflection
         // plates are high-impedance inputs. The spot position + brightness are read post-solve.
         if (!stampCrt(inst, nodeIndex, M, b))
-          warnings.push(`Skipped CRT '${inst.id}' (missing beam/deflection params or connects)`)
+          coverage.skip(`Skipped CRT '${inst.id}' (missing beam/deflection params or connects)`)
       } else if (inst.definition === 'transmission_line') {
         // At DC a lossless line is a pass-through (v_near = v_far): a near-short between
         // each end's conductors. The transient solver carries the propagation delay + Z₀.
@@ -933,7 +946,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
         // A voltage-controlled current source: I = g·V_control out of output_positive.
         // Linear (constant g), so it stamps here with the resistors — no aux branch.
         if (!stampVccs(inst, nodeIndex, M))
-          warnings.push(`Skipped VCCS '${inst.id}' (missing transconductance or connects)`)
+          coverage.skip(`Skipped VCCS '${inst.id}' (missing transconductance or connects)`)
       }
     }
     for (let s = 0; s < linearVoltageSources.length; s++) {
@@ -961,7 +974,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
         ok = stampCtHalfDC(inst, nodeIndex, auxIdx, 'b', M, b)
       else if (kind === 'arc') ok = stampArc(inst, nodeIndex, auxIdx, M, b)
       if (!ok)
-        warnings.push(
+        coverage.skip(
           `Skipped ${kind} stamp for instance '${inst.id}' (missing V or terminal connects)`,
         )
     }
@@ -1165,10 +1178,11 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
           ]),
         )
       }
+    } else if (inst.definition === 'switch_spdt' && spdtOpenThrow(inst)) {
+      branches.set(inst.id, 0)
     } else if (LIGHT_CURRENT_DEFINITIONS.has(inst.definition)) {
-      // The device current IS the light-driven photocurrent it injects (the tiny
-      // shunt current is negligible beside it).
-      branches.set(inst.id, lightSensorCurrent(inst))
+      const current = lightBranchCurrent(inst, nodes)
+      if (current !== undefined) branches.set(inst.id, current)
     } else if (inst.definition === 'dc_motor') {
       const p = motorParamsFromInstance(inst)
       const posNet = inst.connects?.find((c) => c.terminal === 'terminal_positive')?.net
@@ -1329,7 +1343,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
   }
 
   return {
-    status: hasUnsupported ? 'unsupported-element' : 'solved',
+    status: coverage.status,
     nodes,
     branches,
     terminalCurrents,
@@ -1337,11 +1351,7 @@ export function solveDC(inputWorld: World, options?: SolveOptions): Solution {
     warnings,
     iterations,
     converged,
-    analysis: runtimeAnalysisWithWhy(
-      'dc',
-      hasUnsupported ? 'unsupported-element' : 'solved',
-      warnings,
-    ),
+    analysis: runtimeAnalysisWithWhy('dc', coverage.status, warnings),
   }
 }
 
@@ -2387,6 +2397,26 @@ export const LIGHT_CURRENT_DEFINITIONS: ReadonlySet<string> = new Set([
  *  cathode→anode, a phototransistor collector→emitter). */
 export function lightCurrentTerminals(definition: string): [string, string] {
   return definition === 'phototransistor' ? ['collector', 'emitter'] : ['cathode', 'anode']
+}
+
+/** The physical branch carries both the photocurrent and the parallel shunt current. */
+export function lightBranchCurrent(
+  inst: Instance,
+  nodes: ReadonlyMap<string, number>,
+): number | undefined {
+  const [from, to] = lightCurrentTerminals(inst.definition)
+  const volts = (terminal: string) => {
+    const net = inst.connects?.find((c) => c.terminal === terminal)?.net
+    return net === undefined ? undefined : nodes.get(net)
+  }
+  const fromVolts = volts(from)
+  const toVolts = volts(to)
+  if (fromVolts === undefined || toVolts === undefined) return undefined
+  const shunt = readScalarParam(inst, 'shunt_resistance')
+  return (
+    lightSensorCurrent(inst) +
+    (shunt !== undefined && shunt > 0 ? (fromVolts - toVolts) / shunt : 0)
+  )
 }
 
 /**

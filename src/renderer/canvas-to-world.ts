@@ -30,6 +30,7 @@ import { ANNOTATION_DEFINITIONS } from './part-defaults.ts'
  */
 
 export type CanvasNode = { id: string; definition: string; parameters?: Instance['parameters'] }
+export type CanvasTerminal = { nodeId: string; handleId: string }
 export type CanvasEdge = {
   id?: string
   source: string
@@ -52,7 +53,11 @@ const SEP = String.fromCharCode(0)
 const pointKey = (instance: string, terminal: string) => `${instance}${SEP}${terminal}`
 const scalarParam = (amount: number, unit: string) => ({ value: { kind: 'scalar', amount, unit } })
 
-export function canvasToWorld(nodes: CanvasNode[], edges: CanvasEdge[]): World {
+export function canvasToWorld(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  exposedPorts: Iterable<CanvasTerminal> = [],
+): World {
   const instances = new Map<string, Instance>()
   // Net labels (power ports) are pure tie points — valid wire endpoints that carry no
   // current, so no instance is stamped and they never enter the solver. A NAMED one ties
@@ -176,6 +181,13 @@ export function canvasToWorld(nodes: CanvasNode[], edges: CanvasEdge[]): World {
     })
     nets.get(netA)?.members.push({ instance: wireId, terminal: 'terminal_a' })
     nets.get(netB)?.members.push({ instance: wireId, terminal: 'terminal_b' })
+  }
+
+  // A pin exposed on a package (e.g. an idle display column) or read by
+  // the digital engine remains an electrical node even without an analog load.
+  // Preserve that end so the model itself determines the open-circuit current.
+  for (const { nodeId, handleId } of exposedPorts) {
+    if (instances.get(nodeId)?.connects?.length) netForPoint(nodeId, handleId)
   }
 
   return {

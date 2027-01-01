@@ -89,6 +89,7 @@ function solveColumns(
       sourceHandle: e.sourceHandle ?? null,
       targetHandle: e.targetHandle ?? null,
     })),
+    flat.portTarget.values(),
   )
   const sol = solveDC(world, { maxIterations: SCAN_SOLVE_MAX_ITERATIONS })
   const lit: number[] = []

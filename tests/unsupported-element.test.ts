@@ -66,6 +66,20 @@ describe("solveDC — 'unsupported-element' honesty", () => {
     expect(result.status).toBe('unsupported-element')
     expect(result.warnings.some((w) => w.includes('flux_capacitor'))).toBe(true)
   })
+  test('the ground-only case still checks every connected component', () => {
+    const world = seriesWorld('resistor')
+    world.instances.delete('src')
+    world.nets.delete('n1')
+    const gnd = world.nets.get('gnd')
+    const load = world.instances.get('part')
+    if (!gnd || !load) throw new Error('missing fixture')
+    gnd.members = gnd.members.filter((member) => member.instance === 'part')
+    load.connects = [{ of: 'part', terminal: 'terminal_b', net: 'gnd' }]
+    expect(solveDC(world).status).toBe('unsupported-element')
+    world.instances.clear()
+    gnd.members = []
+    expect(solveDC(world).status).toBe('solved')
+  })
   test('a fully-supported circuit still solves cleanly (the set does not over-flag real parts)', () => {
     const result = solveDC(seriesWorld('resistor'))
     expect(result.status).toBe('solved')

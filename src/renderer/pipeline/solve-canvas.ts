@@ -34,7 +34,7 @@ import {
   bubbleBlockHealth,
   type DriveKind,
 } from '../blocks.ts'
-import { type canvasToWorld, groundedComponent } from '../canvas-to-world.ts'
+import { type CanvasTerminal, type canvasToWorld, groundedComponent } from '../canvas-to-world.ts'
 import { wireFlow } from '../edge-currents.ts'
 import { canvasHealth, type NodeHealth } from '../health.ts'
 import { digitalSeed, simulateLogic } from '../logic-sim.ts'
@@ -162,6 +162,7 @@ function solveCanvas(
   projectAmbientC?: number,
   routedGeoms?: Map<string, Point[]>,
   deadline?: number,
+  digitalLoads?: CanvasTerminal[],
 ): {
   edges: Edge[]
   health: Map<string, NodeHealth>
@@ -176,7 +177,11 @@ function solveCanvas(
   shockleyStates: Map<string, ShockleyDiodeState>
   relaysSettled: boolean
 } {
-  const { world: rawWorld, drawn, leadAliases } = canvasWorld(nodeList, edgeList, routedGeoms)
+  const {
+    world: rawWorld,
+    drawn,
+    leadAliases,
+  } = canvasWorld(nodeList, edgeList, routedGeoms, digitalLoads)
   // Light casting (S21-v3-8): a light_source part throws light onto the sensors
   // around it, falling off with distance (E = I/d²). Fold each sensor's incident
   // illuminance — its own ambient plus the cast from every source at its canvas
@@ -528,6 +533,7 @@ function solveCanvasMixed(
     // output's 0/Vdd); analog→logic wires dropped (the analog part drives its own pin, read below).
     const boundaryNodes: Node[] = []
     const analogEdges: Edge[] = []
+    const digitalLoads: CanvasTerminal[] = []
     for (const e of edgeList) {
       const sL = logicIds.has(e.source)
       const tL = logicIds.has(e.target)
@@ -536,8 +542,12 @@ function solveCanvasMixed(
         analogEdges.push(e)
         continue
       }
-      if (!isRealLoad(sL ? e.target : e.source)) continue // logic↔passive (source/ground): drop
-      if (reverseIds.has(e.id)) continue // analog→logic: read after, don't inject
+      const nodeId = sL ? e.target : e.source
+      if (!isRealLoad(nodeId) || reverseIds.has(e.id)) {
+        const handleId = sL ? e.targetHandle : e.sourceHandle
+        if (handleId) digitalLoads.push({ nodeId, handleId })
+        continue
+      }
       const v = logic.value(sL ? e.source : e.target, (sL ? e.sourceHandle : e.targetHandle) ?? '')
       const bsId = `__bs_${e.id}`
       boundaryNodes.push({
@@ -568,6 +578,7 @@ function solveCanvasMixed(
       projectAmbientC,
       routedGeoms,
       deadline,
+      digitalLoads,
     )
     // READ the analog level at each analog→logic boundary → next round's virtual-source bits.
     const next = new Map<string, boolean>()

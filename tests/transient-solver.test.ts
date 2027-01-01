@@ -907,6 +907,48 @@ describe('solveTransient — transformer (coupled windings)', () => {
     expect(ratio).toBeLessThan(10)
   })
 
+  test.each([
+    { tapped: false, omit: false },
+    { tapped: false, omit: true },
+    { tapped: true, omit: false },
+    { tapped: true, omit: true },
+  ])('perfect coupling with lossless windings (tapped=$tapped, omit=$omit)', ({ tapped, omit }) => {
+    const world = transformerCircuit({
+      dc: 0,
+      ac: { amplitude: 1, frequency: 60 },
+      couplingCoefficient: 1,
+      seriesOhms: 1,
+      loadOhms: 10000,
+    })
+    const tr = world.instances.get('t1')
+    if (!tr?.parameters || !tr.connects) throw new Error('missing transformer')
+    for (const parameter of ['primary_resistance', 'secondary_resistance']) {
+      if (omit) delete tr.parameters[parameter]
+      else tr.parameters[parameter] = scalar(0, 'ohm')
+    }
+    if (tapped) {
+      tr.definition = 'transformer_center_tapped'
+      world.nets.set('tap', { id: 'tap', kind: 'net', members: [] })
+      tr.connects.push({ net: 'tap', terminal: 'primary_ct', of: 't1' })
+    }
+    const result = solveTransient(world, { timeStep: 1e-4, duration: 0.05 })
+    expect(result.status).toBe('solved')
+    const peak = result.series.reduce((a, b) =>
+      (a.nodes.get('out') ?? 0) > (b.nodes.get('out') ?? 0) ? a : b,
+    )
+    const output = peak.nodes.get('out') ?? 0
+    expect(output).toBeGreaterThan(9)
+    expect(output).toBeCloseTo((peak.nodes.get('p_in') ?? 0) * 10, 9)
+    expect(peak.currents?.get('t1/secondary_a')).toBeCloseTo(-output / 10000, 10)
+    if (tapped) {
+      expect(peak.nodes.get('tap')).toBeCloseTo(output / 20, 9)
+      expect(peak.currents?.get('t1/primary_ct')).toBeCloseTo(0, 10)
+    }
+    expect(solveTransient(world, { timeStep: 1e-4, duration: 1e-3, maxUnknowns: 4 }).status).toBe(
+      'too-large',
+    )
+  })
+
   test('perfect coupling k = 1 remains consistent with the transient engine', () => {
     const f = 60
     const period = 1 / f

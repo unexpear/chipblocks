@@ -376,7 +376,8 @@ describe('induction motor — the dq dynamic model in the time-domain solve', ()
     // The unseen-phase synthesis reads the delay line at t − T/3; a coarser step would silently
     // clamp to stale samples and march a machine that is no longer three-phase. Refuse, honestly.
     const { result } = runTransient(20, 5, 2)
-    expect(result.status).toBe('solved')
+    expect(result.status).toBe('unsupported-element')
+    expect(result.analysis?.why?.state).toBe('waiting')
     expect(
       result.warnings.some(
         (w) => w.includes("Skipped induction motor 'm1'") && w.includes('smaller time step'),
@@ -449,7 +450,8 @@ describe('induction motor — the dq dynamic model in the time-domain solve', ()
       stator_reactance: scalar(0, 'ohm'),
       rotor_reactance: scalar(0, 'ohm'),
     })
-    expect(result.status).toBe('solved')
+    expect(result.status).toBe('unsupported-element')
+    expect(result.analysis?.why?.state).toBe('waiting')
     expect(result.warnings.some((w) => w.includes("Skipped induction motor 'm1'"))).toBe(true)
   })
 
