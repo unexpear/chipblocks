@@ -1,6 +1,6 @@
 # ChipBlocks — Project Status
 
-> Local verification on 2026-12-30 with Linux. All four code checks passed on Node.js 24.24.0 and 22.13.0.
+> Local verification on 2027-01-01 with Linux and Node.js 24.24.0. All four code checks passed.
 
 ## Verification gates
 
@@ -10,8 +10,8 @@ separately to exercise the editor and desktop integrations.
 | Gate | Command | Local result |
 |---|---|---|
 | TypeScript | `npm run typecheck` | Passed |
-| Biome | `npm run lint` | 1,000 files checked |
-| Vitest | `npm test -- --maxWorkers=4` | 6,583 passed in 472 files |
+| Biome | `npm run lint` | 1,004 files checked |
+| Vitest | `npm test -- --maxWorkers=4` | 6,638 passed in 474 files |
 | Production build | `npm run build` | Main process, preload and renderer built |
 | Chromium | `npm run ui-checks` | 186 steps passed, 6 desktop-only steps skipped |
 | Electron | `npm run ui-checks:electron` | 198 steps passed, none skipped |
@@ -22,19 +22,31 @@ an isolated session bus for the OS storage checks. The HTTPS registry workflow p
 its local test certificate. The [UI runner](ui-checks/README.md#how-it-drives) allows time
 for the initial solve during project creation and protects against duplicate clicks.
 
-The Phase 0–5 audit identified nine entries in the development tree. The fixes to five
-development packages remain in place. Phases 6 and 7 added no dependencies.
+## Phase 0–7 audit follow-up · 2027-01-01
 
-We built the Linux x64 AppImage and unsigned Windows x64 NSIS installer with publishing disabled.
-Both extracted archives matched their unpacked builds. They included the tested application,
-the five expected notice files and the list of 37 bundled packages. The three
-[build-only dependencies](THIRD-PARTY-LICENSES.md#desktop-packaging-dependencies) stayed out
-of both archives. The extracted Linux app opened the LED project and exported a six-layer
-board. Its ZIP contained 22 nonempty entries, including all six copper Gerbers and a passing
-validation report. The packaged Linux app also opened the two-board example and saved a
-version 4 system. Its assembly ZIP had seven entries, including two independently validated
-board archives with 18 entries each. All entry checksums matched. We inspected the Windows
-installer on Linux. Windows execution and macOS packaging remain untested.
+- Simulation now distinguishes a valid open circuit from an omitted device. [Incomplete
+  models](tests/unsupported-element.test.ts) cannot pass checks. The [transient solver](tests/transient-solver.test.ts)
+  covers ideal transformers under load, including center taps. Current balance and sample
+  time checks cover relay coils, light-sensitive parts and decimal time steps.
+- [Named connections](tests/net-label-checks.test.ts) and direct wires share unit and output
+  checks. [Saved tests](tests/simulation-test-world.test.ts) reject broken wire endpoints.
+  The inspector recognizes custom pin roles. Replay links to the measured terminal and its net.
+- [Schematic symbols](tests/symbol-representation.test.ts) show the ground return on a
+  one-lead source, a fixed wire connection for an adjustable wiper and the actual SCR gate
+  position. The hierarchy follows the current part settings. The package picker shows the
+  taps on a multi-lead source. Gerber pin records use the assembly designators.
+- [System checks](tests/system-solve.test.ts) reject invalid block overrides and a load
+  with no source. [System export](tests/system-export.test.ts) checks voltages at pads fed
+  only through cables. [File → Save](ui-checks/workflows/49-electron-system.json) commits
+  the focused cable edit before writing the project.
+
+We built and extracted the unsigned Linux x64 AppImage and Windows x64 NSIS installer
+with publishing disabled. Both archives matched their unpacked builds, including five
+notice files. Each contained the tested production files and excluded the three
+[build-only packages](THIRD-PARTY-LICENSES.md#desktop-packaging-dependencies).
+In the extracted Linux app, a one-lead supply exported all three LED circuit connections,
+including the ground return. Saving a focused cable length of 35 m wrote 35 m to disk.
+Windows execution, macOS packaging and physical manufacturing remain untested.
 
 ## Phase 7 complete — Connected boards, 2026-12-30
 
