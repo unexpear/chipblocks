@@ -218,6 +218,7 @@ export function edgeInsideSelection(
 }
 
 const PORT_SPACING = 18
+const MIN_PORT_SPACING = 11
 const PORT_PAD = 18
 const BLOCK_MIN_W = 96
 const BLOCK_MIN_H = 44
@@ -239,17 +240,6 @@ export function blockLayout(
   height: number
   placed: PlacedPort[]
 } {
-  // A hand-laid block (every pin carries an explicit offset — the built-ins) keeps its exact layout;
-  // a user-grouped block (no offsets) auto-distributes on the four edges, centered per side. A block
-  // with an intrinsic size (a display face) always auto-distributes within that fixed box.
-  if (!size && ports.length > 0 && ports.every((p) => typeof p.offset === 'number')) {
-    const height = Math.max(BLOCK_MIN_H, Math.max(...ports.map((p) => p.offset ?? 0)) + PORT_PAD)
-    return {
-      width: BLOCK_MIN_W,
-      height,
-      placed: ports.map((port) => ({ port, side: port.side, coord: port.offset ?? 0 })),
-    }
-  }
   const bySide: Record<BlockPort['side'], BlockPort[]> = {
     left: [],
     right: [],
@@ -259,17 +249,45 @@ export function blockLayout(
   // Object.hasOwn guards the push: a loaded grouped block's port side is untrusted, and bySide['constructor']
   // / ['__proto__'] resolves to an inherited member (no .push) → a crash. A bogus side is skipped.
   for (const p of ports) if (Object.hasOwn(bySide, p.side)) bySide[p.side].push(p)
+  // Keep authored offsets unless two 9 px pin targets would collide. Top
+  // and bottom offsets contribute to width, left and right to height.
+  if (!size && ports.length && ports.every((p) => Number.isFinite(p.offset))) {
+    const coords = new Map<BlockPort, number>()
+    function extent(list: BlockPort[]) {
+      let end = PORT_PAD / 2 - MIN_PORT_SPACING
+      for (const port of list.sort((a, b) => (a.offset ?? 0) - (b.offset ?? 0))) {
+        end = Math.max(end + MIN_PORT_SPACING, port.offset ?? 0)
+        coords.set(port, end)
+      }
+      return end + PORT_PAD
+    }
+    const width = Math.max(BLOCK_MIN_W, extent(bySide.top), extent(bySide.bottom))
+    const height = Math.max(BLOCK_MIN_H, extent(bySide.left), extent(bySide.right))
+    return {
+      width,
+      height,
+      placed: ports.flatMap((port) => {
+        const coord = coords.get(port)
+        return coord === undefined ? [] : [{ port, side: port.side, coord }]
+      }),
+    }
+  }
   const vMax = Math.max(bySide.left.length, bySide.right.length)
   const hMax = Math.max(bySide.top.length, bySide.bottom.length)
-  const height = size?.height ?? Math.max(BLOCK_MIN_H, vMax * PORT_SPACING + PORT_PAD)
-  const width = size?.width ?? Math.max(BLOCK_MIN_W, hMax * PORT_SPACING + PORT_PAD)
+  const dimension = (count: number, minimum: number, requested?: number) =>
+    requested === undefined
+      ? Math.max(minimum, count * PORT_SPACING + PORT_PAD)
+      : Math.max(requested, (count - 1) * MIN_PORT_SPACING + PORT_PAD)
+  const height = dimension(vMax, BLOCK_MIN_H, size?.height)
+  const width = dimension(hMax, BLOCK_MIN_W, size?.width)
   const placed: PlacedPort[] = []
   for (const side of ['left', 'right', 'top', 'bottom'] as const) {
     const list = bySide[side]
     const along = side === 'left' || side === 'right' ? height : width
-    const start = along / 2 - ((list.length - 1) * PORT_SPACING) / 2
+    const spacing = Math.min(PORT_SPACING, (along - PORT_PAD) / Math.max(1, list.length - 1))
+    const start = along / 2 - ((list.length - 1) * spacing) / 2
     list.forEach((port, i) => {
-      placed.push({ port, side, coord: start + i * PORT_SPACING })
+      placed.push({ port, side, coord: start + i * spacing })
     })
   }
   return { width, height, placed }

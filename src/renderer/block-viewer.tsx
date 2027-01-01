@@ -92,7 +92,7 @@ function DescendWires({
       const boxOf = (id: string): (Box & { id: string }) | null => {
         const el = pane.querySelector(`.react-flow__node[data-id="${CSS.escape(id)}"]`)
         if (!el) return null
-        const r = el.getBoundingClientRect()
+        const r = (el.querySelector('[data-symbol-face]') ?? el).getBoundingClientRect()
         const tl = screenToFlowPosition({ x: r.left, y: r.top })
         const br = screenToFlowPosition({ x: r.right, y: r.bottom })
         return { id, x: tl.x, y: tl.y, w: br.x - tl.x, h: br.y - tl.y }

@@ -47,6 +47,33 @@ button:disabled {
 .react-flow__node:hover {
   filter: brightness(1.14);
 }
+.react-flow__node.selected [data-symbol-face] {
+  outline: 1.5px solid var(--accentBlue);
+  outline-offset: 2px;
+  border-radius: 5px;
+}
+/* Daylight keeps the dark panel palette. Scope the higher contrast ink
+   to the white schematic and the read-only circuit inside a block. */
+.react-flow.light .react-flow__node {
+  --textPrimary: #17344c;
+  --textBright: #142c42;
+  --textMuted: #455c70;
+  --textSoft: #38556e;
+  --textFaint: #566a7b;
+  --surfacePanel: #f4f8fa;
+  --surfaceRaised: #f8fafc;
+  --accentBlue: #075b9c;
+  --accentBlueSoft: #004a94;
+  --accentBlueDeep: #164d85;
+  --statusDanger: #b22720;
+  --statusWarn: #8d4e00;
+}
+.react-flow.light .react-flow__edge,
+.react-flow.light .react-flow__connection {
+  --wire: #415f7a;
+  --accentBlueSoft: #19619c;
+  --accentBlue: #195580;
+}
 
 .cb-network-search {
   box-sizing: border-box;

@@ -6,7 +6,7 @@ import { HelpTip } from './tooltip.tsx'
 import './canvas-animations.css'
 import { thermalSeverity } from '../thermal-model.ts'
 import { BlockNode } from './block-node.tsx'
-import { footprintForPart } from './footprint-assignment.ts'
+import { footprintForPart, resolvePadMap } from './footprint-assignment.ts'
 import { CrtScreenContext, HealthContext } from './health.ts'
 import {
   ENERGY_COLOR,
@@ -33,6 +33,7 @@ import {
   switchClosed,
   wiperFraction,
 } from './part-defaults.ts'
+import { pinPlacement, symbolBounds } from './symbol-placement.ts'
 import { formatEng } from './units.ts'
 import { DrawnSymbolFields, UserPartSymbol } from './user-part-glyphs.tsx'
 import {
@@ -2048,13 +2049,13 @@ const TERMINALS: Record<string, { id: string; position: Position; offset?: numbe
   neon_lamp: TWO('anode', 'cathode'),
   // A CRT: the electron gun (cathode + anode) on the left, the X/Y deflection inputs on the right.
   crt: [
-    // Spread down the screen's two side edges (the CRT renders as a 124×88 screen, not the 80×44 box).
+    // The CRT renders as a 240×88 screen. The compact glyph is only the palette preview.
     { id: 'cathode', position: Position.Left, offset: 24 },
     { id: 'anode', position: Position.Left, offset: 62 },
     { id: 'x_deflect', position: Position.Right, offset: 24 },
     { id: 'y_deflect', position: Position.Right, offset: 62 },
     // The grid (video / Z-axis) enters from the bottom — the TV's brightness/video input.
-    { id: 'grid', position: Position.Bottom, offset: 62 },
+    { id: 'grid', position: Position.Bottom },
   ],
   // A transmission line: the near pair on the left, the far pair on the right.
   transmission_line: [
@@ -2544,6 +2545,9 @@ export function DeviceNode({ id, data }: NodeProps) {
   // share its space). Subscribed, so a part saved again redraws every copy already placed.
   const userPartDef = useSyncExternalStore(subscribeUserParts, () => resolveUserPart(definition))
   const userDisplay = userPartDef ? userPartDisplay(userPartDef) : undefined
+  const userPins = userPartDef && new Map(userPartDef.pins.map((p) => [p.id, p]))
+  const userFootprint = userPartDef && footprintForPart(definition, footprintId)
+  const pads = userPartDef && userFootprint && resolvePadMap(userPartDef.pins, userFootprint).map
   const drawnSymbol = userDisplay?.kind === 'drawn' ? userDisplay.drawn : undefined
   const boxW = isCrtScreen ? 240 : (userDisplay?.width ?? W)
   const boxH = isCrtScreen ? 88 : (userDisplay?.height ?? H)
@@ -2589,11 +2593,13 @@ export function DeviceNode({ id, data }: NodeProps) {
   const energyFraction =
     energyW !== undefined && lensState.pMax > 0 ? Math.min(1, energyW / lensState.pMax) : 0
   const terminals = terminalsOf(definition, parameters)
-  const sideways = Math.abs(rotation % 180) === 90
-  const lowerSide = rotation % 360 === 0 ? Position.Bottom : Position.Top
-  const captionTop = sideways
-    ? (boxW + boxH) / 2 + 5
-    : boxH + (terminals.some((t) => t.position === lowerSide) ? 5 : 0)
+  const box = symbolBounds(0, 0, boxW, boxH, rotation)
+  const handles = terminals.map((t) => ({
+    ...t,
+    handle: pinPlacement(t.position, boxW, boxH, rotation, t.offset, t.at),
+  }))
+  const captionTop =
+    box.y + box.h + (handles.some((t) => t.handle.position === Position.Bottom) ? 6 : 0)
   const updateNodeInternals = useCoalescedUpdateNodeInternals()
   // After a rotation — or any change to where the terminals sit (a source's lead count is
   // parameter-driven; a user part saved again may move its pins) — re-measure the handles so wires
@@ -2669,6 +2675,7 @@ export function DeviceNode({ id, data }: NodeProps) {
         <EnergyFlowHalo fraction={energyFraction} into={definition !== 'power_source'} />
       ) : null}
       <div
+        data-symbol-face=""
         style={{
           position: 'relative',
           width: boxW,
@@ -2678,19 +2685,23 @@ export function DeviceNode({ id, data }: NodeProps) {
       >
         {/* One handle per terminal; id = terminal name. connectionMode="loose"
             (App) lets any terminal wire to any terminal. Ground = one top stem. */}
-        {terminals.map((t) => {
-          const polarity = polarityOf(definition, t.id)
-          const onSide = t.position === Position.Left || t.position === Position.Right
+        {handles.map((t) => {
+          const polarity = userPartDef ? undefined : polarityOf(definition, t.id)
+          const userPin = userPins?.get(t.id)
+          const pad = pads?.get(t.id)
           // Hover any terminal dot to see which spot it is (like the wire probe):
           // the terminal's name, plus its polarity where one applies.
-          const hoverLabel = t.id.replace(/_/g, ' ') + (polarity ? ` (${polarity})` : '')
+          const hoverLabel =
+            (userPin?.name || t.id.replace(/_/g, ' ')) +
+            (polarity ? ` (${polarity})` : '') +
+            (pad ? ` · pad ${pad}` : '')
           return (
             <Fragment key={t.id}>
               <HelpTip helpId="device.pin" name={hoverLabel}>
                 <Handle
                   id={t.id}
                   type="source"
-                  position={t.position}
+                  position={t.handle.position}
                   onPointerEnter={(event) => event.stopPropagation()}
                   onMouseEnter={(event) => event.stopPropagation()}
                   style={{
@@ -2702,13 +2713,7 @@ export function DeviceNode({ id, data }: NodeProps) {
                           : THEME.textMuted,
                     width: polarity ? 9 : undefined,
                     height: polarity ? 9 : undefined,
-                    ...(t.at !== undefined
-                      ? { left: t.at.x, top: t.at.y, transform: 'translate(-50%, -50%)' }
-                      : onSide
-                        ? { top: t.offset ?? MID }
-                        : t.offset !== undefined
-                          ? { left: t.offset }
-                          : {}),
+                    ...t.handle.style,
                   }}
                 />
               </HelpTip>

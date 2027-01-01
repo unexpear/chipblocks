@@ -39,7 +39,7 @@ const PIN_NAME_TEXT = {
   dominantBaseline: 'central',
   fontSize: 9,
   fontFamily: 'system-ui, sans-serif',
-  fill: THEME.textFaint,
+  fill: THEME.textSoft,
 } as const
 /** A drawn pin's name sits this far inside the body; its pad number this far off the pin line. */
 const PIN_NAME_GAP = 4
@@ -65,15 +65,37 @@ function PinTipDot({ at, driving }: { at: SymbolPoint; driving: boolean }) {
  * renders here, and because the glyph and the wire handles (userPartTerminals) read the SAME geometry
  * in the SAME node-box coordinate space, every handle lands exactly on its drawn pin tip.
  */
-export function UserPartGlyph({ part }: { part: UserPart }) {
+export function UserPartGlyph({
+  part,
+  footprintId,
+}: {
+  part: UserPart
+  footprintId?: string | undefined
+}) {
   const { width, height, body, pins } = userPartGeometry(part)
+  const sideNameWidth = pins.reduce(
+    (w, p) => (p.side === 'left' || p.side === 'right' ? Math.max(w, p.name.length * 6) : w),
+    0,
+  )
+  const nameWidth = Math.max(16, body.width - 2 * sideNameWidth - 16)
+  const padNames = new Map(part.pins.map((p) => [p.id, p.pad]))
+  function pinRow(side: 'top' | 'bottom') {
+    const row = pins.filter((p) => p.side === side)
+    const [first, next] = row
+    const limit =
+      first && next
+        ? Math.min(next.rootX - first.rootX, (next.rootX + first.rootX) / 2 - body.x) - 4
+        : body.width - 8
+    return { limit, tight: row.some((p) => p.name.length * 6 > limit) }
+  }
+  const rows = { top: pinRow('top'), bottom: pinRow('bottom') }
   return (
     <svg
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
       aria-hidden="true"
-      style={{ display: 'block' }}
+      style={{ display: 'block', overflow: 'visible' }}
     >
       <rect
         x={body.x}
@@ -94,15 +116,23 @@ export function UserPartGlyph({ part }: { part: UserPart }) {
         fontFamily="system-ui, sans-serif"
         fontWeight={600}
         fill={STROKE}
-        // Squeeze an over-long name to fit the body (never stretch a short one) so it can't spill past
-        // the box — the box-width heuristic can under-guess a wide all-caps name.
-        {...(part.name.length * 8 > body.width - 12
-          ? { textLength: body.width - 12, lengthAdjust: 'spacingAndGlyphs' as const }
+        {...(part.name.length * 9 > nameWidth
+          ? { textLength: nameWidth, lengthAdjust: 'spacingAndGlyphs' as const }
           : {})}
       >
         {part.name}
       </text>
       {pins.map((p) => {
+        const row = p.side === 'top' || p.side === 'bottom' ? rows[p.side] : undefined
+        const limit = row?.limit ?? sideNameWidth
+        const tight = row?.tight ?? false
+        const number = tight
+          ? (padForTerminal(part.id, p.id, footprintId) ?? padNames.get(p.id))
+          : undefined
+        const count = Math.max(2, Math.floor(limit / 6))
+        const caption = number ?? (p.name.length > count ? `…${p.name.slice(1 - count)}` : p.name)
+        const half = Math.min(limit, caption.length * 7) / 2 + 2
+        const x = Math.max(body.x + half, Math.min(p.rootX, body.x + body.width - half))
         // The name label tucks just INSIDE the body next to the pin root.
         const label =
           p.side === 'left'
@@ -110,8 +140,8 @@ export function UserPartGlyph({ part }: { part: UserPart }) {
             : p.side === 'right'
               ? { x: p.rootX - 4, y: p.rootY, anchor: 'end' as const }
               : p.side === 'top'
-                ? { x: p.rootX, y: p.rootY + 9, anchor: 'middle' as const }
-                : { x: p.rootX, y: p.rootY - 9, anchor: 'middle' as const }
+                ? { x, y: p.rootY + 6, anchor: 'middle' as const }
+                : { x, y: p.rootY - 6, anchor: 'middle' as const }
         return (
           <Fragment key={p.id}>
             <line
@@ -124,8 +154,17 @@ export function UserPartGlyph({ part }: { part: UserPart }) {
             />
             <PinTipDot at={{ x: p.tipX, y: p.tipY }} driving={DRIVING_PINS.has(p.electrical)} />
             {p.name && (
-              <text x={label.x} y={label.y} textAnchor={label.anchor} {...PIN_NAME_TEXT}>
-                {p.name}
+              <text
+                x={label.x}
+                y={label.y}
+                textAnchor={label.anchor}
+                {...PIN_NAME_TEXT}
+                {...(caption.length * 7 > limit
+                  ? { textLength: limit, lengthAdjust: 'spacingAndGlyphs' as const }
+                  : {})}
+              >
+                {tight && <title>{p.name}</title>}
+                {caption}
               </text>
             )}
           </Fragment>
@@ -324,7 +363,7 @@ export function DrawnSymbolGlyph({
 /** Either picture, chosen by userPartDisplay — what DeviceGlyph draws for any user-made part. */
 export function UserPartSymbol({ part, footprintId }: { part: UserPart; footprintId?: string }) {
   const display = userPartDisplay(part)
-  if (display.kind === 'box') return <UserPartGlyph part={part} />
+  if (display.kind === 'box') return <UserPartGlyph part={part} footprintId={footprintId} />
   return (
     <DrawnSymbolGlyph
       part={part}

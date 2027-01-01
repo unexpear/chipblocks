@@ -3,6 +3,7 @@ import { type CSSProperties, Fragment, useContext, useId } from 'react'
 import { type BlockData, type BlockPort, blockLayout } from './blocks.ts'
 import { GateFace, gateLayout } from './gate-symbol.tsx'
 import { HealthContext } from './health.ts'
+import { pinPlacement, symbolBounds } from './symbol-placement.ts'
 import { THEME } from './theme.ts'
 import { HelpTip } from './tooltip.tsx'
 
@@ -221,9 +222,7 @@ function DotMatrixFace({
   const bloomId = useId()
   const rows = matrix.length
   const cols = matrix[0]?.length ?? 1
-  const cw = width / cols
-  const ch = height / rows
-  const cell = Math.min(cw, ch)
+  const cell = Math.min(width / cols, height / rows)
   const coreR = Math.max(1.3, cell * 0.34)
   const glowR = Math.max(2, cell * 0.58)
   const blur = Math.max(0.7, cell * 0.26)
@@ -232,8 +231,8 @@ function DotMatrixFace({
   const cells = matrix.flatMap((row, ri) => row.map((px, ci) => ({ px, ri, ci })))
   const lit = cells.filter((p) => p.px.on)
   const unlit = cells.filter((p) => !p.px.on)
-  const cx = (ci: number) => cw * (ci + 0.5)
-  const cy = (ri: number) => ch * (ri + 0.5)
+  const cx = (ci: number) => width / 2 + cell * (ci + 0.5 - cols / 2)
+  const cy = (ri: number) => height / 2 + cell * (ri + 0.5 - rows / 2)
   return (
     // biome-ignore lint/a11y/noSvgWithoutTitle: decorative LED-grid face, hidden from the accessibility tree
     <svg
@@ -258,7 +257,7 @@ function DotMatrixFace({
           cy={cy(ri)}
           r={coreR * 0.78}
           fill={THEME.borderStrong}
-          opacity={0.22}
+          opacity={0.55}
         />
       ))}
       {/* Glow layer: each lit pixel's halo, blurred so adjacent pixels melt together into a smooth image
@@ -345,6 +344,14 @@ export function BlockNode({ id, data }: NodeProps) {
   const { width, height, placed } = block.symbol
     ? gateLayout(block.ports)
     : blockLayout(block.ports, block.size)
+  const rotation =
+    typeof data.rotation === 'number' && Number.isFinite(data.rotation) ? data.rotation : 0
+  const box = symbolBounds(0, 0, width, height, rotation)
+  const turn = ((rotation % 360) + 360) % 360
+  const flipText = turn === 90 || turn === 180
+  const sideNames = placed.some(
+    ({ port, side }) => (side === 'left' || side === 'right') && (port.kind || port.name),
+  )
   // A seven-segment display reads its inner LEDs' solved lit-state (namespaced after flatten).
   const readSeg = (key: string): LitSeg => {
     const h = healthMap.get(key)
@@ -451,122 +458,161 @@ export function BlockNode({ id, data }: NodeProps) {
         style={{ position: 'relative', width, height, fontFamily: 'system-ui, sans-serif' }}
       >
         {health?.failed ? <div className="cb-danger" /> : null}
-        {caveat ? (
+        <div
+          data-symbol-face=""
+          style={{ position: 'absolute', inset: 0, transform: `rotate(${rotation}deg)` }}
+        >
+          {caveat ? (
+            <div
+              style={{
+                position: 'absolute',
+                top: -9,
+                right: -7,
+                zIndex: 2,
+                fontSize: 12,
+                lineHeight: 1,
+                color: THEME.statusWarn,
+                textShadow: `0 0 3px ${THEME.surfaceDeep}`,
+                pointerEvents: 'none',
+              }}
+            >
+              ⚠
+            </div>
+          ) : null}
           <div
             style={{
               position: 'absolute',
-              top: -9,
-              right: -7,
-              zIndex: 2,
-              fontSize: 12,
-              lineHeight: 1,
-              color: THEME.statusWarn,
-              textShadow: `0 0 3px ${THEME.surfaceDeep}`,
-              pointerEvents: 'none',
+              inset: 0,
+              border: block.symbol
+                ? 'none'
+                : health?.failed
+                  ? `1.5px solid ${THEME.statusDanger}`
+                  : health?.warned
+                    ? `1.5px solid ${THEME.statusWarn}`
+                    : `1.5px solid ${THEME.textMuted}`,
+              borderRadius: 6,
+              background: block.symbol ? 'transparent' : THEME.surfacePanel,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
             }}
           >
-            ⚠
-          </div>
-        ) : null}
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            border: block.symbol
-              ? 'none'
-              : health?.failed
-                ? `1.5px solid ${THEME.statusDanger}`
-                : health?.warned
-                  ? `1.5px solid ${THEME.statusWarn}`
-                  : `1.5px solid ${THEME.textMuted}`,
-            borderRadius: 6,
-            background: block.symbol ? 'transparent' : THEME.surfacePanel,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          {block.symbol ? (
-            <GateFace
-              symbol={block.symbol}
-              inputCoords={placed.filter((p) => p.side === 'left').map((p) => p.coord)}
-              stroke={
-                health?.failed
-                  ? THEME.statusDanger
-                  : health?.warned
-                    ? THEME.statusWarn
-                    : THEME.textPrimary
-              }
-            />
-          ) : digitsMulti && sepsMulti ? (
-            <MultiDigitFace width={width} height={height} digits={digitsMulti} seps={sepsMulti} />
-          ) : segments ? (
-            <SevenSegmentFace width={width} height={height} segments={segments} />
-          ) : sep ? (
-            <SeparatorFace width={width} height={height} dp={sep.dp} comma={sep.comma} />
-          ) : matrix ? (
-            <DotMatrixFace width={width} height={height} matrix={matrix} />
-          ) : (
-            <span style={{ color: THEME.textBright, fontSize: 11, fontWeight: 700 }}>
-              {block.name}
-            </span>
-          )}
-        </div>
-        {placed.map(({ port, side, coord }) => {
-          const look = pinLook(port.kind)
-          const onSide = side === 'left' || side === 'right'
-          const polarity =
-            port.kind === 'power_positive'
-              ? ' (+ power)'
-              : port.kind === 'power_negative'
-                ? ' (− power)'
-                : ''
-          const text = `${look.glyph}${look.glyph && port.name ? ' ' : ''}${port.name ?? ''}`
-          // a gate wears only its power labels (V+/GND); the shape itself names the in/out pins
-          const showLabel = !block.symbol || port.id === 'v_dd' || port.id === 'gnd'
-          return (
-            <Fragment key={port.id}>
-              <HelpTip
-                helpId="block.pin"
-                name={`${port.name ?? port.label}${polarity}`}
-                detail={`This pin is the internal terminal ${port.label}.`}
+            {block.symbol ? (
+              <GateFace
+                symbol={block.symbol}
+                inputCoords={placed.filter((p) => p.side === 'left').map((p) => p.coord)}
+                stroke={
+                  health?.failed
+                    ? THEME.statusDanger
+                    : health?.warned
+                      ? THEME.statusWarn
+                      : THEME.textPrimary
+                }
+              />
+            ) : digitsMulti && sepsMulti ? (
+              <MultiDigitFace width={width} height={height} digits={digitsMulti} seps={sepsMulti} />
+            ) : segments ? (
+              <SevenSegmentFace width={width} height={height} segments={segments} />
+            ) : sep ? (
+              <SeparatorFace width={width} height={height} dp={sep.dp} comma={sep.comma} />
+            ) : matrix ? (
+              <DotMatrixFace width={width} height={height} matrix={matrix} />
+            ) : (
+              <span
+                style={{
+                  color: THEME.textBright,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  maxWidth: Math.max(24, width - (sideNames ? 54 : 12)),
+                  display: '-webkit-box',
+                  WebkitLineClamp: Math.max(1, Math.floor((height - 16) / 12)),
+                  WebkitBoxOrient: 'vertical',
+                  textAlign: 'center',
+                  overflow: 'hidden',
+                  overflowWrap: 'anywhere',
+                  lineHeight: '12px',
+                  transform: flipText ? 'rotate(180deg)' : undefined,
+                }}
               >
-                <Handle
-                  id={port.id}
-                  type="source"
-                  position={POS[side]}
-                  onPointerEnter={(event) => event.stopPropagation()}
-                  onMouseEnter={(event) => event.stopPropagation()}
-                  style={{
-                    ...(onSide ? { top: coord } : { left: coord }),
-                    background: look.color,
-                    width: 9,
-                    height: 9,
-                  }}
-                />
-              </HelpTip>
-              {text && showLabel ? (
-                <div
-                  style={{
-                    position: 'absolute',
-                    ...labelStyle(side, coord),
-                    fontSize: 8,
-                    fontWeight: 600,
-                    color: look.color,
-                    whiteSpace: 'nowrap',
-                    pointerEvents: 'none',
-                  }}
+                {block.name}
+              </span>
+            )}
+          </div>
+          {placed.map(({ port, side, coord }) => {
+            const gatePower = block.symbol && (port.id === 'v_dd' || port.id === 'gnd')
+            const kind =
+              port.kind ??
+              (gatePower ? (port.id === 'v_dd' ? 'power_positive' : 'power_negative') : undefined)
+            const look = pinLook(kind)
+            const handle = pinPlacement(POS[side], width, height, rotation, coord)
+            const polarity =
+              kind === 'power_positive'
+                ? ' (+ power)'
+                : kind === 'power_negative'
+                  ? ' (− power)'
+                  : ''
+            const text = gatePower
+              ? port.name || port.label
+              : `${look.glyph}${look.glyph && port.name ? ' ' : ''}${port.name ?? ''}`
+            // a gate wears only its power labels (V+/GND); the shape itself names the in/out pins
+            const showLabel = !block.symbol || port.id === 'v_dd' || port.id === 'gnd'
+            return (
+              <Fragment key={port.id}>
+                <HelpTip
+                  helpId="block.pin"
+                  name={`${port.name ?? port.label}${polarity}`}
+                  detail={`This pin is the internal terminal ${port.label}.`}
                 >
-                  {text}
-                </div>
-              ) : null}
-            </Fragment>
-          )
-        })}
+                  <Handle
+                    id={port.id}
+                    type="source"
+                    position={handle.position}
+                    onPointerEnter={(event) => event.stopPropagation()}
+                    onMouseEnter={(event) => event.stopPropagation()}
+                    style={{
+                      ...handle.style,
+                      background: look.color,
+                      width: 9,
+                      height: 9,
+                    }}
+                  />
+                </HelpTip>
+                {text && showLabel ? (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      ...(gatePower ? { left: coord + 6, [side]: 0 } : labelStyle(side, coord)),
+                      fontSize: 8,
+                      fontWeight: 600,
+                      maxWidth: gatePower ? 30 : side === 'top' || side === 'bottom' ? 17 : 21,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      lineHeight: 1.1,
+                      color: look.color,
+                      whiteSpace: 'nowrap',
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: 'block',
+                        transform: flipText ? 'rotate(180deg)' : undefined,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {text}
+                    </span>
+                  </div>
+                ) : null}
+              </Fragment>
+            )
+          })}
+        </div>
         <div
           style={{
             position: 'absolute',
-            top: '100%',
+            top: box.y + box.h + 6,
             left: '50%',
             transform: 'translateX(-50%)',
             color: THEME.textMuted,

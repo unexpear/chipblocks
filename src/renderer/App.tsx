@@ -27,11 +27,13 @@ import { ChipView } from './chip-workspace.tsx'
 import { type CanvasFromFile, circuitFileToFlow } from './circuit-flow.ts'
 import { floorplanToDef } from './def.ts'
 import { isFitToViewKey } from './fit-bounds.ts'
+import { gateLayout } from './gate-symbol.tsx'
 import { floorplanToGds, writeGds } from './gds.ts'
 import { floorplanToLef } from './lef.ts'
 import { floorplanToLib } from './liberty.ts'
 import { namedCellLvs, summarizeLvs } from './lvs.ts'
 import { floorplanToOasis, writeOasis } from './oasis.ts'
+import { symbolBounds } from './symbol-placement.ts'
 import { SystemFieldContext, useSystemFields } from './system-fields.ts'
 import type { SystemDesign } from './system-model.ts'
 import { bindSystem, SystemProject, type SystemTabs, startSystem } from './system-project.tsx'
@@ -2776,13 +2778,20 @@ function Canvas({
           // back to the block's OWN layout size (a 7x7 matrix is ~200px wide, NOT the old 88x56 default)
           // so the router treats the real footprint as an obstacle and routes AROUND it, not through it.
           const block = (n.data as { block?: BlockData }).block
-          const laid = block ? blockLayout(block.ports, block.size) : undefined
+          const laid = block?.symbol
+            ? gateLayout(block.ports)
+            : block
+              ? blockLayout(block.ports, block.size)
+              : undefined
           return {
             id: n.id,
-            x: n.position.x,
-            y: n.position.y,
-            w: n.measured?.width ?? laid?.width ?? 88,
-            h: n.measured?.height ?? laid?.height ?? 56,
+            ...symbolBounds(
+              n.position.x,
+              n.position.y,
+              n.measured?.width ?? laid?.width ?? 88,
+              n.measured?.height ?? laid?.height ?? 56,
+              typeof n.data.rotation === 'number' ? n.data.rotation : 0,
+            ),
           }
         }),
     [nodes],
@@ -7031,7 +7040,17 @@ function Canvas({
     for (const n of nodes) {
       if (n.type !== 'block') continue
       const block = (n.data as { block?: BlockData }).block
-      signatures.set(n.id, block ? block.ports.map((p) => `${p.id}.${p.side}`).join(',') : '')
+      signatures.set(
+        n.id,
+        block
+          ? JSON.stringify([
+              n.data.rotation,
+              block.symbol,
+              block.size,
+              block.ports.map((p) => [p.id, p.side, p.offset]),
+            ])
+          : '',
+      )
     }
     return signatures
   }, [nodes])

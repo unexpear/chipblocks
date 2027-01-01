@@ -1472,11 +1472,32 @@ export function sourceTerminalIds(count: number): string[] {
   return ['terminal_positive', ...taps, 'terminal_negative']
 }
 
+const semiconductorValues = new Map<string, [string, string, string]>([
+  ['transistor_mosfet_nmos', ['threshold_voltage', 'V', 'Vth']],
+  ['transistor_mosfet_pmos', ['threshold_voltage', 'V', 'Vth']],
+  ['transistor_jfet_n_channel', ['pinch_off_voltage', 'V', 'Voff']],
+  ['transistor_jfet_p_channel', ['pinch_off_voltage', 'V', 'Voff']],
+  ['diode_constant_current', ['limiting_current', 'A', 'limit']],
+  ['diode_laser', ['threshold_current', 'A', 'threshold']],
+  ['diode_shockley', ['breakover_voltage', 'V', 'breakover']],
+  ['diode_varactor', ['junction_capacitance_zero_bias', 'F', 'C₀']],
+  ['diode_tunnel', ['peak_current', 'A', 'peak']],
+  ['diode_silicon_rectifier', ['forward_voltage', 'V', 'Vf']],
+  ['diode_schottky_al_si', ['forward_voltage', 'V', 'Vf']],
+  ['scr', ['gate_trigger_current', 'A', 'trigger']],
+])
+
 /** The headline value to show on a part (resistance / supply voltage / forward voltage). */
 export function primaryValue(
   definition: string,
   parameters: Parameters | undefined,
 ): string | null {
+  const spec = semiconductorValues.get(definition)
+  if (spec) {
+    const [key, unit, label] = spec
+    const value = amountOf(parameters, key)
+    return value === undefined ? null : `${label} ${formatEng(value, unit, { signed: true })}`
+  }
   if (definition === 'resistor') {
     const r = amountOf(parameters, 'resistance')
     return r === undefined ? null : formatEng(r, 'Ω')
@@ -1485,8 +1506,11 @@ export function primaryValue(
     // An AC source headlines its swing + frequency; a DC source its voltage.
     const ac = amountOf(parameters, 'ac_amplitude') ?? 0
     const f = amountOf(parameters, 'frequency') ?? 0
-    if (ac > 0 && f > 0) return `${formatEng(ac, 'V')}~ ${formatEng(f, 'Hz')}`
     const v = amountOf(parameters, 'nominal_voltage')
+    if (ac > 0) {
+      const frequency = f > 0 ? formatEng(f, 'Hz') : 'check frequency'
+      return `${formatEng(ac, 'V')}~ ${frequency}${v ? ` · ${v} V DC` : ''}`
+    }
     return v === undefined ? null : `${v} V`
   }
   if (definition === 'reference_port') {
@@ -1615,7 +1639,13 @@ export function primaryValue(
     const k = amountOf(parameters, 'machine_constant')
     const rpm = amountOf(parameters, 'drive_speed')
     if (k === undefined || rpm === undefined) return null
-    return formatEng((k * rpm * 2 * Math.PI) / 60, 'V')
+    return formatEng((k * rpm * 2 * Math.PI) / 60, 'V', { signed: true })
+  }
+  if (definition === 'alternator' || definition === 'alternator_three_phase') {
+    const pairs = amountOf(parameters, 'pole_pairs')
+    const rpm = amountOf(parameters, 'drive_speed')
+    if (pairs === undefined || pairs < 1 || rpm === undefined) return null
+    return formatEng(Math.abs(pairs * rpm) / 60, 'Hz')
   }
   if (definition === 'arc_lamp') {
     // Headline the burning arc voltage — what it holds once struck.
