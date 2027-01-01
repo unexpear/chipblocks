@@ -110,8 +110,11 @@ function orderedSamples(series: TestSeries): boolean {
 
 function sampleAt(series: TestSeries, at: number): TestSample | null {
   const exact = series.samples.find((sample) => sample.at === at)
-  if (exact) return exact
-  return null
+  if (exact || series.axis !== 'second') return exact ?? null
+  // Multiplying a fixed step by its index can round 0.3 to 0.30000000000000004.
+  // Only accept a unique match within relative roundoff, never a nearby off-grid request.
+  const matches = series.samples.filter((sample) => Math.abs(sample.at - at) <= Number.EPSILON * at)
+  return matches.length === 1 ? (matches[0] ?? null) : null
 }
 
 function measure(
@@ -193,7 +196,7 @@ function measure(
       lastOutside = index
   })
   const settled = samples[lastOutside + 1]
-  const observedAfter = settled && settled.at < measurement.to
+  const observedAfter = settled && lastOutside + 2 < samples.length
   return {
     value: observedAfter ? settled.at : null,
     at: observedAfter ? settled.at : null,
@@ -262,15 +265,15 @@ export function evaluateAssertion(
     const sample = sampleAt(series, measurement.at)
     samples = sample ? [sample] : []
   } else {
-    if (!sampleAt(series, measurement.from) || !sampleAt(series, measurement.to))
+    const start = sampleAt(series, measurement.from)
+    const end = sampleAt(series, measurement.to)
+    if (!start || !end || start.at >= end.at)
       return refuse(
         'unavailable',
         'The measurement window endpoints were not recorded.',
         'Use recorded coordinates or rerun with samples at both endpoints; no extrapolation is performed.',
       )
-    samples = series.samples.filter(
-      (sample) => sample.at >= measurement.from && sample.at <= measurement.to,
-    )
+    samples = series.samples.filter((sample) => sample.at >= start.at && sample.at <= end.at)
   }
   if (
     samples.length === 0 ||

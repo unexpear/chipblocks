@@ -73,6 +73,23 @@ describe('shared simulation assertions', () => {
       evaluateAssertion(assertion(), { ...series(), samples: [{ at: 1, value }] }).status,
     ).toBe('unavailable')
   })
+  test('matches decimal step times for points and inclusive windows without interpolation', () => {
+    const ramp = series([0, 1, 2, 3, 4])
+    ramp.samples.forEach((sample, i) => {
+      sample.at = i * 0.1
+    })
+    const run = (measurement: SimulationAssertion['measurement']) =>
+      evaluateAssertion(
+        assertion({ measurement, expected: { kind: 'range', minimum: 3, maximum: 3 } }),
+        ramp,
+      )
+    expect(run({ kind: 'point', at: 0.3 })).toMatchObject({ status: 'pass', at: 0.1 * 3 })
+    expect(run({ kind: 'maximum', from: 0, to: 0.3 }).status).toBe('pass')
+    expect(run({ kind: 'minimum', from: 0.3, to: 0.4 }).status).toBe('pass')
+    expect(run({ kind: 'point', at: 0.300000000001 }).status).toBe('unavailable')
+    expect(run({ kind: 'point', at: 1e-18 }).status).toBe('unavailable')
+    expect(run({ kind: 'minimum', from: 0.3, to: 0.1 * 3 }).status).toBe('unavailable')
+  })
   test('does not guess, interpolate, or extrapolate requested point samples', () => {
     for (const at of [0.5, 3])
       expect(
