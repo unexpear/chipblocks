@@ -5,10 +5,11 @@
  */
 
 import { describe, expect, test } from 'vitest'
-import type { Pad } from '../src/renderer/footprint.ts'
+import { BUILTIN_FOOTPRINTS, fabricationBounds, type Pad } from '../src/renderer/footprint.ts'
 import {
   blankFootprintDraft,
   draftCourtyard,
+  draftFromFootprint,
   draftToFootprint,
   exactMm,
   fitCourtyard,
@@ -19,7 +20,38 @@ import {
   slugFootprintId,
   snapMm,
 } from '../src/renderer/footprint-draft.ts'
+import { buildPlacementCsv } from '../src/renderer/pcb-fab.ts'
 import { footprintProblems } from '../src/renderer/user-footprint-validate.ts'
+import { setUserFootprints } from '../src/renderer/user-footprints.ts'
+
+test('description changes preserve the authored outlines, 3D body and placement center', () => {
+  const header = BUILTIN_FOOTPRINTS['PinHeader_1x02_P2.54mm_Vertical']
+  if (!header) throw new Error('Missing two-pin header')
+  const seed = draftFromFootprint(header)
+  seed.id = 'custom_header'
+  seed.manualCourtyard = { x: -2, y: -2, w: 8, h: 7 }
+  const initial = draftToFootprint(seed)
+  expect(footprintProblems(initial)).toEqual([])
+  const edit = draftFromFootprint(initial)
+  edit.description = 'New description'
+  const updated = draftToFootprint(edit)
+  expect(updated).toEqual({ ...initial, description: edit.description })
+  expect(updated.body3d).toBeDefined()
+  expect(updated.fabrication.length).toBeGreaterThan(0)
+  expect(updated.silkscreen.length).toBeGreaterThan(0)
+  try {
+    setUserFootprints([updated])
+    const csv = buildPlacementCsv({
+      placements: [{ partId: 'V1', footprintId: updated.id, x: 10, y: 10, rotation: 0 }],
+      outline: { x: 0, y: 0, w: 20, h: 20 },
+    })
+    expect(csv).toContain('V1,10,-11.27,Top,0')
+  } finally {
+    setUserFootprints([])
+  }
+  edit.bodyMm.w = 3
+  expect(fabricationBounds(draftToFootprint(edit))?.w).toBeCloseTo(3)
+})
 
 const row = (over: Partial<PadRowSpec> = {}): PadRowSpec => ({
   side: 'top',

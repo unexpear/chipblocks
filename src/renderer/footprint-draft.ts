@@ -16,6 +16,7 @@ import {
   type Extent,
   type Footprint,
   type FootprintProvenance,
+  fabricationBounds,
   isEmptyExtent,
   mergeExtent,
   type Pad,
@@ -217,6 +218,7 @@ function padExtent(extent: Extent, byMm: number): Extent {
 
 /** What the editor holds while you draw. The courtyard and outlines are DERIVED unless overridden. */
 export type FootprintDraft = {
+  original?: Footprint
   id: string
   name: string
   description: string
@@ -245,12 +247,14 @@ export function blankFootprintDraft(): FootprintDraft {
 
 /** An existing footprint reopened for editing — the body/courtyard become manual, since they're given. */
 export function draftFromFootprint(footprint: Footprint): FootprintDraft {
+  const body = fabricationBounds(footprint)
   return {
+    original: footprint,
     id: footprint.id,
     name: footprint.name,
     description: footprint.description,
     pads: footprint.pads.map((p) => ({ ...p, center: { ...p.center }, size: { ...p.size } })),
-    bodyMm: { w: 0, h: 0 },
+    bodyMm: { w: body?.w ?? 0, h: body?.h ?? 0 },
     courtyardMarginMm: DEFAULT_COURTYARD_MARGIN_MM,
     manualCourtyard: { ...footprint.courtyard },
     provenance: { ...footprint.provenance },
@@ -276,6 +280,25 @@ export function slugFootprintId(name: string): string {
  */
 export function draftToFootprint(draft: FootprintDraft): Footprint {
   const courtyard = draftCourtyard(draft)
+  const fields = {
+    id: draft.id.trim(),
+    name: draft.name.trim(),
+    description: draft.description.trim(),
+    courtyard,
+    provenance: draft.provenance,
+  }
+  // The rectangular generator cannot reproduce arbitrary saved outlines,
+  // label anchors or body offsets. Editing text must leave those intact.
+  const { original } = draft
+  if (original) {
+    const box = fabricationBounds(original)
+    if (
+      draft.bodyMm.w === (box?.w ?? 0) &&
+      draft.bodyMm.h === (box?.h ?? 0) &&
+      JSON.stringify(draft.pads) === JSON.stringify(original.pads)
+    )
+      return { ...original, ...fields, pads: draft.pads }
+  }
   const body = bodyExtent(draft.pads, draft.bodyMm)
   // The silkscreen is INK, and ink on a pad stops solder wetting it — real fabs clip silk that crosses
   // copper. A package's pads often reach in under its body (a QFN's do), so an outline drawn at the body
@@ -283,9 +306,7 @@ export function draftToFootprint(draft: FootprintDraft): Footprint {
   const silk =
     body === null ? null : padExtent(mergeExtent(padsExtent(draft.pads), body), SILK_OFFSET_MM)
   return {
-    id: draft.id.trim(),
-    name: draft.name.trim(),
-    description: draft.description.trim(),
+    ...fields,
     pads: inPadNumberOrder(draft.pads),
     silkscreen: silk === null ? [] : rectOutline(silk, SILK_LINE_MM),
     fabrication: body === null ? [] : rectOutline(body, FAB_LINE_MM),
@@ -294,7 +315,5 @@ export function draftToFootprint(draft: FootprintDraft): Footprint {
       value: { x: 0, y: courtyard.y + courtyard.h + 0.5 },
       fabReference: { x: 0, y: 0 },
     },
-    courtyard,
-    provenance: draft.provenance,
   }
 }
