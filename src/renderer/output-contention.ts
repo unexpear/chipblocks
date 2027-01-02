@@ -1,3 +1,4 @@
+import { terminalKey } from '../runtime-contracts.ts'
 import { BLOCK_MAX_DEPTH } from './block-persistence.ts'
 import { type BlockData, type BlockPort, type DriveKind, isOutputDrive } from './blocks.ts'
 import { netLabelName } from './network-names.ts'
@@ -241,7 +242,7 @@ function tristateEnabled(
   if (enablePort === undefined) return undefined
   // The enable pin's inner terminal becomes world instance `${blockNodeId}.${innerNode}`, terminal
   // `innerHandle` (the flattenBlocks namespacing) — the meter.tsx terminalVoltages key.
-  const key = `${blockNodeId}.${enablePort.inner.nodeId}/${enablePort.inner.handleId}`
+  const key = terminalKey(`${blockNodeId}.${enablePort.inner.nodeId}`, enablePort.inner.handleId)
   const level = live.terminalVoltages.get(key)
   if (level === undefined) return undefined
   return enable.activeHigh ? level > live.threshold : level < live.threshold
@@ -296,7 +297,7 @@ export function detectOutputContention(
         port.drive === 'tristate' && port.enable && live
           ? tristateEnabled(ports, node.id, port.enable, live)
           : undefined
-      const innerKey = `${node.id}.${port.inner.nodeId}/${port.inner.handleId}`
+      const innerKey = terminalKey(`${node.id}.${port.inner.nodeId}`, port.inner.handleId)
       outputInfo.set(exposed, { drive: port.drive, enabled, innerKey })
     }
   }

@@ -13,6 +13,7 @@
 
 import type { Edge, Node } from '@xyflow/react'
 import type { World } from '../../cross-fk-validator.ts'
+import { terminalKey } from '../../runtime-contracts.ts'
 import {
   type BlockData,
   type CanvasEdgeLike as BlockEdgeLike,
@@ -218,7 +219,10 @@ export function userPartAliases(nodeList: Node[]): { outer: string; inner: strin
     const behaviour = getUserPart(definition)?.behavesAs
     if (behaviour === undefined) return
     for (const [terminal, pinId] of Object.entries(behaviour.terminals)) {
-      aliases.push({ outer: `${instanceKey}/${pinId}`, inner: `${instanceKey}/${terminal}` })
+      aliases.push({
+        outer: terminalKey(instanceKey, pinId),
+        inner: terminalKey(instanceKey, terminal),
+      })
     }
   }
   const walkBlock = (block: BlockData, prefix: string) => {

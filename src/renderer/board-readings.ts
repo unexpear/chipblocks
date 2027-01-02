@@ -1,4 +1,5 @@
 import { dcRan, type Solution } from '../dc-solver.ts'
+import { terminalKey } from '../runtime-contracts.ts'
 import type { PadBox } from './pcb-board.ts'
 
 type Pin = NonNullable<PadBox['pin']>
@@ -45,10 +46,10 @@ export function boardReadings(
   const missingCurrent = new Set<string>()
   const available = !pending && dcRan(solution.status)
   function localReading(pin: Pin): PadReading {
-    const key = `${pin.partId}/${pin.terminal}`
+    const key = terminalKey(pin.partId, pin.terminal)
     let volts: number | undefined
     for (const wire of pin.wires) {
-      const value = terminalVolts.get(`${wire.instance}/${wire.terminal}`)
+      const value = terminalVolts.get(terminalKey(wire.instance, wire.terminal))
       if (Number.isFinite(value)) {
         volts = value
         break

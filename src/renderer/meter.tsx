@@ -3,6 +3,7 @@ import type { Instance, World } from '../cross-fk-validator.ts'
 import { type Solution, solveDC } from '../dc-solver.ts'
 import { solveElectroThermal, solveTransientThermal, worldAtAmbient } from '../electro-thermal.ts'
 import type { RuntimeWhySystem } from '../runtime-contracts.ts'
+import { terminalKey } from '../runtime-contracts.ts'
 import { measurementWhy } from '../runtime-why.ts'
 import { solveTransient, transientRan } from '../transient-solver.ts'
 import { FlowViewportPortal } from './flow-portals.tsx'
@@ -38,7 +39,7 @@ export function terminalVoltages(world: World, solution: Solution): Map<string, 
   for (const inst of world.instances.values()) {
     for (const connect of inst.connects ?? []) {
       const v = solution.nodes.get(connect.net)
-      if (v !== undefined) volts.set(`${inst.id}/${connect.terminal}`, v)
+      if (v !== undefined) volts.set(terminalKey(inst.id, connect.terminal), v)
     }
   }
   return volts
@@ -49,7 +50,7 @@ export function terminalNets(world: World): Map<string, string> {
   const nets = new Map<string, string>()
   for (const inst of world.instances.values()) {
     for (const connect of inst.connects ?? []) {
-      nets.set(`${inst.id}/${connect.terminal}`, connect.net)
+      nets.set(terminalKey(inst.id, connect.terminal), connect.net)
     }
   }
   return nets

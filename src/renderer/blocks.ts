@@ -5,6 +5,7 @@ import type {
   TerminalRole,
   Unit,
 } from '../runtime-contracts.ts'
+import { terminalKey } from '../runtime-contracts.ts'
 import { resolvedBlockPort } from './block-contracts.ts'
 import { tooBigCanvasToDrawReason } from './canvas-capacity.ts'
 import {
@@ -436,7 +437,7 @@ export function groupSelection(
   const ports: BlockPort[] = []
   const portByTerminal = new Map<string, BlockPort>()
   const portFor = (nodeId: string, handleId: string): BlockPort => {
-    const key = `${nodeId}/${handleId}`
+    const key = terminalKey(nodeId, handleId)
     const existing = portByTerminal.get(key)
     if (existing) return existing
     const node = inner.find((n) => n.id === nodeId)
@@ -659,9 +660,9 @@ export function flattenBlocks(
       // If the inner endpoint is itself a nested block's port, chain through the recursion's
       // resolution so the outer port lands on the real terminal, not the now-flattened block.
       const innerNode = `${prefix}${port.inner.nodeId}`
-      const chained = expanded.portTarget.get(`${innerNode}/${port.inner.handleId}`)
+      const chained = expanded.portTarget.get(terminalKey(innerNode, port.inner.handleId))
       portTarget.set(
-        `${node.id}/${port.id}`,
+        terminalKey(node.id, port.id),
         chained ?? { nodeId: innerNode, handleId: port.inner.handleId },
       )
     }
@@ -672,12 +673,12 @@ export function flattenBlocks(
     let sourceHandle = edge.sourceHandle ?? null
     let target = edge.target
     let targetHandle = edge.targetHandle ?? null
-    const fromPort = portTarget.get(`${source}/${sourceHandle ?? ''}`)
+    const fromPort = portTarget.get(terminalKey(source, sourceHandle ?? ''))
     if (fromPort) {
       source = fromPort.nodeId
       sourceHandle = fromPort.handleId
     }
-    const toPort = portTarget.get(`${target}/${targetHandle ?? ''}`)
+    const toPort = portTarget.get(terminalKey(target, targetHandle ?? ''))
     if (toPort) {
       target = toPort.nodeId
       targetHandle = toPort.handleId
@@ -723,7 +724,7 @@ export function bubbleBlockHealth<T extends { failed?: boolean; note?: string }>
  *  nested ids the same way (`a.b.c`), so the resolved key lines up with the world instance's terminal. */
 function resolveBlockPortTerminal(block: BlockData, handleId: string, prefix: string): string {
   const port = block.ports.find((p) => p.id === handleId)
-  if (!port) return `${prefix}/${handleId}`
+  if (!port) return terminalKey(prefix, handleId)
   const inner = block.nodes.find((n) => n.id === port.inner.nodeId)
   if (inner?.block) {
     return resolveBlockPortTerminal(
@@ -732,7 +733,7 @@ function resolveBlockPortTerminal(block: BlockData, handleId: string, prefix: st
       `${prefix}.${port.inner.nodeId}`,
     )
   }
-  return `${prefix}.${port.inner.nodeId}/${port.inner.handleId}`
+  return terminalKey(`${prefix}.${port.inner.nodeId}`, port.inner.handleId)
 }
 
 export function blockPortAliases(nodes: CanvasNodeLike[]): { outer: string; inner: string }[] {
@@ -742,7 +743,7 @@ export function blockPortAliases(nodes: CanvasNodeLike[]): { outer: string; inne
     if (!block) continue
     for (const port of block.ports) {
       aliases.push({
-        outer: `${node.id}/${port.id}`,
+        outer: terminalKey(node.id, port.id),
         inner: resolveBlockPortTerminal(block, port.id, node.id),
       })
     }

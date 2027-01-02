@@ -1,6 +1,6 @@
 import type { Edge, Node } from '@xyflow/react'
 import { useMemo, useState, useSyncExternalStore } from 'react'
-import type { RuntimeTarget } from '../runtime-contracts.ts'
+import { type RuntimeTarget, terminalKey } from '../runtime-contracts.ts'
 import type { SimulationAssertion, TestUnit } from '../simulation-assertions.ts'
 import { BlockElectricalChecks } from './block-electrical-checks.tsx'
 import { runBlockElectricalTest } from './block-electrical-test.ts'
@@ -77,10 +77,11 @@ export function SimulationTestBench({
     return (block.tests ?? []).map((test) => ({ node, block, test }))
   })
   const [kind, setKind] = useState<'dc' | 'transient' | 'ac' | 'digital'>('dc')
-  const [terminalKey, setTerminalKey] = useState('')
+  const [selectedTerminal, setTerminalKey] = useState('')
   const terminal =
-    terminals.find((candidate) => `${candidate.blockId}/${candidate.terminalId}` === terminalKey) ??
-    terminals[0]
+    terminals.find(
+      (candidate) => terminalKey(candidate.blockId, candidate.terminalId) === selectedTerminal,
+    ) ?? terminals[0]
   const [sourceId, setSourceId] = useState('')
   const [blockId, setBlockId] = useState('')
   const [signalName, setSignalName] = useState('out')
@@ -398,13 +399,13 @@ export function SimulationTestBench({
           <label>
             Device terminal{' '}
             <select
-              value={terminal ? `${terminal.blockId}/${terminal.terminalId}` : ''}
+              value={terminal ? terminalKey(terminal.blockId, terminal.terminalId) : ''}
               onChange={(event) => setTerminalKey(event.target.value)}
             >
               {terminals.map((candidate) => (
                 <option
-                  key={`${candidate.blockId}/${candidate.terminalId}`}
-                  value={`${candidate.blockId}/${candidate.terminalId}`}
+                  key={terminalKey(candidate.blockId, candidate.terminalId)}
+                  value={terminalKey(candidate.blockId, candidate.terminalId)}
                 >
                   {candidate.blockId} / {candidate.terminalId}
                 </option>

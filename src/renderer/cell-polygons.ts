@@ -19,6 +19,7 @@
  * relaxation is recorded in `notes[]` rather than hidden.
  */
 
+import { terminalKey } from '../runtime-contracts.ts'
 import { type BlockData, type CanvasNodeLike, flattenBlocks } from './blocks.ts'
 import {
   AND_BLOCK,
@@ -186,14 +187,14 @@ export function extractNetlist(block: BlockData): GateNetlist {
   const ds = new DisjointSet()
   for (const n of mosNodes) {
     for (const h of HANDLES) {
-      const key = `${n.id}/${h}`
+      const key = terminalKey(n.id, h)
       isTerminal.add(key)
       ds.add(key)
     }
   }
   for (const e of flat.edges) {
-    const a = `${e.source}/${e.sourceHandle ?? ''}`
-    const b = `${e.target}/${e.targetHandle ?? ''}`
+    const a = terminalKey(e.source, e.sourceHandle ?? '')
+    const b = terminalKey(e.target, e.targetHandle ?? '')
     if (isTerminal.has(a) && isTerminal.has(b)) ds.union(a, b)
   }
 
@@ -205,12 +206,12 @@ export function extractNetlist(block: BlockData): GateNetlist {
     if (current === undefined || key < current) canonical.set(root, key)
   }
   const netOf = (nodeId: string, handle: string): string => {
-    const key = `${nodeId}/${handle}`
+    const key = terminalKey(nodeId, handle)
     return canonical.get(ds.find(key)) ?? key
   }
 
   const portTerminal = (portId: string): string | undefined => {
-    const inner = flat.portTarget.get(`_cell/${portId}`)
+    const inner = flat.portTarget.get(terminalKey('_cell', portId))
     if (!inner) {
       notes.push(`port "${portId}" did not resolve to a terminal`)
       return undefined

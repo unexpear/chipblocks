@@ -9,6 +9,7 @@ import {
 } from 'react'
 import type { World } from '../cross-fk-validator.ts'
 import type { RuntimeWhySystem } from '../runtime-contracts.ts'
+import { terminalKey } from '../runtime-contracts.ts'
 import { measurementWhy } from '../runtime-why.ts'
 import {
   AMMETER_JACKS,
@@ -145,8 +146,8 @@ export function useMultimeter(deps: {
   const ohmsReading = useMemo(() => {
     if (tool !== 'meter' || meterMode !== 'ohms' || clampWire !== undefined) return null
     if (redProbe === undefined || blackProbe === undefined) return null
-    const netRed = probeNets.get(`${redProbe.nodeId}/${redProbe.handleId}`)
-    const netBlack = probeNets.get(`${blackProbe.nodeId}/${blackProbe.handleId}`)
+    const netRed = probeNets.get(terminalKey(redProbe.nodeId, redProbe.handleId))
+    const netBlack = probeNets.get(terminalKey(blackProbe.nodeId, blackProbe.handleId))
     if (netRed === undefined || netBlack === undefined) return null
     return equivalentResistance(solvedWorld, netRed, netBlack, projectAmbientRef.current)
   }, [tool, meterMode, clampWire, redProbe, blackProbe, probeNets, solvedWorld, projectAmbientRef])
@@ -158,8 +159,8 @@ export function useMultimeter(deps: {
     if (tool !== 'meter' || meterMode !== 'amps' || clampWire !== undefined) return null
     if (redProbe === undefined || blackProbe === undefined) return null
     if (blownFuses[meterJack] !== null) return null
-    const netRed = probeNets.get(`${redProbe.nodeId}/${redProbe.handleId}`)
-    const netBlack = probeNets.get(`${blackProbe.nodeId}/${blackProbe.handleId}`)
+    const netRed = probeNets.get(terminalKey(redProbe.nodeId, redProbe.handleId))
+    const netBlack = probeNets.get(terminalKey(blackProbe.nodeId, blackProbe.handleId))
     if (netRed === undefined || netBlack === undefined) return null
     return seriesAmmeter(solvedWorld, netRed, netBlack, meterJack, projectAmbientRef.current)
   }, [
@@ -199,15 +200,15 @@ export function useMultimeter(deps: {
       }
     }
     const voltsAt = (probe: ProbeRef | undefined) =>
-      probe ? terminalVolts.get(`${probe.nodeId}/${probe.handleId}`) : undefined
+      probe ? terminalVolts.get(terminalKey(probe.nodeId, probe.handleId)) : undefined
     // V~ / Ω / ⏵ all read strictly between the two leads — the shared preamble.
     const bothProbeNets = (): { netRed: string; netBlack: string } | string => {
       if (redProbe === undefined) return 'Touch a terminal dot to place the red probe'
       if (blackProbe === undefined) {
         return 'This mode needs both probes — touch another dot for the black probe'
       }
-      const netRed = probeNets.get(`${redProbe.nodeId}/${redProbe.handleId}`)
-      const netBlack = probeNets.get(`${blackProbe.nodeId}/${blackProbe.handleId}`)
+      const netRed = probeNets.get(terminalKey(redProbe.nodeId, redProbe.handleId))
+      const netBlack = probeNets.get(terminalKey(blackProbe.nodeId, blackProbe.handleId))
       if (netRed === undefined || netBlack === undefined) {
         return 'One probe is on an unwired dot — no reading'
       }
@@ -348,7 +349,7 @@ export function useMultimeter(deps: {
     const voltChip = (text: string) => ({ icon: 'Ⓥ', iconColor: THEME.statusDanger, text })
     if (redProbe === undefined) return voltChip('Touch a terminal dot to place the red probe')
     const vRed = voltsAt(redProbe)
-    const netRed = probeNets.get(`${redProbe.nodeId}/${redProbe.handleId}`)
+    const netRed = probeNets.get(terminalKey(redProbe.nodeId, redProbe.handleId))
     // The loading note (S20-v3-12): when the meter's own 10 MΩ visibly bends
     // the point it measures, say so and show what the point sits at unprobed.
     const loadNote = (shown: number, unloaded: number) =>
@@ -370,7 +371,7 @@ export function useMultimeter(deps: {
       )
     }
     const vBlack = voltsAt(blackProbe)
-    const netBlack = probeNets.get(`${blackProbe.nodeId}/${blackProbe.handleId}`)
+    const netBlack = probeNets.get(terminalKey(blackProbe.nodeId, blackProbe.handleId))
     if (
       vRed === undefined ||
       vBlack === undefined ||

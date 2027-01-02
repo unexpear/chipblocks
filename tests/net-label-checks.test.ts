@@ -102,6 +102,9 @@ describe('electrical connections through named labels and ground symbols', () =>
       ['a', 'b c'],
       ['a%20b', 'c'],
       ['U1', 'OUT/Z [0]'],
+      ['A/1', 'out'],
+      ['A', '1/out'],
+      ['A%2F1', 'out'],
     ] as const
     const nodes = names.map(([node, pin], index) => {
       const part = piece(node, index * 100, true)
@@ -131,6 +134,57 @@ describe('electrical connections through named labels and ground symbols', () =>
       expect(result?.drivers).toMatchObject([{ nodeId: node, portId: pin }])
       expect(result?.passives).toMatchObject([{ portLabel: `name${index}` }])
     })
+  })
+
+  test('slash-containing IDs survive grouping, save, expansion and probing of both ends of a divider', () => {
+    const high = piece('A/1', 100, true)
+    const low = piece('A', 400, true)
+    const port = low.data.block.ports[1]
+    if (!port) throw new Error('Missing pin')
+    port.id = '1/out'
+    const devices = [
+      high,
+      low,
+      ...['power_source', 'ground'].map((definition, i) => ({
+        id: definition,
+        data: { definition, parameters: defaultParameters(definition) },
+        position: { x: 200 * i, y: 250 },
+      })),
+    ]
+    const wires = [
+      wire('a1', 'power_source', 'terminal_positive', 'A/1', 'out'),
+      wire('b1', 'A/1', 'in', 'A', 'in'),
+      wire('c1', 'A', '1/out', 'power_source', 'terminal_negative'),
+      wire('d1', 'ground', 'reference_terminal', 'power_source', 'terminal_negative'),
+    ]
+    const grouped = groupSelection(devices, wires, new Set(['A/1', 'A']), 'pair', 'Pair')
+    if ('reason' in grouped) throw new Error(grouped.reason)
+    expect(grouped.nodes.find((node) => node.id === 'pair')?.data.block?.ports).toHaveLength(2)
+    for (const drawing of [{ nodes: devices, edges: wires }, grouped]) {
+      const file = serializeCircuit(drawing.nodes, drawing.edges)
+      const saved = deserializeCircuit(JSON.stringify(file))
+      if (!saved.ok) throw new Error(saved.reason)
+      const flow = circuitFileToFlow(saved.file)
+      if (!flow.ok) throw new Error(flow.reason)
+      const { nodes, edges } = flow
+      const dc = solveCanvasDispatch(nodes, edges)
+      expect(dc.solution.status).toBe('solved')
+      const prefix = drawing === grouped ? 'pair.' : ''
+      expect(dc.world.instances.get(`${prefix}A/1.R`)?.connects).toHaveLength(2)
+      expect(dc.terminalVolts.get(`${prefix}A/1.R/terminal_a`)).toBeCloseTo(4.49, 2)
+      if (!prefix) {
+        const hi = inspectNet(nodes, edges, 'A/1 out')?.drivers.find((d) => d.nodeId === 'A/1')
+          ?.runtime.id
+        const lo = inspectNet(nodes, edges, 'A 1/out')?.drivers.find((d) => d.nodeId === 'A')
+          ?.runtime.id
+        if (!hi || !lo) throw new Error('Missing divider endpoints')
+        expect(hi).not.toBe(lo)
+        expect(dc.terminalVolts.get(hi)).toBeGreaterThan(8.9)
+        expect(dc.terminalVolts.get(lo)).toBeLessThan(0.01)
+        const rows = networkOverview(nodes, edges, dc.terminalVolts)
+        expect(rows.find((row) => row.endpoints.includes('A 1/out'))?.voltageMax).toBeLessThan(0.01)
+      }
+    }
   })
 
   test('the overview, inspector and path selector see the same bus with only its two actual wires', () => {

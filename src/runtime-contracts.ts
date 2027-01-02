@@ -32,8 +32,14 @@ export const asSubgraphId = (value: string): SubgraphId => asStableId(value, 'su
 export const asDiagnosticId = (value: string): DiagnosticId => asStableId(value, 'diagnostic')
 export const asEventId = (value: string): EventId => asStableId(value, 'event')
 
+// Split at the last slash. Preserve instance paths and primitive terminal keys
+// while distinguishing ("A/1", "out"), ("A", "1/out") and ("A", "1%2Fout").
+export function terminalKey(blockId: string, terminalId: string): string {
+  return `${blockId}/${terminalId.replaceAll('%', '%25').replaceAll('/', '%2F')}`
+}
+
 export function endpointId(blockId: BlockId, terminalId: TerminalId): EndpointId {
-  return asStableId(`${blockId}/${terminalId}`, 'endpoint')
+  return asStableId(terminalKey(blockId, terminalId), 'endpoint')
 }
 
 export type CircuitDomain =

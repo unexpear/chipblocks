@@ -7,6 +7,7 @@ import {
   type RuntimeCausalEvent,
   type RuntimeDiagnostic,
   type RuntimeWhy,
+  terminalKey,
   type Unit,
 } from '../runtime-contracts.ts'
 import { type RuntimeWhyNode, whyExplanation } from '../runtime-why.ts'
@@ -251,13 +252,13 @@ function traceSource(
     ]).map((alias) => [alias.outer, alias.inner]),
   )
   const terminals = signalPorts
-    .map((port) => aliases.get(`${source.id}/${port.id}`))
+    .map((port) => aliases.get(terminalKey(source.id, port.id)))
     .filter((terminal): terminal is string => terminal !== undefined)
   if (terminals.length > 0) sourceBlock.terminals = terminals
   const nets =
     signalPorts.length > 0
-      ? signalPorts.map((port) => `${source.id}/${port.id}`)
-      : [`${source.id}/${signal}`]
+      ? signalPorts.map((port) => terminalKey(source.id, port.id))
+      : [terminalKey(source.id, signal)]
   return { nets, sources: [sourceBlock] }
 }
 
@@ -403,7 +404,7 @@ export function buildTimelineCausalReplay(
     if (instance.id.startsWith('wire_')) continue
     for (const connect of instance.connects ?? []) {
       const sourceMap = byNet.get(connect.net) ?? new Map<string, CausalSource>()
-      addTerminal(sourceMap, instance, labels, `${instance.id}/${connect.terminal}`)
+      addTerminal(sourceMap, instance, labels, terminalKey(instance.id, connect.terminal))
       byNet.set(connect.net, sourceMap)
     }
   }
@@ -456,7 +457,7 @@ export function buildTimelineCausalReplay(
       const sourceMap = new Map<string, CausalSource>()
       if (instance) {
         for (const connect of ordered) {
-          addTerminal(sourceMap, instance, labels, `${instance.id}/${connect.terminal}`)
+          addTerminal(sourceMap, instance, labels, terminalKey(instance.id, connect.terminal))
         }
       }
       events.push({

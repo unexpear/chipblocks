@@ -23,6 +23,7 @@
  *    stage, so their timing is exact.
  */
 
+import { terminalKey } from '../runtime-contracts.ts'
 import type {
   BlockData,
   BlockInnerEdge,
@@ -115,7 +116,7 @@ function transistorBlock(gate: BlockData): BlockData {
     targetHandle: edge.targetHandle ?? null,
   }))
   const ports: BlockPort[] = gate.ports.map((port) => {
-    const target = flat.portTarget.get(`g/${port.id}`)
+    const target = flat.portTarget.get(terminalKey('g', port.id))
     return target ? { ...port, inner: { nodeId: target.nodeId, handleId: target.handleId } } : port
   })
   return { ...gate, nodes, edges, ports }

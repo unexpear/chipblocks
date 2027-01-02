@@ -1,4 +1,5 @@
 import type { World } from '../cross-fk-validator.ts'
+import { terminalKey } from '../runtime-contracts.ts'
 import { declaredPortDirection, resolvedBlockPort } from './block-contracts.ts'
 import {
   type BlockData,
@@ -211,7 +212,7 @@ export function compileLogic(nodes: CanvasNodeLike[], edges: CanvasEdgeLike[]): 
     }
   }
   const portNet = (nodeId: string, handle: string): string => {
-    const target = flat.portTarget.get(`${nodeId}/${handle}`)
+    const target = flat.portTarget.get(terminalKey(nodeId, handle))
     return target ? netOf(target.nodeId, target.handleId) : netOf(nodeId, handle)
   }
 
@@ -522,7 +523,7 @@ export function digitalSeed(
     for (const port of block.ports) {
       const high = logic.value(gate.id, port.id)
       if (high === undefined) continue
-      const target = fullFlat.portTarget.get(`${gate.id}/${port.id}`) ?? {
+      const target = fullFlat.portTarget.get(terminalKey(gate.id, port.id)) ?? {
         nodeId: gate.id,
         handleId: port.id,
       }

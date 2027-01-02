@@ -1,3 +1,4 @@
+import { terminalKey } from '../runtime-contracts.ts'
 import type { CanvasEdgeLike, CanvasNodeLike } from './blocks.ts'
 import type { CanvasNode } from './canvas-to-world.ts'
 import type { Parameters } from './part-defaults.ts'
@@ -178,8 +179,8 @@ export function expandMultiLeadSources(
   }
 
   const rewritten = outEdges.map((edge) => {
-    const source = rewrites.get(`${edge.source}/${edge.sourceHandle ?? ''}`)
-    const target = rewrites.get(`${edge.target}/${edge.targetHandle ?? ''}`)
+    const source = rewrites.get(terminalKey(edge.source, edge.sourceHandle ?? ''))
+    const target = rewrites.get(terminalKey(edge.target, edge.targetHandle ?? ''))
     if (source === undefined && target === undefined) return edge
     return {
       ...edge,

@@ -18,6 +18,7 @@
  * used or bundled (their individual licenses are recorded in CREDITS.md).
  */
 
+import { terminalKey } from '../runtime-contracts.ts'
 import { type BlockData, type BlockPort, type CanvasNodeLike, flattenBlocks } from './blocks.ts'
 import { isLogicGate, isOutputPort, POWER_PORT_IDS } from './logic-sim.ts'
 import { buildNets, endpointKey } from './output-contention.ts'
@@ -177,7 +178,7 @@ export function exportVerilog(block: BlockData): { verilog: string; warnings: st
   const outputs: string[] = []
   const portOrder: string[] = []
   for (const p of signalPorts) {
-    const inner = flat.portTarget.get(`top/${p.id}`)
+    const inner = flat.portTarget.get(terminalKey('top', p.id))
     if (inner === undefined) {
       warnings.push(`port "${p.id}" is not connected inside the design; omitted`)
       continue

@@ -25,6 +25,12 @@ describe('runtime contracts', () => {
     const terminal = asTerminalId('out')
     expect(asNetId('n1')).toBe('n1')
     expect(endpointId(block, terminal)).toBe('u1/out')
+    const ids = [
+      endpointId(asBlockId('A/1'), terminal),
+      endpointId(asBlockId('A'), asTerminalId('1/out')),
+      endpointId(asBlockId('A'), asTerminalId('1%2Fout')),
+    ]
+    expect(new Set(ids).size).toBe(ids.length)
   })
 
   test('port normalization supplies a shared role, direction, domain, and unit', () => {

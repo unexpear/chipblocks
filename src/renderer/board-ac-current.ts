@@ -1,4 +1,5 @@
 import type { World } from '../cross-fk-validator.ts'
+import { terminalKey } from '../runtime-contracts.ts'
 import { solveTransient, transientRan } from '../transient-solver.ts'
 import { pinCurrent } from './board-readings.ts'
 import type { PadBox } from './pcb-board.ts'
@@ -49,7 +50,7 @@ export function boardRmsTerminalCurrents(
   const sumSquares = new Map<string, number>()
   const samples = new Map<string, number>()
   const pins = pads.flatMap(({ pin }) => (pin ? [pin] : []))
-  const pinKeys = new Set(pins.map((pin) => `${pin.partId}/${pin.terminal}`))
+  const pinKeys = new Set(pins.map((pin) => terminalKey(pin.partId, pin.terminal)))
   let frames = 0
   for (const point of result.series) {
     if (point.time < windowStart || point.currents === undefined) continue
@@ -60,7 +61,7 @@ export function boardRmsTerminalCurrents(
       samples.set(key, (samples.get(key) ?? 0) + 1)
     }
     for (const pin of pins) {
-      const key = `${pin.partId}/${pin.terminal}`
+      const key = terminalKey(pin.partId, pin.terminal)
       const amps =
         pinCurrent(pin, (id) => point.currents?.get(`${id}/terminal_a`)) ?? point.currents.get(key)
       if (amps === undefined) continue

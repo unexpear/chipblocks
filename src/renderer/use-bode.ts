@@ -1,5 +1,6 @@
 import { type MouseEvent as ReactMouseEvent, useCallback, useMemo, useState } from 'react'
 import type { World } from '../cross-fk-validator.ts'
+import { terminalKey } from '../runtime-contracts.ts'
 import { groundedComponent } from './canvas-to-world.ts'
 import type { Tool } from './toolbar.tsx'
 
@@ -34,7 +35,7 @@ export function useBode(deps: {
       const nodeId = handleEl?.dataset.nodeid
       const handleId = handleEl?.dataset.handleid
       if (nodeId === undefined || handleId === undefined) return false
-      const net = probeNets.get(`${nodeId}/${handleId}`)
+      const net = probeNets.get(terminalKey(nodeId, handleId))
       const target = net === undefined ? undefined : bodeWorld.nets.get(net)
       if (!target || target.type === 'ground') return false
       setBodeOutputNet(target.id)

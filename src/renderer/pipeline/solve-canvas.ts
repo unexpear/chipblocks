@@ -16,7 +16,7 @@ import { solveTransientThermal } from '../../electro-thermal.ts'
 import { readScalarParam } from '../../instance-params.ts'
 import { type LightSource, worldWithCastLight } from '../../light.ts'
 import { type RelayState, solveWithRelays } from '../../relay.ts'
-import { runtimeAnalysisFor } from '../../runtime-contracts.ts'
+import { runtimeAnalysisFor, terminalKey } from '../../runtime-contracts.ts'
 import type { ShockleyDiodeState } from '../../shockley-diode.ts'
 import { CANVAS_SOLVE_BUDGET_MS, solveDeadline } from '../../solver-budget.ts'
 import { STANDARD_AMBIENT_C } from '../../thermal-model.ts'
@@ -583,7 +583,7 @@ function solveCanvasMixed(
     // READ the analog level at each analog→logic boundary → next round's virtual-source bits.
     const next = new Map<string, boolean>()
     for (const b of reverse) {
-      const av = solved.terminalVolts.get(`${b.analogId}/${b.analogHandle}`)
+      const av = solved.terminalVolts.get(terminalKey(b.analogId, b.analogHandle))
       if (av !== undefined) next.set(b.id, av >= vdd / 2)
     }
     const settled = next.size === atl.size && [...next].every(([k, v]) => atl.get(k) === v)
@@ -598,7 +598,7 @@ function solveCanvasMixed(
     if (!block) continue
     for (const port of block.ports) {
       const v = logic.value(n.id, port.id)
-      if (v !== undefined) terminalVolts.set(`${n.id}/${port.id}`, v ? vdd : 0)
+      if (v !== undefined) terminalVolts.set(terminalKey(n.id, port.id), v ? vdd : 0)
     }
   }
   // Render ALL the original wires — the analog solve only knows the rewired subset.

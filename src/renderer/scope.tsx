@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { World } from '../cross-fk-validator.ts'
 import { coilInductanceFromInstance } from '../electromagnet-model.ts'
 import { readScalarParam } from '../instance-params.ts'
+import { terminalKey } from '../runtime-contracts.ts'
 import type { TransientResult } from '../transient-solver.ts'
 import { transientRan } from '../transient-solver.ts'
 import { scopeCsv } from './scope-csv.ts'
@@ -171,7 +172,7 @@ export type ScopeProbe =
   | { kind: 'part'; nodeId: string }
 
 export function scopeProbeKey(probe: ScopeProbe): string {
-  if (probe.kind === 'terminal') return `${probe.nodeId}/${probe.handleId}`
+  if (probe.kind === 'terminal') return terminalKey(probe.nodeId, probe.handleId)
   if (probe.kind === 'wire') return `clamp:${probe.edgeId}`
   return `part:${probe.nodeId}`
 }

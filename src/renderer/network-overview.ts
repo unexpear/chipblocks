@@ -1,3 +1,4 @@
+import { terminalKey } from '../runtime-contracts.ts'
 import type { TimingPath } from '../static-timing.ts'
 import {
   endpointPort,
@@ -173,7 +174,7 @@ export function networkOverview(
       else if (role === 'source') drivers.push(endpoint)
       else if (role === 'passive') passiveCount++
       else unknownCount++
-      const value = voltages.get(`${nodeOfEndpoint(endpoint)}/${handle}`)
+      const value = voltages.get(terminalKey(nodeOfEndpoint(endpoint), handle))
       if (value !== undefined && Number.isFinite(value)) values.push(value)
     }
     const names = endpoints.map((endpoint) => {

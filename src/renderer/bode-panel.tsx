@@ -2,6 +2,7 @@ import type { Node } from '@xyflow/react'
 import { useMemo, useState } from 'react'
 import { acSweep, phaseMargin } from '../ac-analysis.ts'
 import type { World } from '../cross-fk-validator.ts'
+import { terminalKey } from '../runtime-contracts.ts'
 import { AcLossNotice } from './ac-loss-notice.tsx'
 import type { BlockData } from './blocks.ts'
 import { attachInternalCircuits } from './pipeline/canvas-world.ts'
@@ -45,7 +46,7 @@ export function bodeOutputs(world: World, nodes: Node[], probeNets: ReadonlyMap<
   for (const node of attachInternalCircuits(nodes)) {
     const block = node.data.block as BlockData | undefined
     for (const port of block?.ports ?? []) {
-      const net = probeNets.get(`${node.id}/${port.id}`)
+      const net = probeNets.get(terminalKey(node.id, port.id))
       if (net === undefined) continue
       const label = `${node.id} · ${port.name || port.label}`
       const list = pins.get(net) ?? []
