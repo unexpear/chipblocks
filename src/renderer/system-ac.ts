@@ -9,6 +9,7 @@ import { worldWithShockleyStates } from '../shockley-diode.ts'
 import { CANVAS_SOLVE_BUDGET_MS, solveDeadline } from '../solver-budget.ts'
 import { terminalNet } from './system-electrical.ts'
 import { endpointKey, type SystemDesign, type SystemDiagnostic } from './system-model.ts'
+import { voltageGroup } from './system-reference.ts'
 import { checkedSimulationWorld, systemPartKey } from './system-simulation.ts'
 
 export type AcSelection = {
@@ -276,6 +277,11 @@ export function systemAcResponse(design: SystemDesign, selection: AcSelection): 
         'The DC bias did not settle completely. Check source offsets, temperatures and relay positions.',
       )
     const world = acWorld(system.world, bias, warnings)
+    const group = voltageGroup(world, { mode: 'ac' })
+    if (group(a.net) !== group(b.net))
+      return failure(
+        'The probes have no shared voltage reference. Choose two pins on the same side of the isolation barrier.',
+      )
     const frequencies = Array.from({ length: count }, (_, i) =>
       i === 0
         ? startHz

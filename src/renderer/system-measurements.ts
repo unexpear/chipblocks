@@ -81,13 +81,24 @@ export function readChannel(frame: SystemFrame, key: Channel): number | undefine
   }
 }
 
+export function pinDifference(frame: SystemFrame, a: string, b: string) {
+  const red = frame.pinVolts.get(a),
+    black = frame.pinVolts.get(b)
+  if (red !== undefined && black !== undefined) return red - black
+  const first = frame.isolatedPins?.get(a),
+    second = frame.isolatedPins?.get(b)
+  if (first && second && first.group === second.group) return first.volts - second.volts
+}
+
 export function differential(run: SystemRun, frame: SystemFrame, a: Channel, b: Channel) {
   if (a[0] !== 'pin' || b[0] !== 'pin') return
   const domain = run.domains.get(a[1])
   if (domain === undefined || domain !== run.domains.get(b[1])) return
-  const red = readChannel(frame, a),
-    black = readChannel(frame, b)
-  return red === undefined || black === undefined ? undefined : red - black
+  return pinDifference(
+    frame,
+    endpointKey({ boardId: a[1], connectorId: a[2], pinId: a[3] }),
+    endpointKey({ boardId: b[1], connectorId: b[2], pinId: b[3] }),
+  )
 }
 
 export function channelName(channels: Channels, key: Channel) {

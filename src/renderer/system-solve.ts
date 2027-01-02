@@ -17,6 +17,7 @@ import {
   type SystemAnalysis,
   type SystemDesign,
 } from './system-model.ts'
+import { voltageGroup } from './system-reference.ts'
 import { WIRE_GAUGES, wireResistance } from './wire-length.ts'
 
 export type BoardOperatingPoint = {
@@ -271,7 +272,19 @@ function readOperatingPoint(
   const { analysis, boards } = result
   const { diagnostics } = analysis
   const amps = new Map<string, number>()
-  for (const [key, { net }] of system.pins) {
+  const group = voltageGroup(system.world, { mode: 'dc', relayStates: solved.relayStates })
+  const reference = system.ground && group(system.ground)
+  for (const [key, { net, endpoint, pin }] of system.pins) {
+    if (group(net) !== reference) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'floating-pins',
+        boardId: endpoint.boardId,
+        endpoint,
+        message: `${pin.label} has no DC path to the voltage reference. Check the return and open contacts.`,
+      })
+      continue
+    }
     const voltage = solution.nodes.get(net)
     if (voltage !== undefined && Number.isFinite(voltage)) analysis.pinVolts.set(key, voltage)
   }

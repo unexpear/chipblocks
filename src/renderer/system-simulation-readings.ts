@@ -5,6 +5,7 @@ import type { TransientPoint } from '../transient-solver.ts'
 import { LIT_FLOOR_AMPS } from './health.ts'
 import { cableHeat, pairedReturn } from './system-cables.ts'
 import { boardSolution, type SystemWorld } from './system-electrical.ts'
+import { pinDifference } from './system-measurements.ts'
 import {
   endpointKey,
   type SystemAnalysis,
@@ -33,17 +34,22 @@ function readCables(
   const amps = new Map<string, number>()
   const add = (key: string, value: number) => amps.set(key, (amps.get(key) ?? 0) + value)
   for (const [key, pin] of system.pins) {
-    if (state.floating.has(pin.net)) {
+    const volts = point.nodes.get(pin.net)
+    const group = state.floating.get(pin.net)
+    if (group !== undefined) {
+      if (volts !== undefined) {
+        frame.isolatedPins ??= new Map()
+        frame.isolatedPins.set(key, { group, volts })
+      }
       const boardId = pin.endpoint.boardId
       warn(boardId, {
         code: 'floating-pins',
         boardId,
         endpoint: pin.endpoint,
-        message: `${pin.pin.label} has no electrical path to its reference. Pin voltages and drops on the isolated path are unavailable. Check open contacts, cable returns and initial inductor currents.`,
+        message: `${pin.pin.label} has no electrical path to its reference. Only differences within the same isolated circuit are available. Check open contacts, cable returns and winding isolation.`,
       })
       continue
     }
-    const volts = point.nodes.get(pin.net)
     if (volts !== undefined) frame.pinVolts.set(key, volts)
   }
   for (const c of design.cables) {
@@ -52,13 +58,11 @@ function readCables(
     const currentA = point.currents?.get(`${id}/terminal_a`)
     const a = endpointKey(c.from),
       b = endpointKey(c.to)
-    const from = frame.pinVolts.get(a),
-      to = frame.pinVolts.get(b)
     if (!reading || currentA === undefined)
       throw new Error(`Could not measure both ends of ${c.name}.`)
     const resistanceOhm = reading.resistanceOhm + (state.extraOhms.get(id) ?? 0)
     const heat = cableHeat(c, resistanceOhm, currentA)
-    const dropV = from === undefined || to === undefined ? undefined : from - to
+    const dropV = pinDifference(frame, a, b)
     if (![heat.lossW, heat.riseC ?? 0, dropV ?? 0].every(Number.isFinite))
       throw new Error(`Invalid cable readings on ${c.name}.`)
     frame.cables.set(c.id, {

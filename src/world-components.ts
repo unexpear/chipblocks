@@ -3,7 +3,7 @@ import type { Instance, World } from './cross-fk-validator.ts'
 /** Compare structural connectivity without merging the nets used for voltage and current. */
 export function netComponentOf(
   world: World,
-  through: 'wires' | 'all',
+  through: 'wires' | 'all' | ((part: Instance) => string[][] | undefined),
   includeNet?: (net: string) => boolean,
 ) {
   // Union-find over net ids; every instance unites the nets its terminals touch. `find` is
@@ -28,9 +28,7 @@ export function netComponentOf(
     if (ra !== rb) parent.set(ra, rb)
   }
   for (const netId of world.nets.keys()) if (!parent.has(netId)) parent.set(netId, netId)
-  for (const inst of world.instances.values()) {
-    if (through === 'wires' && inst.definition !== 'wire') continue
-    const connected = (inst.connects ?? []).map((c) => c.net)
+  function join(connected: string[]) {
     const nets = includeNet ? connected.filter(includeNet) : connected
     for (let i = 1; i < nets.length; i++) {
       const a = nets[0]
@@ -39,6 +37,14 @@ export function netComponentOf(
     }
   }
 
+  for (const inst of world.instances.values()) {
+    if (through === 'wires' && inst.definition !== 'wire') continue
+    // A device may have independent branches. An empty list means open.
+    const branches = typeof through === 'function' ? through(inst) : undefined
+    if (branches) {
+      for (const branch of branches) join(branch)
+    } else join((inst.connects ?? []).map((c) => c.net))
+  }
   return find
 }
 

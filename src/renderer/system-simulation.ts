@@ -45,6 +45,8 @@ export type SystemPartReading = {
 }
 export type SystemFrame = Pick<SystemAnalysis, 'pinVolts' | 'cables' | 'supplyWatts'> & {
   timeMs: number
+  // A solver coordinate on an isolated island is useful only for differences on that island.
+  isolatedPins?: Map<string, { group: string; volts: number }>
   boardWatts: Map<string, number>
   parts: Map<string, SystemPartReading>
 }

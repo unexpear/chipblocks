@@ -3,8 +3,8 @@ import { fuseIsIntact, relayCoilEnergized } from '../dc-solver.ts'
 import { relayContactState } from '../failure-detector.ts'
 import { readEnumParam, readScalarParam } from '../instance-params.ts'
 import type { TimedContact, TransientOptions } from '../transient-solver.ts'
-import { netComponentOf } from '../world-components.ts'
 import { type SystemWorld, terminalNet } from './system-electrical.ts'
+import { voltageGroup } from './system-reference.ts'
 import type { SystemEvent, SystemStimulus } from './system-simulation.ts'
 
 type Scheduled = { id: string; start: number; end: number; event: SystemEvent }
@@ -12,7 +12,7 @@ export type StepState = {
   on: Map<string, boolean>
   rpm: Map<string, number>
   extraOhms: Map<string, number>
-  floating: ReadonlySet<string>
+  floating: ReadonlyMap<string, string>
 }
 export type Shunt = { boardId: string; id: string; from: string; to: string }
 
@@ -160,28 +160,19 @@ type Advance = (
 function referenceCheck(system: SystemWorld, contacts: Map<string, TimedContact[]>) {
   const { world, ground } = system
   let previous = ''
-  let floating = new Set<string>()
+  let floating = new Map<string, string>()
   const links = [...contacts.values()].flat()
   return (initial: boolean) => {
     const position = [initial, ...links.map((link) => link.ohms === 'open')].map(Number).join('')
     if (previous === position) return floating
     previous = position
-    const instances = new Map<string, Instance>()
-    for (const part of world.instances.values()) {
-      const controlled = contacts.get(part.id)
-      if (controlled) {
-        for (const link of controlled) {
-          if (link.ohms === 'open') continue
-          const connects =
-            part.connects?.filter((c) => c.terminal === link.from || c.terminal === link.to) ?? []
-          instances.set(JSON.stringify([part.id, link.from, link.to]), { ...part, connects })
-        }
-      } else if (!initial || !['inductor', 'electromagnet', 'dc_motor'].includes(part.definition))
-        instances.set(part.id, part)
-    }
-    const group = netComponentOf({ ...world, instances }, 'all')
+    const group = voltageGroup(world, { mode: 'transient', initial, contacts })
     const reference = ground && group(ground)
-    floating = new Set([...world.nets.keys()].filter((key) => group(key) !== reference))
+    floating = new Map()
+    for (const net of world.nets.keys()) {
+      const id = group(net)
+      if (id !== reference) floating.set(net, id)
+    }
     return floating
   }
 }
@@ -327,7 +318,7 @@ export function prepareStimulus(system: SystemWorld, stimulus: SystemStimulus) {
       on: new Map(),
       rpm: new Map(),
       extraOhms: new Map(),
-      floating: new Set(),
+      floating: new Map(),
     }
     for (const apply of advance) apply(state, previous, currents)
     state.floating = floatingNets(step === 0)
