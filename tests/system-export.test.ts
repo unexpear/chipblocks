@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { deserializeCircuit, systemFile } from '../src/renderer/circuit-file.ts'
 import { circuitFileToFlow } from '../src/renderer/circuit-flow.ts'
+import { outlineRing } from '../src/renderer/pcb-board.ts'
 import {
   buildManufacturingZip,
   FAB_FILE_NAMES,
@@ -94,6 +95,41 @@ describe('Physical return on the standalone LED board', () => {
 })
 
 describe('Multi-board assembly export', () => {
+  test('saving an equivalent custom outline cannot bypass scored-edge clearance on export', () => {
+    const design = demoSystem()
+    const file = design.boards[0]?.circuit
+    const supply = systemOperatingPoint(design).boards.get('supply')
+    if (!file || !supply) throw new Error('Missing supply')
+    const { board } = systemBoardFab(file, supply)
+    const { x, w } = board.outline
+    // Right copper edge is 0.35 mm inside the boundary.
+    file.traces = [
+      {
+        net: 'net_1',
+        netPads: ['V1/2'],
+        layer: 'top',
+        widthMm: 0.2,
+        points: [
+          { x: 1.77, y: 1.28 },
+          { x: x + w - 0.45, y: 1.28 },
+        ],
+      },
+    ]
+    file.vScoredSides = ['right']
+    const exportSaved = () => {
+      const loaded = deserializeCircuit(JSON.stringify(systemFile(design)))
+      if (!loaded.ok || !loaded.file.system) throw new Error('Could not reload assembly')
+      return buildSystemZip(loaded.file.system, WHEN)
+    }
+    expect(exportSaved().bytes).toHaveLength(0)
+    file.boardProfile = { points: outlineRing(board) }
+    const blocked = exportSaved()
+    expect(blocked.bytes).toHaveLength(0)
+    expect(blocked.problems.join(' ')).toContain('0.4 mm of the V-scored board edge (right)')
+    file.vScoredSides = []
+    expect(exportSaved().problems).toEqual([])
+  })
+
   test('writes a deterministic archive with separate validated board ZIPs', () => {
     const design = demoSystem()
     const original = structuredClone(design)

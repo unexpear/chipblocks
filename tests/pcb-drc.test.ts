@@ -743,6 +743,64 @@ describe('runDrc', () => {
       expect(cast(run(goodPads(), onEdge))).toHaveLength(0)
     })
 
+    test('a custom outline must bisect the holes and clear the body on all other cuts', () => {
+      BUILTIN_FOOTPRINTS.TEST_CAST = {
+        ...testFp(goodPads()),
+        fabrication: rectOutlineSegs(-6, -3, 6, 3),
+      }
+      function inspect(top: number, bottom: [number, number][]) {
+        const vertices: [number, number][] = [[-12, top], [12, top], [12, 3], ...bottom, [-12, 3]]
+        const profile = { points: vertices.map(([x, y]) => ({ x, y })) }
+        return runDrc(
+          {
+            outline: profileBBox(profile),
+            profile,
+            placements: [{ partId: 'M1', footprintId: 'TEST_CAST', x: 0, y: 0, rotation: 0 }],
+          },
+          EMPTY_RN,
+          ROUTING,
+        )
+      }
+      try {
+        // Splitting a straight cut at a hole center preserves the entire half-hole.
+        const straight = inspect(-10, [[1, 3]])
+        expect(cast(straight)).toEqual([])
+        expect(straight.some((v) => v.code === 'component-edge')).toBe(false)
+        const removed = inspect(-10, [
+          [10, 3],
+          [10, -7],
+          [-10, -7],
+          [-10, 3],
+        ])
+        expect(cast(removed)).toHaveLength(6)
+        expect(removed.some((v) => v.code === 'component-edge')).toBe(true)
+        // A corner right next to a hole center cannot bisect the entire barrel.
+        const clipped = inspect(-10, [
+          [0.9, 3],
+          [0.9, 2],
+          [-0.9, 2],
+          [-0.9, 3],
+        ])
+        expect(cast(clipped)).toHaveLength(2)
+        const crowded = inspect(-5, [])
+        expect(cast(crowded)).toEqual([])
+        expect(crowded.find((v) => v.code === 'component-edge')?.message).toContain('(top)')
+      } finally {
+        delete BUILTIN_FOOTPRINTS.TEST_CAST
+      }
+    })
+
+    test('a non-plated hole cannot serve as an edge contact', () => {
+      expect(
+        cast(
+          run(
+            goodPads().map((pad) => ({ ...pad, plated: false })),
+            onEdge,
+          ),
+        ),
+      ).toHaveLength(6)
+    })
+
     test('the same module 3 mm inside the edge is flagged — a half-hole must sit ON the edge', () => {
       const v = cast(run(goodPads(), { x: -6, y: -3, w: 12, h: 12 })) // bottom now at y = 9
       expect(v).toHaveLength(6) // all six pads off the edge
@@ -968,6 +1026,20 @@ describe('runDrc', () => {
 
     test('marking a DIFFERENT side V-scored leaves copper near the still-routed side clean', () => {
       expect(edgeHits(board(['bottom']))).toHaveLength(0) // top is still routed → 0.35 mm is fine
+    })
+
+    test('custom outlines respect the selected side and refuse scores with no matching edge', () => {
+      const profile = {
+        points: [
+          { x: 0, y: 0 },
+          { x: 20, y: 0 },
+          { x: 10, y: 20 },
+        ],
+      }
+      expect(edgeHits({ ...board(['top']), profile })[0]?.message).toContain('0.4 mm')
+      expect(edgeHits({ ...board(), profile })).toHaveLength(0)
+      const invalid = runDrc({ ...board(['right']), profile }, padNearTop, ROUTING)
+      expect(invalid.find((d) => d.code === 'board-outline')?.message).toContain('right V-score')
     })
 
     test('near a corner the message names the NEAREST violated side, with its own limit + label', () => {

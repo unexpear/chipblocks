@@ -272,11 +272,9 @@ const ROTATED_SIDE: Record<Rotation, Record<BoardSide, BoardSide>> = {
 
 /**
  * Which BOARD edge a castellated half-hole sits on. A castellated pad extends BEYOND the footprint's body
- * on exactly one side (that's the notched edge); we find that footprint-local side by the largest overhang
- * of the pad past the body (fabrication) outline, then rotate it into board space. Edge-mounted features
- * (the profile snap, the per-side conveyor-keepout exemption, the same-edge pitch check) all key off this,
- * so a castellated part is understood the same way everywhere. Falls back to the full footprint bounds if a
- * footprint has no body outline.
+ * on one side. To snap an automatic rectangular outline, use the largest overhang of the pad past the
+ * fabrication outline (or full footprint bounds if absent), then rotate it into board space. The DRC
+ * checks the resulting physical cuts directly, including on hand-drawn outlines.
  */
 export function castellatedBoardSide(fp: Footprint, pad: Pad, rotation: Rotation): BoardSide {
   const body = fabricationBounds(fp)

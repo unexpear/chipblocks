@@ -2,7 +2,6 @@ import { type FootprintProvenance, fabricationBounds } from './footprint.ts'
 import {
   type Board,
   type BoardSide,
-  castellatedBoardSide,
   footprintByPlacement,
   outlineRing,
   type Placement,
@@ -11,6 +10,7 @@ import {
   silkReferenceAnchor,
 } from './pcb-board.ts'
 import { inspectBoardCopper, viaOverlapsPad } from './pcb-connectivity.ts'
+import { closestOnSegment } from './pcb-pick.ts'
 import {
   type BoardRouting,
   clearanceViolations,
@@ -502,31 +502,78 @@ function bodyBox(pl: Placement): { x: number; y: number; w: number; h: number } 
 const fmt = (v: number) => (Math.round(v * 100) / 100).toString()
 const fmtA = (v: number) => (Math.round(v * 1000) / 1000).toString() // amps, mA precision
 
-/** Min distance (mm) from a copper box (AABB) to a closed board-edge RING — the ring sampled finely (0.1 mm),
- *  each sample's point-to-box distance taken. Used to check copper clearance to a HAND-DRAWN (polygon) edge;
- *  a rectangular board uses the exact per-side comparison instead. Targets simple/convex outlines. */
-function distRingToBox(
-  ring: readonly { x: number; y: number }[],
-  box: { x: number; y: number; w: number; h: number },
-): number {
-  const pointToBox = (px: number, py: number) =>
-    Math.hypot(
-      Math.max(box.x - px, 0, px - (box.x + box.w)),
-      Math.max(box.y - py, 0, py - (box.y + box.h)),
+type ProfileEdge = { a: RingPoint; b: RingPoint; side: BoardSide | undefined }
+
+// Adjacent collinear segments form one cut, even if the user added a vertex
+// through the middle of a row of castellated holes.
+function profileEdges(ring: RingPoint[], outline: Board['outline']): ProfileEdge[] {
+  const points = ring.filter((p, i) => {
+    const q = ring[(i + 1) % ring.length] as RingPoint
+    return p.x !== q.x || p.y !== q.y
+  })
+  const corners = points.filter((p, i) => {
+    const a = points[(i + points.length - 1) % points.length] as RingPoint
+    const b = points[(i + 1) % points.length] as RingPoint
+    return (
+      Math.abs(orient(a, p, b)) > 1e-9 || (p.x - a.x) * (b.x - p.x) + (p.y - a.y) * (b.y - p.y) <= 0
     )
-  let min = Number.POSITIVE_INFINITY
-  const n = ring.length
-  for (let i = 0; i < n; i++) {
-    const a = ring[i] as { x: number; y: number }
-    const b = ring[(i + 1) % n] as { x: number; y: number }
-    const steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 0.1))
-    for (let s = 0; s <= steps; s++) {
-      const t = s / steps
-      const d = pointToBox(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
-      if (d < min) min = d
+  })
+  const { x, y, w, h } = outline
+  return corners.map((a, i) => {
+    const b = corners[(i + 1) % corners.length] as RingPoint
+    let side: BoardSide | undefined
+    if (a.x === b.x) {
+      if (a.x === x) side = 'left'
+      else if (Math.abs(a.x - x - w) < 1e-9) side = 'right'
+    } else if (a.y === b.y) {
+      if (a.y === y) side = 'top'
+      else if (Math.abs(a.y - y - h) < 1e-9) side = 'bottom'
     }
+    return { a, b, side }
+  })
+}
+
+function edgeDistance(point: RingPoint, { a, b }: ProfileEdge) {
+  const nearest = closestOnSegment(point, a, b)
+  return Math.hypot(nearest.x - point.x, nearest.y - point.y)
+}
+
+/** Exact distance to a finite cut. For a diagonal cut the nearest feature
+ * pair is either a crossing, a box corner or an endpoint of the cut. */
+function edgeToBox(edge: ProfileEdge, { x, y, w, h }: Board['outline']) {
+  const { a, b } = edge
+  if (a.x === b.x || a.y === b.y)
+    return Math.hypot(
+      Math.max(x - Math.max(a.x, b.x), 0, Math.min(a.x, b.x) - (x + w)),
+      Math.max(y - Math.max(a.y, b.y), 0, Math.min(a.y, b.y) - (y + h)),
+    )
+  const pointToBox = (p: RingPoint) =>
+    Math.hypot(Math.max(x - p.x, 0, p.x - (x + w)), Math.max(y - p.y, 0, p.y - (y + h)))
+  let gap = Math.min(pointToBox(a), pointToBox(b))
+  const corners = [
+    { x, y },
+    { x: x + w, y },
+    { x: x + w, y: y + h },
+    { x, y: y + h },
+  ]
+  for (const [i, corner] of corners.entries()) {
+    if (segmentsProperlyCross(a, b, corner, corners[(i + 1) % 4] as RingPoint)) return 0
+    gap = Math.min(gap, edgeDistance(corner, edge))
   }
-  return min
+  return gap
+}
+
+// Keep the existing placement tolerance. The same continuous cut must also
+// extend past both ends of the hole so a nearby corner cannot impersonate it.
+const ON_EDGE_BAND_MM = 0.15
+function bisectsDrill(edge: ProfileEdge, at: RingPoint, diameter: number) {
+  if (edgeDistance(at, edge) > ON_EDGE_BAND_MM) return false
+  const { a, b } = edge
+  const dx = b.x - a.x,
+    dy = b.y - a.y
+  const length = Math.hypot(dx, dy)
+  const along = ((at.x - a.x) * dx + (at.y - a.y) * dy) / length
+  return Math.min(along, length - along) >= diameter / 2 - 1e-9
 }
 
 /** Is a point INSIDE a closed board-edge ring (even-odd ray cast)? A copper box or part body whose centre
@@ -845,114 +892,35 @@ export function runDrc(
   // held instead to the wider castellated minimums below.
   const routedEdge = DRC_RULES['edge-clearance'].limitMm
   const scoredSides = new Set(board.vScoredSides ?? [])
-  const sideLimit = (side: BoardSide) =>
-    scoredSides.has(side) ? V_CUT_EDGE_CLEARANCE_MM : routedEdge
-  const o = board.outline
-  // A HAND-DRAWN profile: measure each copper box against the real polygon edge (every edge treated as
-  // routed — per-edge V-score is a later increment). A plain rectangular board keeps the exact, per-side
-  // (V-cut-aware) comparison below.
-  const profileRing = board.profile !== undefined ? outlineRing(board) : undefined
+  const ring = outlineRing(board)
+  const edges = profileEdges(ring, board.outline)
+  for (const side of scoredSides) {
+    if (!edges.some((edge) => edge.side === side))
+      out.push({
+        code: 'board-outline',
+        message: `The ${side} V-score needs a straight board edge on that side. Change the outline or remove the score.`,
+        at: { x: board.outline.x + board.outline.w / 2, y: board.outline.y + board.outline.h / 2 },
+      })
+  }
   for (const c of copperBoxes(ratsnest, routing)) {
     if (c.castellated === true) continue
-    if (profileRing !== undefined) {
-      const cx = c.x + c.w / 2
-      const cy = c.y + c.h / 2
-      // Flag copper OFF the board (its centre outside the polygon — the concave-cutaway case), or copper
-      // within the routed clearance of the real edge.
-      const offBoard = !pointInRing(cx, cy, profileRing)
-      if (offBoard || distRingToBox(profileRing, c) < routedEdge - 1e-9) {
-        out.push({
-          code: 'edge-clearance',
-          message: offBoard
-            ? `${c.what} sits outside the board outline`
-            : `${c.what} sits within ${fmt(routedEdge)} mm of the board edge`,
-          at: { x: cx, y: cy },
-        })
-      }
+    const at = { x: c.x + c.w / 2, y: c.y + c.h / 2 }
+    if (!pointInRing(at.x, at.y, ring)) {
+      out.push({ code: 'edge-clearance', message: `${c.what} sits outside the board outline`, at })
       continue
     }
-    // The box's actual clearance from each side; a side is violated when that is under the side's limit.
-    // Report the WORST (smallest-clearance) violated side by name — near a corner that's the edge the copper
-    // is really closest to, with its own limit + V-scored/routed label (not just the first side in priority).
-    const clearance: Record<BoardSide, number> = {
-      left: c.x - o.x,
-      right: o.x + o.w - (c.x + c.w),
-      top: c.y - o.y,
-      bottom: o.y + o.h - (c.y + c.h),
+    let nearest = Infinity
+    let message = ''
+    for (const edge of edges) {
+      const scored = edge.side && scoredSides.has(edge.side)
+      const limit = scored ? V_CUT_EDGE_CLEARANCE_MM : routedEdge
+      const gap = edgeToBox(edge, c)
+      if (gap >= limit - 1e-9 || gap >= nearest) continue
+      nearest = gap
+      const label = edge.side ? ` (${edge.side})` : ''
+      message = `${c.what} sits within ${fmt(limit)} mm of the ${scored ? 'V-scored ' : ''}board edge${label}`
     }
-    let worstSide: BoardSide | undefined
-    for (const side of ['left', 'right', 'top', 'bottom'] as const) {
-      if (
-        clearance[side] < sideLimit(side) &&
-        (worstSide === undefined || clearance[side] < clearance[worstSide])
-      ) {
-        worstSide = side
-      }
-    }
-    if (worstSide !== undefined) {
-      const limitMm = sideLimit(worstSide)
-      const kind = scoredSides.has(worstSide) ? 'V-scored ' : ''
-      out.push({
-        code: 'edge-clearance',
-        message: `${c.what} sits within ${fmt(limitMm)} mm of the ${kind}board edge (${worstSide})`,
-        at: { x: c.x + c.w / 2, y: c.y + c.h / 2 },
-      })
-    }
-  }
-
-  // Component-to-edge assembly keepout — a part BODY closer than the rail keepout to the board edge can be
-  // clipped by the conveyor rails or unreachable by the placement head. Measured on the fabrication (body)
-  // outline; the auto-derived board's matching margin clears it, so this fires only when a part is dragged
-  // too close (or a future user-tightened outline crowds a part).
-  const keepout = COMPONENT_EDGE_KEEPOUT_MM
-  for (const pl of board.placements) {
-    const cfp = footprintByPlacement(pl)
-    const body = bodyBox(pl)
-    if (body === undefined) continue
-    if (profileRing !== undefined) {
-      // A hand-drawn edge: the part body must sit inside the real polygon and clear it by the rail keepout.
-      // A castellated module is exempt (it butts the edge by design); the per-side exemption is rect-only.
-      const hasCastellated = cfp?.pads.some((p) => p.castellated === true) === true
-      if (hasCastellated) continue
-      const bcx = body.x + body.w / 2
-      const bcy = body.y + body.h / 2
-      if (
-        !pointInRing(bcx, bcy, profileRing) ||
-        distRingToBox(profileRing, body) < keepout - 1e-6
-      ) {
-        out.push({
-          code: 'component-edge',
-          message: `${pl.designator ?? pl.partId}'s body is within ${fmt(keepout)} mm of the board edge — an SMT line needs that part-free rail to grip and place the board`,
-          at: { x: bcx, y: bcy },
-        })
-      }
-      continue
-    }
-    // A castellated module is DESIGNED to butt the edge(s) its half-holes sit on — exempt ONLY those sides
-    // (per castellatedBoardSide). Its body still needs the conveyor-rail keepout on every OTHER edge.
-    const castSides = new Set<BoardSide>()
-    if (cfp !== undefined) {
-      for (const pad of cfp.pads) {
-        if (pad.castellated === true) castSides.add(castellatedBoardSide(cfp, pad, pl.rotation))
-      }
-    }
-    const nearSide: BoardSide | undefined =
-      !castSides.has('left') && body.x < o.x + keepout - 1e-6
-        ? 'left'
-        : !castSides.has('right') && body.x + body.w > o.x + o.w - keepout + 1e-6
-          ? 'right'
-          : !castSides.has('top') && body.y < o.y + keepout - 1e-6
-            ? 'top'
-            : !castSides.has('bottom') && body.y + body.h > o.y + o.h - keepout + 1e-6
-              ? 'bottom'
-              : undefined
-    if (nearSide !== undefined) {
-      out.push({
-        code: 'component-edge',
-        message: `${pl.designator ?? pl.partId}'s body is within ${fmt(keepout)} mm of the board edge (${nearSide}) — an SMT line needs that part-free rail to grip and place the board`,
-        at: { x: body.x + body.w / 2, y: body.y + body.h / 2 },
-      })
-    }
+    if (message) out.push({ code: 'edge-clearance', message, at })
   }
 
   // Minimum manufacturable track width — scales with the board's copper weight (thicker copper etches a
@@ -1097,30 +1065,37 @@ export function runDrc(
   // The profile route BISECTS each plated hole, so they need the WIDER castellated minimums (bigger drill,
   // wider ring, wider pitch) to keep the half-barrel plating from tearing off, AND each must actually sit ON
   // the board edge — a castellated pad in the interior would drill a normal FULL hole (silent mismanufacture).
-  const castellatedHoles: { at: { x: number; y: number }; drillMm: number; side: BoardSide }[] = []
-  // A castellated pad's centre sits on the profile line; allow a small band for float + hand placement.
-  const onEdgeBandMm = 0.15
+  // Only the cut that actually bisects a plated hole can waive the body
+  // keepout. Other segments, including adjoining notches, still apply.
+  const keepout = COMPONENT_EDGE_KEEPOUT_MM
+  const castellatedHoles: { at: RingPoint; drillMm: number; edge: ProfileEdge }[] = []
   for (const pl of board.placements) {
     const fp = footprintByPlacement(pl)
     if (fp === undefined) continue
+    const exempt = new Set<ProfileEdge>()
     for (const pad of fp.pads) {
       if (pad.castellated !== true) continue
       const at = placePoint(pl, pad.center)
       const ref = pl.designator ?? pl.partId
       const drill = pad.holeDiameter
-      if (drill === undefined) {
+      if (pad.type !== 'through_hole' || pad.plated === false || drill === undefined) {
         out.push({
           code: 'castellated-hole',
-          message: `${ref} pad ${pad.id}: a castellated pad must be a plated hole on the edge, but it has no drill`,
+          message: `${ref} pad ${pad.id}: a castellated pad must be a plated hole on the edge`,
           at,
         })
         continue
       }
-      castellatedHoles.push({
-        at,
-        drillMm: drill,
-        side: castellatedBoardSide(fp, pad, pl.rotation),
-      })
+      const edge = edges.find((edge) => bisectsDrill(edge, at, drill))
+      if (edge) {
+        exempt.add(edge)
+        castellatedHoles.push({ at, drillMm: drill, edge })
+      } else
+        out.push({
+          code: 'castellated-hole',
+          message: `${ref} pad ${pad.id}: a straight board edge must bisect the entire castellated hole`,
+          at,
+        })
       if (drill < CASTELLATED_MIN_DRILL_MM) {
         out.push({
           code: 'castellated-hole',
@@ -1128,29 +1103,34 @@ export function runDrc(
           at,
         })
       }
-      const ring = (Math.min(pad.size.w, pad.size.h) - drill) / 2
-      if (ring < CASTELLATED_RING_MM) {
+      const annular = (Math.min(pad.size.w, pad.size.h) - drill) / 2
+      if (annular < CASTELLATED_RING_MM) {
         out.push({
           code: 'castellated-hole',
-          message: `${ref} pad ${pad.id}: a ${fmt(ring)} mm ring around a castellated half-hole is under the ${fmt(CASTELLATED_RING_MM)} mm minimum (a half-barrel needs more copper than a normal ${fmt(PTH_PAD_ANNULAR_MM)} mm ring)`,
-          at,
-        })
-      }
-      const distToEdge = Math.min(
-        Math.abs(at.x - o.x),
-        Math.abs(at.x - (o.x + o.w)),
-        Math.abs(at.y - o.y),
-        Math.abs(at.y - (o.y + o.h)),
-      )
-      if (distToEdge > onEdgeBandMm) {
-        out.push({
-          code: 'castellated-hole',
-          message: `${ref} pad ${pad.id}: a castellated pad sits ${fmt(distToEdge)} mm from the nearest board edge — a half-hole must be ON the edge (the profile route bisects it) or it drills as a normal full hole`,
+          message: `${ref} pad ${pad.id}: a ${fmt(annular)} mm ring around a castellated half-hole is under the ${fmt(CASTELLATED_RING_MM)} mm minimum (a half-barrel needs more copper than a normal ${fmt(PTH_PAD_ANNULAR_MM)} mm ring)`,
           at,
         })
       }
     }
+    const body = bodyBox(pl)
+    if (!body) continue
+    const at = { x: body.x + body.w / 2, y: body.y + body.h / 2 }
+    const outside =
+      !pointInRing(at.x, at.y, ring) &&
+      ![...exempt].some((edge) => edgeDistance(at, edge) <= ON_EDGE_BAND_MM)
+    const near = edges.find((edge) => !exempt.has(edge) && edgeToBox(edge, body) < keepout - 1e-6)
+    if (outside || near) {
+      const label = near?.side ? ` (${near.side})` : ''
+      out.push({
+        code: 'component-edge',
+        message: outside
+          ? `${pl.designator ?? pl.partId}'s body sits outside the board outline`
+          : `${pl.designator ?? pl.partId}'s body is within ${fmt(keepout)} mm of the board edge${label} — an SMT line needs that part-free rail to grip and place the board`,
+        at,
+      })
+    }
   }
+
   // Adjacent castellated half-holes need a wider edge-to-edge pitch than a normal drill, so the shared
   // profile cut between them doesn't tear the plating off either one. Only holes on the SAME board edge
   // share a cut — two on opposite/perpendicular edges are separated by solid FR4, so they're not paired.
@@ -1159,7 +1139,7 @@ export function runDrc(
     if (a === undefined) continue
     for (let j = i + 1; j < castellatedHoles.length; j++) {
       const b = castellatedHoles[j]
-      if (b === undefined || b.side !== a.side) continue
+      if (b === undefined || b.edge !== a.edge) continue
       const gap = Math.hypot(a.at.x - b.at.x, a.at.y - b.at.y) - (a.drillMm + b.drillMm) / 2
       if (gap < CASTELLATED_EDGE_TO_EDGE_MM - 1e-9) {
         out.push({
