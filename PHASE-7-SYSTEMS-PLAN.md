@@ -71,7 +71,9 @@ The assembly needs an actual source and mating hardware.
 The system checks each embedded board's block settings before solving. A passive pin alone
 cannot supply a load. The power path check follows connections through the design and
 excludes the shared return. Actual conduction depends on the devices' operating states.
-The spacing check includes solved voltages at pads reached only through a cable.
+The nominal voltage of a load still applies when its header is optional and a different
+pad on the same rail receives the power cable. A pin without a DC voltage reference
+blocks export. The spacing check includes solved voltages at pads reached only through a cable.
 
 Save and export validate the field being edited. Press Escape to cancel an unfinished
 entry. Correct invalid input before leaving the inspector, since changing panels discards it.

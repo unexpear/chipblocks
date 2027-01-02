@@ -1,6 +1,6 @@
 # ChipBlocks — Project Status
 
-> Local Linux verification on 2027-01-01 with Node.js 22.13.0 and 24.24.0. All four code checks passed on both.
+> Local Linux verification on 2027-01-02 with Node.js 22.13.0 and 24.24.0. All four code checks passed on both.
 
 ## Verification gates
 
@@ -10,8 +10,8 @@ separately to exercise the editor and desktop integrations.
 | Gate | Command | Local result |
 |---|---|---|
 | TypeScript | `npm run typecheck` | Passed |
-| Biome | `npm run lint` | 1,041 files checked |
-| Vitest | `npm test -- --maxWorkers=4` | 6,694 passed in 483 files |
+| Biome | `npm run lint` | 1,044 files checked |
+| Vitest | `npm test -- --maxWorkers=4` | 6,720 passed in 485 files |
 | Production build | `npm run build` | Main process, preload and renderer built |
 | Chromium | `npm run ui-checks` | 192 steps passed, 6 desktop-only steps skipped |
 | Electron | `npm run ui-checks:electron` | 207 steps passed, none skipped |
@@ -21,6 +21,30 @@ The desktop suite covered the six browser skips. It used a temporary GNOME keyri
 an isolated session bus for the OS storage checks. The HTTPS registry workflow passed with
 its local test certificate. The [UI runner](ui-checks/README.md#how-it-drives) allows time
 for the initial solve during project creation and protects against duplicate clicks.
+
+## Phase 0–8 audit follow-up · 2027-01-02
+
+The 21 audit checks passed, covering all 18 reported issues and two control cases.
+The regular suite gained 26 tests.
+
+- **Saved circuits and diagnostics.** [Endpoint identities](tests/runtime-contracts.test.ts)
+  distinguish slashes in block and pin IDs. [File validation](tests/circuit-file.test.ts) rejects
+  blank IDs and handles. [Grouped labels](tests/net-label-checks.test.ts) preserve drivers and
+  unit conflicts in the inspector. [Replay](tests/transient-unsupported.test.ts) keeps the
+  affected part and repair action.
+- **Simulation.** [Block tests](tests/logic-block-integrity.test.ts) cover undriven pins,
+  unsupported circuits, misleading gate names, output direction and nested transistor settings.
+  Copied gates retain their function. The calculator divider and FPGA import now explicitly
+  drive inputs that previously relied on a default low value. [Lighting and wire lengths](tests/simulation-test-world.test.ts)
+  follow the positions of parts inside groups.
+- **Manufacturing.** [Board checks](tests/pcb-drc.test.ts) use actual outline segments for
+  V-score clearance and plated half-holes. Editing a [footprint description](tests/footprint-draft.test.ts)
+  preserves the body, silkscreen and placement center. [Parts lists](tests/system-export.test.ts)
+  keep distinct values such as 150.1 Ω and 150.4 Ω separate.
+- **Connected boards.** [Voltage checks](tests/system-solve.test.ts) still apply when a
+  different pad feeds the same input rail. [Measurements](tests/system-reference.test.ts)
+  respect transformer isolation. [Falling edges](tests/system-scenarios.test.ts) agree with
+  the logic trace and CSV at the exact threshold.
 
 ## Phase 8 — System simulation and troubleshooting · 2027-01-01
 
