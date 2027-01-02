@@ -1,18 +1,20 @@
 import { terminalKey } from '../runtime-contracts.ts'
 import type { TimingPath } from '../static-timing.ts'
 import {
+  conflictingPorts,
   endpointPort,
+  inspectionNets,
   type NetInspectorEdge,
   type NetInspectorNode,
   withDeclaredPorts,
 } from './net-inspector.ts'
 import { netLabelName, networkNames } from './network-names.ts'
 import {
-  buildNets,
   type ContentionFinding,
   detectOutputContention,
   endpointKey,
   handleOfEndpoint,
+  hierarchyWiring,
   implicitNetLinks,
   nodeOfEndpoint,
 } from './output-contention.ts'
@@ -23,6 +25,7 @@ export type NetworkRow = {
   name: string
   aliases: string[]
   endpoints: string[]
+  ownerByNode?: ReadonlyMap<string, string>
   wireIds: string[]
   drivers: string[]
   loads: string[]
@@ -119,11 +122,14 @@ export function networkGroupSummaries(
 
 export function networkIslands(nodes: NetInspectorNode[], edges: NetInspectorEdge[]): string[][] {
   const adjacent = new Map(nodes.map((node) => [node.id, new Set<string>()]))
-  for (const edge of [...edges, ...implicitNetLinks(nodes, edges)]) {
+  const { devices, links, owners } = hierarchyWiring(nodes.map(withDeclaredPorts), edges)
+  for (const edge of [...edges, ...implicitNetLinks(devices, links)]) {
     if (!edge.sourceHandle || !edge.targetHandle) continue
-    if (!adjacent.has(edge.source) || !adjacent.has(edge.target)) continue
-    adjacent.get(edge.source)?.add(edge.target)
-    adjacent.get(edge.target)?.add(edge.source)
+    const source = owners.get(edge.source) ?? edge.source
+    const target = owners.get(edge.target) ?? edge.target
+    if (!adjacent.has(source) || !adjacent.has(target)) continue
+    adjacent.get(source)?.add(target)
+    adjacent.get(target)?.add(source)
   }
   const visited = new Set<string>()
   const islands: string[][] = []
@@ -151,25 +157,24 @@ export function networkOverview(
   // Only standalone callers without a solve need the structural fallback.
   contentionFindings?: readonly ContentionFinding[],
 ): NetworkRow[] {
-  const resolved = nodes.map(withDeclaredPorts)
-  const nodeById = new Map(resolved.map((node) => [node.id, node]))
-  const { groups, rootOf } = buildNets(edges, nodes)
+  const { resolved, nodeById, nets, rootOf, owners } = inspectionNets(nodes, edges)
   const rows = new Map<string, NetworkRow>()
-  for (const group of groups) {
-    const endpoints = [...group].sort()
-    const first = endpoints[0]
-    if (first === undefined) continue
-    const root = rootOf(first)
+  for (const { id, endpoints } of nets) {
+    const root = rootOf(id)
     if (root === undefined) continue
     const drivers: string[] = []
     const loads: string[] = []
     let passiveCount = 0
     let unknownCount = 0
     const values: number[] = []
+    const terminals = []
     for (const endpoint of endpoints) {
       const node = nodeById.get(nodeOfEndpoint(endpoint))
       const handle = handleOfEndpoint(endpoint)
-      const { role } = endpointPort(node, handle)
+      const runtime = endpointPort(node, handle)
+      const { role } = runtime
+      if (node?.data?.definition !== 'junction' && node?.data?.definition !== 'net_label')
+        terminals.push({ runtime })
       if (role === 'load') loads.push(endpoint)
       else if (role === 'source') drivers.push(endpoint)
       else if (role === 'passive') passiveCount++
@@ -186,7 +191,8 @@ export function networkOverview(
       return `${node?.data?.label || nodeOfEndpoint(endpoint)}.${handleOfEndpoint(endpoint)}`
     })
     rows.set(root, {
-      id: first,
+      id,
+      ...(owners.size ? { ownerByNode: owners } : {}),
       name: names.join(' ↔ '),
       aliases: [],
       endpoints,
@@ -203,8 +209,9 @@ export function networkOverview(
       recordedLengthM: null,
       measuredLengths: 0,
       findings: [],
-      topology:
-        unknownCount > 0
+      topology: conflictingPorts(terminals)
+        ? 'attention'
+        : unknownCount > 0
           ? 'unknown'
           : drivers.length > 0
             ? 'source-connected'
@@ -302,7 +309,9 @@ export function networkWirePath(
   )) {
     if (edge.id) add(edge, edge.id)
   }
-  for (const link of implicitNetLinks(nodes, edges)) add(link, null)
+  const { devices, links } = hierarchyWiring(nodes.map(withDeclaredPorts), edges)
+  for (const link of links.slice(edges.length)) add(link, null)
+  for (const link of implicitNetLinks(devices, links)) add(link, null)
   if (!adjacent.has(start) || !adjacent.has(destination)) return null
   const queue = [start]
   const previous = new Map<string, { endpoint: string; wire: string | null } | null>([

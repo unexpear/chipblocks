@@ -41,10 +41,12 @@ export type ContentionFinding = {
   pins: { nodeId: string; portId: string }[]
 }
 
-type NodeLike = {
+export type WiringNode = {
   id: string
   data?: {
     definition?: string
+    label?: string
+    networkGroup?: string
     parameters?: Parameters | undefined
     block?: Partial<Pick<BlockData, 'ports' | 'nodes' | 'edges'>> | undefined
   }
@@ -71,7 +73,7 @@ export const handleOfEndpoint = (endpoint: string) => endpoint.slice(endpoint.in
 
 /** Only wired symbols participate. Blank labels stay local, and a label named GND
  * remains distinct from a ground symbol until a real wire joins them. */
-export function implicitNetLinks(nodes: readonly NodeLike[], edges: readonly EdgeLike[]) {
+export function implicitNetLinks(nodes: readonly WiringNode[], edges: readonly EdgeLike[]) {
   const keys = new Map<string, string>()
   for (const { id, data } of nodes) {
     if (data?.definition === 'ground') keys.set(id, '')
@@ -123,7 +125,7 @@ export function appendBlockLinks(links: EdgeLike[], id: string, block: Partial<B
  *  Shared with the static-timing path tracer (timing-graph.ts), which walks these same nets. */
 export function buildNets(
   edges: EdgeLike[],
-  nodes: readonly NodeLike[] = [],
+  nodes: readonly WiringNode[] = [],
 ): {
   rootOf: (endpoint: string) => string | undefined
   groups: string[][]
@@ -248,12 +250,14 @@ function tristateEnabled(
   return enable.activeHigh ? level > live.threshold : level < live.threshold
 }
 
-function driverWiring(nodes: NodeLike[], edges: EdgeLike[]) {
-  const devices: NodeLike[] = []
+export function hierarchyWiring(nodes: WiringNode[], edges: EdgeLike[]) {
+  const devices: WiringNode[] = []
   const links = [...edges]
   const aliases = new Map<string, string>()
-  const visit = (node: NodeLike, depth: number) => {
+  const owners = new Map<string, string>()
+  const visit = (node: WiringNode, depth: number, owner: string) => {
     devices.push(node)
+    if (depth) owners.set(node.id, owner)
     const block = node.data?.block
     if (!block?.nodes || depth >= BLOCK_MAX_DEPTH) return
     // A primitive-only leaf has no other block drivers or implicit ties to trace.
@@ -267,19 +271,20 @@ function driverWiring(nodes: NodeLike[], edges: EdgeLike[]) {
       const inner = endpointKey(`${node.id}.${port.inner.nodeId}`, port.inner.handleId)
       aliases.set(inner, aliases.get(key) ?? key)
     }
-    for (const child of block.nodes) visit({ id: `${node.id}.${child.id}`, data: child }, depth + 1)
+    for (const child of block.nodes)
+      visit({ id: `${node.id}.${child.id}`, data: child }, depth + 1, owner)
   }
-  for (const node of nodes) visit(node, 0)
-  return { devices, links, aliases }
+  for (const node of nodes) visit(node, 0, node.id)
+  return { devices, links, aliases, owners }
 }
 
 /** Walk the canvas nets and return every output-contention finding (empty when all is well). */
 export function detectOutputContention(
-  nodes: NodeLike[],
+  nodes: WiringNode[],
   edges: EdgeLike[],
   live?: LiveLevels,
 ): ContentionFinding[] {
-  const { devices, links, aliases } = driverWiring(nodes, edges)
+  const { devices, links, aliases } = hierarchyWiring(nodes, edges)
   const outputInfo = new Map<
     string,
     { drive: DriveKind; enabled: boolean | undefined; innerKey: string }

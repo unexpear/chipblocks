@@ -13,7 +13,7 @@ import {
   runtimePortOf,
 } from '../runtime-contracts.ts'
 import { type RuntimeWhyNode, whyExplanation, whySystemFor } from '../runtime-why.ts'
-import type { BlockPort, DriveKind } from './blocks.ts'
+import type { DriveKind } from './blocks.ts'
 import { netLabelName } from './network-names.ts'
 import {
   buildNets,
@@ -21,21 +21,14 @@ import {
   detectOutputContention,
   endpointKey,
   handleOfEndpoint,
+  hierarchyWiring,
   type LiveLevels,
+  type WiringNode as NetInspectorNode,
   nodeOfEndpoint,
 } from './output-contention.ts'
-import type { Parameters } from './part-defaults.ts'
 import { resolveUserPart } from './user-parts.ts'
-export type NetInspectorNode = {
-  id: string
-  data?: {
-    definition?: string
-    label?: string
-    networkGroup?: string
-    parameters?: Parameters
-    block?: { ports?: BlockPort[] }
-  }
-}
+
+export type { NetInspectorNode }
 
 export type NetInspectorEdge = {
   id?: string
@@ -147,6 +140,28 @@ export function endpointPort(node: NetInspectorNode | undefined, id: string): Ru
   }
 }
 
+// Keep the canvas identity for selection. Only expand the nets that reach a
+// visible wire, and count a block pin and its inner terminal once.
+export function inspectionNets(nodes: NetInspectorNode[], edges: NetInspectorEdge[]) {
+  const resolved = nodes.map(withDeclaredPorts)
+  const { devices, links, aliases, owners } = hierarchyWiring(resolved, edges)
+  const nodeById = new Map(devices.map((node) => [node.id, node]))
+  const { groups, rootOf } = buildNets(links, devices)
+  const visible = new Set<string>()
+  for (const edge of edges) {
+    if (!edge.sourceHandle || !edge.targetHandle) continue
+    visible.add(endpointKey(edge.source, edge.sourceHandle))
+    visible.add(endpointKey(edge.target, edge.targetHandle))
+  }
+  const nets = groups.flatMap((group) => {
+    const id = group.filter((key) => visible.has(key)).sort()[0]
+    if (!id) return []
+    const endpoints = group.filter((key) => !aliases.has(key)).sort()
+    return [{ id, endpoints }]
+  })
+  return { resolved, nodeById, nets, rootOf, owners }
+}
+
 const nextStepFor = (
   status: NetStatus,
   drivers: readonly NetEndpoint[],
@@ -175,38 +190,45 @@ const endpointTarget = (
   terminalId: endpoint.runtime.terminalId,
 })
 
-function incompatibleConnectionDiagnostic(
-  root: string,
-  endpoints: readonly NetEndpoint[],
-): RuntimeDiagnostic | undefined {
+export function conflictingPorts<T extends { runtime: Pick<RuntimePort, 'domain' | 'unit'> }>(
+  endpoints: readonly T[],
+) {
   for (const field of ['domain', 'unit'] as const) {
     const left = endpoints.find((item) => item.runtime[field] !== 'unknown')
     if (!left) continue
     const right = endpoints.find(
       (item) => item.runtime[field] !== 'unknown' && item.runtime[field] !== left.runtime[field],
     )
-    if (!right) continue
-    const reason = `${field} ${left.runtime[field]} cannot connect directly to ${right.runtime[field]}`
-    const target = {
-      netId: asNetId(root),
-      blockId: left.runtime.blockId,
-      terminalId: left.runtime.terminalId,
-    }
-    return {
-      id: asDiagnosticId(`incompatible-connection-${root}`),
-      code: 'incompatible-connection',
-      severity: 'error',
-      state: 'failed',
-      message: `Incompatible connection: ${left.nodeLabel} · ${left.portLabel} and ${right.nodeLabel} · ${right.portLabel} — ${reason}.`,
-      target,
-      repair: {
-        action: 'select',
-        message: 'Select the affected terminals and correct their domain or unit before rerunning.',
-        target,
-      },
-    }
+    if (right) return { field, left, right }
   }
-  return undefined
+}
+
+function incompatibleConnectionDiagnostic(
+  root: string,
+  endpoints: readonly NetEndpoint[],
+): RuntimeDiagnostic | undefined {
+  const conflict = conflictingPorts(endpoints)
+  if (!conflict) return
+  const { field, left, right } = conflict
+  const reason = `${field} ${left.runtime[field]} cannot connect directly to ${right.runtime[field]}`
+  const target = {
+    netId: asNetId(root),
+    blockId: left.runtime.blockId,
+    terminalId: left.runtime.terminalId,
+  }
+  return {
+    id: asDiagnosticId(`incompatible-connection-${root}`),
+    code: 'incompatible-connection',
+    severity: 'error',
+    state: 'failed',
+    message: `Incompatible connection: ${left.nodeLabel} · ${left.portLabel} and ${right.nodeLabel} · ${right.portLabel} — ${reason}.`,
+    target,
+    repair: {
+      action: 'select',
+      message: 'Select the affected terminals and correct their domain or unit before rerunning.',
+      target,
+    },
+  }
 }
 
 function missingDriverDiagnostic(root: string, endpoint: NetEndpoint): RuntimeDiagnostic {
@@ -232,16 +254,13 @@ export function inspectNet(
   selectedEndpoint: string,
   live?: LiveLevels,
 ): NetInspection | null {
-  const { rootOf, groups } = buildNets(edges, nodes)
+  const { resolved, nodeById, nets, rootOf } = inspectionNets(nodes, edges)
   const selectedRoot = rootOf(selectedEndpoint)
   if (selectedRoot === undefined) return null
-  const group = groups.find((candidate) => candidate.includes(selectedEndpoint))
+  const group = nets.find((candidate) => rootOf(candidate.id) === selectedRoot)
   if (group === undefined) return null
-  const root = [...group].sort()[0] ?? selectedRoot
-  const groupEndpoints = new Set(group)
-  const resolved = nodes.map(withDeclaredPorts)
-  const nodeById = new Map(resolved.map((node) => [node.id, node]))
-  const endpoints = [...group]
+  const root = group.id
+  const endpoints = group.endpoints
     .map((endpoint) => {
       const nodeId = nodeOfEndpoint(endpoint)
       const portId = handleOfEndpoint(endpoint)
@@ -272,7 +291,7 @@ export function inspectNet(
         ...(runtimePort.drive === undefined ? {} : { drive: runtimePort.drive }),
       }
     })
-    .sort((a, b) => `${a.nodeId}/${a.portId}`.localeCompare(`${b.nodeId}/${b.portId}`))
+    .sort((a, b) => a.runtime.id.localeCompare(b.runtime.id))
   const netEdges = edges
     .filter((edge) => {
       const source = endpointOf(edge.source, edge.sourceHandle)
@@ -280,8 +299,8 @@ export function inspectNet(
       return (
         source !== null &&
         target !== null &&
-        groupEndpoints.has(source) &&
-        groupEndpoints.has(target)
+        rootOf(source) === selectedRoot &&
+        rootOf(target) === selectedRoot
       )
     })
     .map((edge, index) => ({
@@ -292,7 +311,7 @@ export function inspectNet(
       ohms: finite(edge.data?.ohms),
     }))
   const findings = detectOutputContention(resolved, edges, live).filter((finding) =>
-    finding.pins.some((pin) => groupEndpoints.has(endpointKey(pin.nodeId, pin.portId))),
+    finding.pins.some((pin) => rootOf(endpointKey(pin.nodeId, pin.portId)) === selectedRoot),
   )
   const drivers = endpoints.filter((endpoint) => endpoint.role === 'driver')
   const loads = endpoints.filter((endpoint) => endpoint.role === 'load')

@@ -92,8 +92,14 @@ describe('electrical connections through named labels and ground symbols', () =>
       expect(() => simulationTestWorld(drawing.nodes, drawing.edges)).toThrow(
         /unit .*cannot connect/,
       )
+      const inspected = inspectNet(drawing.nodes, drawing.edges, 'R2 out')
+      expect(inspected?.diagnostics[0]?.code).toBe('incompatible-connection')
+      expect(inspected?.why.explanations[0]?.cause?.kind).toBe('incompatible-connection')
+      const row = networkOverview(drawing.nodes, drawing.edges, new Map())[0]
+      expect(row?.id).toBe(inspected?.root)
+      expect(row?.drivers).toHaveLength(1)
+      expect(row?.topology).toBe('attention')
     }
-    expect(inspectNet(nodes, links, 'R1 out')?.diagnostics[0]?.code).toBe('incompatible-connection')
   })
 
   test('reloaded names with spaces, slashes or literal escapes keep distinct pin identities', () => {
@@ -220,11 +226,23 @@ describe('electrical connections through named labels and ground symbols', () =>
   test('grouping a label and its driver cannot hide a conflict or invent a second driver', () => {
     const grouped = groupSelection(outputs, links, new Set(['R1', 'L1']), 'pair', 'Pair')
     if ('reason' in grouped) throw new Error(grouped.reason)
-    expect(detectOutputContention(grouped.nodes, grouped.edges)[0]?.code).toBe('output-contention')
+    const findings = detectOutputContention(grouped.nodes, grouped.edges)
+    expect(findings[0]?.code).toBe('output-contention')
+    expect(inspectNet(grouped.nodes, grouped.edges, 'R2 out')?.status).toBe('contended')
+    const rows = networkOverview(grouped.nodes, grouped.edges, new Map(), findings)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      wireIds: ['b'],
+      topology: 'attention',
+      drivers: ['R2 out', 'pair.R1 out'],
+    })
+    expect(networkWirePath(grouped.edges, 'pair.R1 out', 'R2 out', grouped.nodes)).toEqual(['b'])
+    expect(networkIslands(grouped.nodes, grouped.edges)).toEqual([['L2', 'R2', 'pair']])
     const link = wire('bus', 'R1', 'out', 'R2', 'in')
     const one = groupSelection(outputs, [link], new Set(['R1', 'L1']), 'pair', 'Pair')
     if ('reason' in one) throw new Error(one.reason)
     expect(detectOutputContention(one.nodes, one.edges)).toEqual([])
+    expect(networkOverview(one.nodes, one.edges, new Map())[0]?.drivers).toHaveLength(1)
   })
 
   test('Verilog preserves the connection through a named rail between two gates', () => {

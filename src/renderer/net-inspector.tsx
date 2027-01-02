@@ -97,10 +97,7 @@ export function NetInspector({ inspection }: { inspection: NetInspection }) {
       <WhyPanel system={inspection.why} title="Why this net is here" />
       <div style={label}>Endpoints</div>
       {inspection.endpoints.map((endpoint) => (
-        <div
-          key={`${endpoint.nodeId}/${endpoint.portId}`}
-          style={{ ...row, alignItems: 'flex-start' }}
-        >
+        <div key={endpoint.runtime.id} style={{ ...row, alignItems: 'flex-start' }}>
           <span style={{ ...muted, maxWidth: 108, overflowWrap: 'anywhere' }}>
             {endpoint.nodeLabel} · {endpoint.portLabel}
           </span>

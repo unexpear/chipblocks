@@ -3,6 +3,7 @@ import type { TimingPath, TimingReport } from '../static-timing.ts'
 import type { NetInspectorEdge, NetInspectorNode } from './net-inspector.ts'
 import { networkNames } from './network-names.ts'
 import {
+  type NetworkRow,
   networkDeviceSummary,
   networkGroupSummaries,
   networkIslands,
@@ -13,6 +14,11 @@ import { type ContentionFinding, nodeOfEndpoint } from './output-contention.ts'
 import type { PartReading } from './part-readings.ts'
 import { THEME } from './theme.ts'
 import { formatEng } from './units.ts'
+
+function canvasDevice(row: NetworkRow, endpoint: string) {
+  const id = nodeOfEndpoint(endpoint)
+  return row.ownerByNode?.get(id) ?? id
+}
 
 export function NetworkOverview({
   nodes,
@@ -67,7 +73,7 @@ export function NetworkOverview({
         (row) =>
           row.name.toLowerCase().includes(term) ||
           row.aliases.some((name) => name.toLowerCase().includes(term)) ||
-          row.endpoints.some((endpoint) => matchingDevices.has(nodeOfEndpoint(endpoint))),
+          row.endpoints.some((endpoint) => matchingDevices.has(canvasDevice(row, endpoint))),
       )
     : rows
   return (
@@ -220,7 +226,7 @@ export function NetworkOverview({
               items={row.endpoints}
               renderItem={(endpoint) => (
                 <div key={endpoint}>
-                  <button type="button" onClick={() => onSelect([nodeOfEndpoint(endpoint)], [])}>
+                  <button type="button" onClick={() => onSelect([canvasDevice(row, endpoint)], [])}>
                     {endpoint}
                   </button>
                   {row.drivers[0] !== undefined ? (
