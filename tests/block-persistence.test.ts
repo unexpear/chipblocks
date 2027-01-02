@@ -71,6 +71,20 @@ describe('versioned reusable block tests', () => {
     expect(readSavedBlockTests([...tests, example])).toBeNull()
   })
 
+  test('blank nested device ids, port ids and wire handles never reach runtime inspection', () => {
+    for (const kind of ['part', 'pin', 'wire']) {
+      const gate = structuredClone(NAND2_BLOCK)
+      const part = gate.nodes[0]
+      const pin = gate.ports[0]
+      const wire = gate.edges[0]
+      if (!part || !pin || !wire) throw new Error('Missing gate fixture')
+      if (kind === 'part') part.id = ' '
+      if (kind === 'pin') pin.id = ' '
+      if (kind === 'wire') wire.targetHandle = ' '
+      expect(blockStructureError(wrap(gate), 'gate')).toContain('gate/stage')
+    }
+  })
+
   test('accepts legacy blocks and rejects future versions at every nested level', () => {
     expect(blockStructureError(NAND2_BLOCK, 'gate')).toBeNull()
     expect(blockStructureError({ ...NAND2_BLOCK, version: 2 }, 'gate')).toContain(

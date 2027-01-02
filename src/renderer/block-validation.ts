@@ -1,3 +1,4 @@
+import { isNonblankId as nonempty } from '../runtime-contracts.ts'
 import {
   BLOCK_FORMAT_VERSION,
   BLOCK_MAX_DEPTH,
@@ -10,7 +11,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 const finite = (value: unknown): boolean => typeof value === 'number' && Number.isFinite(value)
-const nonempty = (value: unknown): value is string => typeof value === 'string' && value.length > 0
 
 export const BLOCK_PORT_ENUMS: Record<string, readonly string[]> = {
   side: ['left', 'right', 'top', 'bottom'],

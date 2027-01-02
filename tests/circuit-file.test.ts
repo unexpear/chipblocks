@@ -479,6 +479,23 @@ describe('deserializeCircuit — honest rejections', () => {
     expect(r.ok).toBe(false)
     if (!r.ok) expect(r.reason).toContain('version')
   })
+  test('rejects blank part IDs and wire endpoints before hydration', () => {
+    const file = serializeCircuit(nodes, edges)
+    const trial = (part: object, wire: object) =>
+      deserializeCircuit(
+        JSON.stringify({
+          ...file,
+          nodes: [{ ...file.nodes[0], ...part }, file.nodes[1]],
+          wires: [{ ...file.wires[0], ...wire }],
+        }),
+      )
+    expect(trial({ id: ' ' }, { source: ' ' }).ok).toBe(false)
+    for (const field of ['id', 'source', 'target', 'sourceHandle', 'targetHandle']) {
+      expect(trial({}, { [field]: ' \t ' }).ok).toBe(false)
+    }
+    expect(trial({}, { sourceHandle: 1 }).ok).toBe(false)
+    expect(trial({}, { sourceHandle: null }).ok).toBe(true)
+  })
   test('a structurally broken part is rejected', () => {
     const file = serializeCircuit(nodes, edges) as unknown as { nodes: unknown[] }
     file.nodes[0] = { id: 'x' } // missing definition/position

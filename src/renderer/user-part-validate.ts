@@ -1,3 +1,4 @@
+import { isNonblankId } from '../runtime-contracts.ts'
 import {
   BLOCK_FORMAT_VERSION,
   BLOCK_MAX_DEPTH,
@@ -80,7 +81,7 @@ function cleanBlockCore(raw: unknown, depth: number): BlockData | null {
   const nodes: BlockData['nodes'] = []
   for (const n of raw.nodes) {
     if (!isObj(n)) return null
-    if (typeof n.id !== 'string' || n.id.length < 1 || nodeIds.has(n.id)) return null
+    if (!isNonblankId(n.id) || nodeIds.has(n.id)) return null
     nodeIds.add(n.id)
     if (typeof n.definition !== 'string' || n.definition.length < 1) return null
     if (!isFiniteNum(n.x) || !isFiniteNum(n.y)) return null
@@ -119,10 +120,9 @@ function cleanBlockCore(raw: unknown, depth: number): BlockData | null {
   const edges: BlockData['edges'] = []
   for (const e of raw.edges) {
     if (!isObj(e)) return null
-    if (typeof e.id !== 'string' || typeof e.source !== 'string' || typeof e.target !== 'string')
-      return null
-    if (e.sourceHandle !== null && typeof e.sourceHandle !== 'string') return null
-    if (e.targetHandle !== null && typeof e.targetHandle !== 'string') return null
+    if (!isNonblankId(e.id) || !isNonblankId(e.source) || !isNonblankId(e.target)) return null
+    if (e.sourceHandle !== null && !isNonblankId(e.sourceHandle)) return null
+    if (e.targetHandle !== null && !isNonblankId(e.targetHandle)) return null
     let waypoints: { id: string; x: number; y: number }[] | undefined
     if (e.waypoints !== undefined) {
       if (!validBlockWaypoints(e.waypoints)) return null
@@ -150,7 +150,7 @@ function cleanBlockCore(raw: unknown, depth: number): BlockData | null {
   const ports: BlockData['ports'] = []
   for (const p of raw.ports) {
     if (!isObj(p)) return null
-    if (typeof p.id !== 'string' || p.id.length < 1 || portIds.has(p.id)) return null
+    if (!isNonblankId(p.id) || portIds.has(p.id)) return null
     portIds.add(p.id)
     if (typeof p.label !== 'string') return null
     if (p.name !== undefined && typeof p.name !== 'string') return null
@@ -158,7 +158,7 @@ function cleanBlockCore(raw: unknown, depth: number): BlockData | null {
     if (!isObj(p.inner)) return null
     // A port must expose a REAL internal terminal — an unknown inner node would leave the pin dead.
     if (typeof p.inner.nodeId !== 'string' || !nodeIds.has(p.inner.nodeId)) return null
-    if (typeof p.inner.handleId !== 'string' || p.inner.handleId.length < 1) return null
+    if (!isNonblankId(p.inner.handleId)) return null
     const contract = readBlockPortContract(p)
     if (contract === null) return null
     ports.push({
@@ -303,7 +303,7 @@ export function validateUserPart(raw: unknown): UserPart | null {
   const seen = new Set<string>()
   for (const p of raw.pins) {
     if (!isObj(p)) return null
-    if (typeof p.id !== 'string' || p.id.length < 1) return null
+    if (!isNonblankId(p.id)) return null
     if (seen.has(p.id)) return null // two terminals can't share an id
     seen.add(p.id)
     if (typeof p.name !== 'string') return null

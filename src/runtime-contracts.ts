@@ -16,8 +16,12 @@ export type SubgraphId = StableId<'subgraph'>
 export type DiagnosticId = StableId<'diagnostic'>
 export type EventId = StableId<'event'>
 
+export function isNonblankId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
 export function asStableId<Kind extends StableIdKind>(value: string, kind: Kind): StableId<Kind> {
-  if (value.trim().length === 0) throw new Error(`${kind} id must not be empty`)
+  if (!isNonblankId(value)) throw new Error(`${kind} id must not be empty`)
   return value as StableId<Kind>
 }
 
@@ -300,7 +304,7 @@ export function solverWarningDiagnostic(
   const skippedId = warning.match(/^Skipped [^'"]*['"]([^'"]+)['"]/i)?.[1]
   const target = quotedId ?? skippedId
   const unsupported = /unsupported|skipped/i.test(warning)
-  const runtimeTarget = target === undefined ? undefined : { blockId: asBlockId(target) }
+  const runtimeTarget = isNonblankId(target) ? { blockId: asBlockId(target) } : undefined
   return {
     id: asDiagnosticId(`${engine}-warning-${index + 1}`),
     code: unsupported ? `${engine}-unsupported-device` : `${engine}-warning`,

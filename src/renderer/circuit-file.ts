@@ -1,3 +1,4 @@
+import { isNonblankId } from '../runtime-contracts.ts'
 import { requiresNewBlockReader, versionedBlockData } from './block-persistence.ts'
 import { blockStructureError } from './block-validation.ts'
 import {
@@ -427,8 +428,8 @@ function readCircuit(raw: unknown): DeserializeResult {
       else delete node.networkGroup
     }
     if (
-      typeof node?.id !== 'string' ||
-      typeof node?.definition !== 'string' ||
+      !isNonblankId(node?.id) ||
+      !isNonblankId(node?.definition) ||
       typeof node?.x !== 'number' ||
       typeof node?.y !== 'number'
     ) {
@@ -455,9 +456,11 @@ function readCircuit(raw: unknown): DeserializeResult {
       else delete wire.netName
     }
     if (
-      typeof wire?.id !== 'string' ||
-      typeof wire?.source !== 'string' ||
-      typeof wire?.target !== 'string'
+      !isNonblankId(wire?.id) ||
+      !isNonblankId(wire?.source) ||
+      !isNonblankId(wire?.target) ||
+      (wire.sourceHandle != null && !isNonblankId(wire.sourceHandle)) ||
+      (wire.targetHandle != null && !isNonblankId(wire.targetHandle))
     ) {
       return { ok: false, reason: 'A wire in the file is missing its id or endpoints.' }
     }
