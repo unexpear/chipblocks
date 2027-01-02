@@ -1,11 +1,12 @@
-import type { Edge, Node } from '@xyflow/react'
 import { expect, test } from 'vitest'
 import { readScalarParam } from '../src/instance-params.ts'
 import { sensorIlluminance } from '../src/light.ts'
+import { type CanvasEdgeLike, type CanvasNodeLike, groupSelection } from '../src/renderer/blocks.ts'
 import { deserializeCircuit, serializeCircuit } from '../src/renderer/circuit-file.ts'
 import { circuitFileToFlow } from '../src/renderer/circuit-flow.ts'
 import type { Point } from '../src/renderer/net-edge.tsx'
 import { defaultParameters } from '../src/renderer/part-defaults.ts'
+import { canvasWorld } from '../src/renderer/pipeline/canvas-world.ts'
 import { solveCanvasDispatch } from '../src/renderer/pipeline/solve-canvas.ts'
 import { runElectricalTestCopy } from '../src/renderer/simulation-test-runner.ts'
 import {
@@ -16,7 +17,7 @@ import type { DeviceNodeData } from '../src/renderer/symbols.tsx'
 import { registerUserPart, setUserParts } from '../src/renderer/user-parts.ts'
 
 function fixture() {
-  const nodes: Node[] = ['power_source', 'photoresistor', 'ground', 'light_source'].map(
+  const nodes: CanvasNodeLike[] = ['power_source', 'photoresistor', 'ground', 'light_source'].map(
     (definition, index) => ({
       id: definition,
       position: { x: index * 100, y: 0 },
@@ -28,7 +29,7 @@ function fixture() {
     ['photoresistor', 'terminal_b', 'ground', 'reference_terminal'],
     ['power_source', 'terminal_negative', 'ground', 'reference_terminal'],
   ]
-  const edges: Edge[] = connections.map((connection, index) => ({
+  const edges: CanvasEdgeLike[] = connections.map((connection, index) => ({
     id: `edge${index}`,
     source: connection[0] ?? '',
     sourceHandle: connection[1] ?? '',
@@ -187,4 +188,69 @@ test('a drawn wire dropped by a custom part pin mapping blocks saved checks', ()
   } finally {
     setUserParts([])
   }
+})
+
+function groupSensor(manual = false) {
+  const { nodes, edges } = fixture()
+  const [internal, external] = edges
+  if (!internal || !external) throw new Error('Missing sensor wires')
+  internal.data = { waypoints: [{ id: 'inside', x: 50, y: 100 }] }
+  if (manual) external.data = { waypoints: [{ id: 'outside', x: 150, y: 100 }] }
+  const group = groupSelection(
+    nodes,
+    edges,
+    new Set(['power_source', 'photoresistor']),
+    'cell',
+    'Cell',
+  )
+  if ('reason' in group) throw new Error(group.reason)
+  return group
+}
+
+test('lighting uses expanded positions for sensors and lamps, even across nested blocks', () => {
+  const group = groupSensor()
+  const nested = groupSelection(
+    group.nodes,
+    group.edges,
+    new Set(['cell', 'light_source']),
+    'outer',
+    'Pair',
+  )
+  if ('reason' in nested) throw new Error(nested.reason)
+  for (const [circuit, id, shift, lux] of [
+    [group, 'cell.photoresistor', 0, 350],
+    [group, 'cell.photoresistor', -200, 162.5],
+    [nested, 'outer.cell.photoresistor', 420, 350],
+  ] as const) {
+    const block = circuit.nodes.find((n) => n.data.block)
+    if (!block) throw new Error('Missing sensor block')
+    block.position.x = shift
+    const live = solveCanvasDispatch(circuit.nodes, circuit.edges, 25)
+    const tests = simulationTestWorld(circuit.nodes, circuit.edges)
+    expect(live.solution.status).toBe('solved')
+    for (const world of [live.world, tests]) {
+      const sensor = world.instances.get(id)
+      if (!sensor) throw new Error('Missing photoresistor')
+      expect(sensorIlluminance(sensor)).toBeCloseTo(lux, 6)
+    }
+  }
+})
+
+test.each([
+  false,
+  true,
+])('moving a block moves internal bends but stretches external leads (manual %s)', (manual) => {
+  const { nodes, edges } = groupSensor(manual)
+  const block = nodes.find((n) => n.id === 'cell')
+  if (!block) throw new Error('Missing sensor block')
+  const original = canvasWorld(nodes, edges).drawn
+  block.position.x = -200
+  const moved = canvasWorld(nodes, edges).drawn
+  expect(moved.get('cell.edge0')?.lengthM).toBeCloseTo((2 * Math.hypot(50, 100)) / 1000)
+  expect(moved.get('cell.edge0')).toEqual(original.get('cell.edge0'))
+  const expected = manual ? (Math.hypot(250, 100) + Math.hypot(50, 100)) / 1000 : 0.3
+  expect(moved.get('edge1')?.lengthM).toBeCloseTo(expected, 8)
+  const wire = simulationTestWorld(nodes, edges).instances.get('wire_edge1')
+  if (!wire) throw new Error('Missing outer wire')
+  expect(readScalarParam(wire, 'resistance')).toEqual(moved.get('edge1')?.ohms)
 })

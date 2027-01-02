@@ -59,7 +59,7 @@ import type { Instance } from '../cross-fk-validator.ts'
 import { solveTransientThermal } from '../electro-thermal.ts'
 import { overcurrentFuseIds } from '../failure-detector.ts'
 import { readScalarParam } from '../instance-params.ts'
-import { LIGHT_SENSOR_DEFINITIONS, worldWithCastLight } from '../light.ts'
+import { LIGHT_SENSOR_DEFINITIONS } from '../light.ts'
 import { solveWithRelays } from '../relay.ts'
 import { simulationPreflight } from '../simulation-preflight.ts'
 import { CANVAS_SOLVE_BUDGET_MS, refusalHeadline, solveDeadline } from '../solver-budget.ts'
@@ -282,11 +282,7 @@ import {
   userPartAliases,
 } from './pipeline/canvas-world.ts'
 import { isLogicFidelity } from './pipeline/partition.ts'
-import {
-  lightCastInputs,
-  solveCanvasDispatch,
-  solveTransientDispatch,
-} from './pipeline/solve-canvas.ts'
+import { solveCanvasDispatch, solveTransientDispatch } from './pipeline/solve-canvas.ts'
 import {
   commitPlacementFootprint,
   placedLandOf,
@@ -7447,10 +7443,7 @@ function Canvas({
         ]
         setNodes(crtNodes)
         setEdges(crtEdges)
-        const { sources, positions } = lightCastInputs(crtNodes)
-        const world = groundedComponent(
-          worldWithCastLight(canvasWorld(crtNodes, crtEdges).world, positions, sources),
-        )
+        const world = groundedComponent(canvasWorld(crtNodes, crtEdges).world)
         const windowSec = scopeWindow(world).duration
         const steps = scopeRecordSteps(windowSec * 3, fastestSourceHz(world))
         if (steps === 'span-too-wide') return
@@ -7523,10 +7516,7 @@ function Canvas({
         ]
         setNodes(crtNodes)
         setEdges(crtEdges)
-        const { sources, positions } = lightCastInputs(crtNodes)
-        const world = groundedComponent(
-          worldWithCastLight(canvasWorld(crtNodes, crtEdges).world, positions, sources),
-        )
+        const world = groundedComponent(canvasWorld(crtNodes, crtEdges).world)
         const duration = 1 / fV
         const steps = lines * 80
         const thermal = solveTransientThermal(world, {

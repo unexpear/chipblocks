@@ -13,6 +13,8 @@
 
 import type { Edge, Node } from '@xyflow/react'
 import type { World } from '../../cross-fk-validator.ts'
+import { readScalarParam } from '../../instance-params.ts'
+import { type LightSource, worldWithCastLight } from '../../light.ts'
 import { terminalKey } from '../../runtime-contracts.ts'
 import {
   type BlockData,
@@ -361,7 +363,27 @@ export function canvasWorld(
     ...flat.portTarget.values(),
     ...digitalLoads,
   ])
-  const world: CanvasWorld = canvasToWorld(lowered.nodes, lowered.edges, lowered.ports)
+  // Light sources have no electrical stamp. Capture them before lowering drops
+  // them, with the same expanded coordinates and IDs as the wired sensors.
+  const sources: LightSource[] = []
+  for (const node of lowered.nodes) {
+    if (node.definition !== 'light_source') continue
+    const at = positions.get(node.id)
+    if (at)
+      sources.push({
+        ...at,
+        intensityCandela:
+          readScalarParam(
+            { ...node, kind_ref: 'primitive_device', parameters: node.parameters ?? {} },
+            'luminous_intensity',
+          ) ?? 0,
+      })
+  }
+  const world: CanvasWorld = worldWithCastLight(
+    canvasToWorld(lowered.nodes, lowered.edges, lowered.ports),
+    positions,
+    sources,
+  )
   if (
     flat.portTarget.size ||
     expanded.aliases.length ||

@@ -3,7 +3,6 @@ import { type MutableRefObject, useCallback, useEffect, useMemo, useState } from
 import type { World } from '../cross-fk-validator.ts'
 import { fuseIsIntact, switchIsClosed } from '../dc-solver.ts'
 import { solveTransientThermal } from '../electro-thermal.ts'
-import { worldWithCastLight } from '../light.ts'
 import type { TransientResult } from '../transient-solver.ts'
 import { transientRan } from '../transient-solver.ts'
 import { groundedComponent } from './canvas-to-world.ts'
@@ -11,7 +10,6 @@ import { buildTimelineCausalReplay } from './causal-replay.ts'
 import { computeFront } from './front-propagation.ts'
 import type { FrontState } from './net-edge.tsx'
 import { canvasWorld } from './pipeline/canvas-world.ts'
-import { lightCastInputs } from './pipeline/solve-canvas.ts'
 import { fastestSourceHz, scopeWindow } from './scope.tsx'
 import { scopeRecordSteps } from './scope-scales.ts'
 import { clampIndex, type FrameEdge, frameEdgeValues } from './timeline.ts'
@@ -163,10 +161,7 @@ export function useTimeline(deps: {
   // timeline never pops the scope open (or leaves it lingering when closed). Same physics
   // and honest-sampling guard; it plays the whole record, so it uses the auto window.
   const runTimeline = useCallback(() => {
-    const { sources, positions } = lightCastInputs(nodes)
-    const world = groundedComponent(
-      worldWithCastLight(canvasWorld(nodes, edges).world, positions, sources),
-    )
+    const world = groundedComponent(canvasWorld(nodes, edges).world)
     const auto = scopeWindow(world)
     const fastestHz = fastestSourceHz(world)
     const steps = scopeRecordSteps(auto.duration * 3, fastestHz)

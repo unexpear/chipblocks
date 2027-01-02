@@ -10,14 +10,12 @@ import {
 import type { World } from '../cross-fk-validator.ts'
 import { solveTransientThermal } from '../electro-thermal.ts'
 import { readScalarParam } from '../instance-params.ts'
-import { worldWithCastLight } from '../light.ts'
 import { measurementWhy, mergeWhySystems } from '../runtime-why.ts'
 import type { TransientResult } from '../transient-solver.ts'
 import { transientRan } from '../transient-solver.ts'
 import { groundedComponent } from './canvas-to-world.ts'
 import { buildCrtTraces } from './part-readings.ts'
 import { canvasWorld } from './pipeline/canvas-world.ts'
-import { lightCastInputs } from './pipeline/solve-canvas.ts'
 import {
   channelsForProbes,
   fastestSourceHz,
@@ -81,10 +79,7 @@ export function useOscilloscope(deps: {
   const [scopeProbes, setScopeProbes] = useState<ScopeProbe[]>([])
 
   const runScope = useCallback(() => {
-    const { sources, positions } = lightCastInputs(nodes)
-    const world = groundedComponent(
-      worldWithCastLight(canvasWorld(nodes, edges).world, positions, sources),
-    )
+    const world = groundedComponent(canvasWorld(nodes, edges).world)
     const auto = scopeWindow(world)
     setScopeAutoWindowSec(auto.duration)
     const windowSec = scopeSecPerDiv === 'auto' ? auto.duration : scopeSecPerDiv * H_DIVISIONS
@@ -157,10 +152,7 @@ export function useOscilloscope(deps: {
       to: number,
       count: number,
     ) => {
-      const { sources, positions } = lightCastInputs(nodes)
-      const baseWorld = groundedComponent(
-        worldWithCastLight(canvasWorld(nodes, edges).world, positions, sources),
-      )
+      const baseWorld = groundedComponent(canvasWorld(nodes, edges).world)
       const auto = scopeWindow(baseWorld)
       const windowSec = scopeSecPerDiv === 'auto' ? auto.duration : scopeSecPerDiv * H_DIVISIONS
       const fastestHz = fastestSourceHz(baseWorld)
@@ -182,10 +174,7 @@ export function useOscilloscope(deps: {
           sourceId,
           value,
         ) as unknown as Node[]
-        // The light is unchanged across voltage steps — reuse the base sources.
-        const world = groundedComponent(
-          worldWithCastLight(canvasWorld(stepped, edges).world, positions, sources),
-        )
+        const world = groundedComponent(canvasWorld(stepped, edges).world)
         // Each family run heats its parts too — a high-gate step's curve is
         // traced at the temperature that step actually sustains.
         const result = solveTransientThermal(world, {

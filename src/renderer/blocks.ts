@@ -635,9 +635,12 @@ export function flattenBlocks(
       continue
     }
     const prefix = `${node.id}.`
+    // Apply the same displacement as ungrouping, including nested wire bends.
+    const dx = node.position.x - block.origin.x
+    const dy = node.position.y - block.origin.y
     const innerNodes: CanvasNodeLike[] = block.nodes.map((n) => ({
       id: `${prefix}${n.id}`,
-      position: { x: n.x, y: n.y },
+      position: { x: n.x + dx, y: n.y + dy },
       data: partData(n),
     }))
     const innerEdges: CanvasEdgeLike[] = block.edges.map((e) => ({
@@ -646,7 +649,7 @@ export function flattenBlocks(
       sourceHandle: e.sourceHandle,
       target: `${prefix}${e.target}`,
       targetHandle: e.targetHandle,
-      ...wireData(e),
+      ...wireData(e, dx, dy),
     }))
     // Recurse — a block inside a block flattens the same way (carrying the same stop predicate).
     const expanded = flattenBlocks(innerNodes, innerEdges, stopAt)

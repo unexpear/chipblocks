@@ -6,15 +6,14 @@
  * to route: a purely-digital canvas to the fast 0/1 logic engine, an analog canvas to the transistor-
  * level solve, and a mixed canvas to the co-simulation that splits it at the logic↔analog boundary and
  * co-advances the two. Lifted verbatim out of App.tsx — UI-free (no React state); the component calls
- * solveCanvasDispatch / solveTransientDispatch / lightCastInputs.
+ * solveCanvasDispatch / solveTransientDispatch.
  */
 
 import { type Edge, MarkerType, type Node } from '@xyflow/react'
-import type { Instance, World } from '../../cross-fk-validator.ts'
+import type { World } from '../../cross-fk-validator.ts'
 import type { Solution } from '../../dc-solver.ts'
 import { solveTransientThermal } from '../../electro-thermal.ts'
 import { readScalarParam } from '../../instance-params.ts'
-import { type LightSource, worldWithCastLight } from '../../light.ts'
 import { type RelayState, solveWithRelays } from '../../relay.ts'
 import { runtimeAnalysisFor, terminalKey } from '../../runtime-contracts.ts'
 import type { ShockleyDiodeState } from '../../shockley-diode.ts'
@@ -126,27 +125,6 @@ function edgePhysics(
   }
 }
 
-/** The light sources (positions + intensity) and every node's position, read off
- *  the canvas nodes — the inputs the casting pre-pass needs (light.ts). */
-export function lightCastInputs(nodeList: Node[]): {
-  sources: LightSource[]
-  positions: Map<string, { x: number; y: number }>
-} {
-  const sources: LightSource[] = nodeList
-    .filter((node) => (node.data as DeviceNodeData).definition === 'light_source')
-    .map((node) => ({
-      x: node.position.x,
-      y: node.position.y,
-      intensityCandela:
-        readScalarParam(
-          { parameters: (node.data as DeviceNodeData).parameters } as Instance,
-          'luminous_intensity',
-        ) ?? 0,
-    }))
-  const positions = new Map(nodeList.map((node) => [node.id, node.position]))
-  return { sources, positions }
-}
-
 /**
  * Re-solve the canvas from scratch (S19-v3-23, the live re-solve): rebuild the
  * World from the current nodes + wires via `canvasToWorld`, run the DC solver,
@@ -177,18 +155,7 @@ function solveCanvas(
   shockleyStates: Map<string, ShockleyDiodeState>
   relaysSettled: boolean
 } {
-  const {
-    world: rawWorld,
-    drawn,
-    leadAliases,
-  } = canvasWorld(nodeList, edgeList, routedGeoms, digitalLoads)
-  // Light casting (S21-v3-8): a light_source part throws light onto the sensors
-  // around it, falling off with distance (E = I/d²). Fold each sensor's incident
-  // illuminance — its own ambient plus the cast from every source at its canvas
-  // position — into the world before solving, so the sensor responds to the real,
-  // position-dependent light. This is the ONE place canvas position carries physics.
-  const { sources, positions } = lightCastInputs(nodeList)
-  const world = worldWithCastLight(rawWorld, positions, sources)
+  const { world, drawn, leadAliases } = canvasWorld(nodeList, edgeList, routedGeoms, digitalLoads)
   // Electro-thermal solve (stage 7): the electrical answer at the settled part
   // temperatures — hot parts drift, warm junctions drop, all fed back until the
   // fixed point. Readings/health recompute temperatures from this solution and
@@ -771,10 +738,7 @@ function solveTransientCoSim(
   }
 
   const analogNodes = [...analogNodesRaw, ...spliceNodes]
-  const { sources, positions } = lightCastInputs(analogNodes)
-  const analogWorld = groundedComponent(
-    worldWithCastLight(canvasWorld(analogNodes, analogEdges).world, positions, sources),
-  )
+  const analogWorld = groundedComponent(canvasWorld(analogNodes, analogEdges).world)
 
   // The digital side runs through simulateLogic each step. Find its clock + clear sources (toggled in
   // the logic view by clock phase); the persistent state map is the flip-flops' memory across the run.
@@ -944,10 +908,7 @@ export function solveTransientDispatch(
     }
   if (classifyCanvas(nodeList) === 'mixed') return solveTransientCoSim(nodeList, edgeList, options)
   // 'analog' and 'logic' both take the analog transient path — there is no logic-only transient engine.
-  const { sources, positions } = lightCastInputs(nodeList)
-  const world = groundedComponent(
-    worldWithCastLight(canvasWorld(nodeList, edgeList).world, positions, sources),
-  )
+  const world = groundedComponent(canvasWorld(nodeList, edgeList).world)
   const thermal = solveTransientThermal(world, options)
   return { result: thermal.result, traces: buildCrtTraces(world, thermal.result.series) }
 }

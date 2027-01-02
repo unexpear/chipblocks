@@ -140,7 +140,7 @@ export function castIlluminance(
  * (incident) and the sensor responds to the real, position-dependent light.
  * With no sources, incident = ambient (a copy), so a lamp-free scene behaves
  * exactly as the per-part dial alone. Sensors without a known position are left
- * at their ambient (a sensor inside a block has no top-level canvas position yet).
+ * at their ambient.
  */
 export function worldWithCastLight(
   world: World,

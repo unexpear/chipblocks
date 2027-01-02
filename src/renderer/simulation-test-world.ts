@@ -1,10 +1,9 @@
 import type { Edge, Node } from '@xyflow/react'
-import { worldWithCastLight } from '../light.ts'
 import { serializeCircuit } from './circuit-file.ts'
 import type { Point } from './net-edge.tsx'
 import { detectOutputContention } from './output-contention.ts'
 import { canvasWorld } from './pipeline/canvas-world.ts'
-import { checkedBlockCanvas, lightCastInputs } from './pipeline/solve-canvas.ts'
+import { checkedBlockCanvas } from './pipeline/solve-canvas.ts'
 import type { DeviceNodeData } from './symbols.tsx'
 import { getUserPartsSnapshot, type UserPart } from './user-parts.ts'
 
@@ -46,6 +45,5 @@ export function simulationTestWorld(
     if (world.instances.get(`wire_${id}`)?.definition !== 'wire')
       throw new Error(`Wire ${id} has no modeled connection. Check the part's pin mapping.`)
   }
-  const { sources, positions } = lightCastInputs(nodes)
-  return worldWithCastLight(world, positions, sources)
+  return world
 }

@@ -3,12 +3,11 @@
 import type { Instance, World } from '../cross-fk-validator.ts'
 import type { Solution } from '../dc-solver.ts'
 import { readScalarParam } from '../instance-params.ts'
-import { worldWithCastLight } from '../light.ts'
 import { canvasToWorld } from './canvas-to-world.ts'
 import { circuitFileToFlow } from './circuit-flow.ts'
 import { sourceTerminalCount } from './part-defaults.ts'
 import { type CanvasWorld, canvasWorld } from './pipeline/canvas-world.ts'
-import { checkedBlockCanvas, lightCastInputs } from './pipeline/solve-canvas.ts'
+import { checkedBlockCanvas } from './pipeline/solve-canvas.ts'
 import {
   type Endpoint,
   endpointKey,
@@ -104,9 +103,7 @@ function lowerBoard(
         targetHandle: pin.terminal,
       })
     }
-  const { world: raw, drawn } = canvasWorld(flow.nodes, flow.edges)
-  const { positions, sources } = lightCastInputs(flow.nodes)
-  const world: CanvasWorld = worldWithCastLight(raw, positions, sources)
+  const { world, drawn } = canvasWorld(flow.nodes, flow.edges)
   // User-defined behaviours can leave package pins unmapped. The canvas
   // omits those connections. A system sign-off cannot silently omit a wire.
   for (const [id, wire] of drawn) {
