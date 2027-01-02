@@ -24,7 +24,6 @@
  * SPICE or Verilog import takes, and every tool that works on a canvas works on it.
  */
 
-import { BUILTIN_BLOCKS } from './builtin-blocks.ts'
 import type { CircuitFile, SavedNode, SavedWire } from './circuit-file.ts'
 import { CIRCUIT_FILE_FORMAT, CIRCUIT_FILE_VERSION } from './circuit-file.ts'
 import {
@@ -58,7 +57,6 @@ import {
 } from './fpga-load.ts'
 import { ECP5_DEVICES, NEXUS_DEVICES, readLatticeIdcode } from './fpga-trellis-bit.ts'
 import { type Ecp5Tile, parseEcp5TileBits, parseEcp5TileGrid } from './fpga-trellis-tiles.ts'
-import { isLogicGate } from './logic-sim.ts'
 import { listPhrase, plural } from './plain-words.ts'
 
 /** One file the user picked as chip-description reference data, read as text by the main process. */
@@ -761,22 +759,6 @@ const FAMILY_SCOPE: Record<FpgaFamily, string> = {
 }
 
 /**
- * The app's own AND / OR / NOT / Buffer, by the name the lowering uses.
- *
- * The lowering builds each gate as a bare `{ name, nodes: [], edges: [], ports: [] }`, which is all the fast
- * logic engine needs — it evaluates a gate by NAME. On a canvas a block with no ports has no pins, so every
- * recovered wire would point at a handle that does not exist and React Flow would draw none of them: a screen
- * of unconnected boxes. Swapping in the real block gives the pins the lowering already wires by name (`a`, `b`,
- * `in`, `out`), and with them the actual transistors inside, so a recovered chip design can be opened all the
- * way down like any other part of this app.
- */
-const GATE_BLOCKS = new Map(
-  Object.values(BUILTIN_BLOCKS)
-    .filter((block) => isLogicGate(block))
-    .map((block) => [block.name, block] as const),
-)
-
-/**
  * Turn the lowered canvas into the ordinary circuit the app opens, so an FPGA design takes the import path.
  *
  * `markings` is what makes a warning outlive the card it arrived on. A caveat is about a CELL of the chip, and a
@@ -793,10 +775,7 @@ export function loweredToCircuitFile(
   for (const [key, text] of markings)
     for (const nodeId of lowered.cellNodes.get(key) ?? []) caveatOfNode.set(nodeId, text)
   const nodes: SavedNode[] = lowered.nodes.map((node) => {
-    const block =
-      node.data.block === undefined
-        ? undefined
-        : (GATE_BLOCKS.get(node.data.block.name) ?? node.data.block)
+    const block = node.data.block
     const caveat = caveatOfNode.get(node.id)
     return {
       id: node.id,

@@ -1093,6 +1093,8 @@ describe('divide sequencer — the ÷ control FSM steps through its states', () 
       src('votc', outerTc),
     ]
     const edges: CanvasEdgeLike[] = [
+      w('edivzero', 'D', 'divzero', 'g', 'reference_terminal'),
+      w('eclear', 'D', 'clear', 'g', 'reference_terminal'),
       w('eclk', 'vclk', 'terminal_positive', 'D', 'clk'),
       w('ep', 'vp', 'terminal_positive', 'D', 'v_dd'),
       w('eg', 'D', 'gnd', 'g', 'reference_terminal'),
@@ -1170,6 +1172,7 @@ describe('divider — A ÷ B on real gates (sequencer + reused datapath)', () =>
         src('vclk', clk),
       ]
       const edges: CanvasEdgeLike[] = [
+        w('eclear', 'D', 'clear', 'g', 'reference_terminal'),
         w('eclk', 'vclk', 'terminal_positive', 'D', 'clk'),
         w('estart', 'vstart', 'terminal_positive', 'D', 'start'),
         w('ep', 'vp', 'terminal_positive', 'D', 'v_dd'),

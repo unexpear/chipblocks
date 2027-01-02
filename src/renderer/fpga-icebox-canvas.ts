@@ -30,7 +30,8 @@
  * carries the decoder's findings merged with this lowering's own, and `undecoded` / `incomplete` pass through.
  */
 
-import type { BlockData, CanvasEdgeLike, CanvasNodeLike } from './blocks.ts'
+import type { CanvasEdgeLike, CanvasNodeLike } from './blocks.ts'
+import { AND_BLOCK, BUFFER_BLOCK, INVERTER_BLOCK, OR_BLOCK } from './builtin-blocks.ts'
 import type { CellCaveat, CellRef, InputSource, RecoveredNetlist } from './fpga-icebox-run.ts'
 
 /** A canvas graph lowered from a recovered netlist, plus what could not be lowered faithfully. */
@@ -73,9 +74,10 @@ export type LoweredCanvas = {
 
 const cellKey = (ref: CellRef): string => `${ref.x}_${ref.y}_${ref.cell}`
 
-/** A bare canvas node carrying one logic primitive (the fast logic engine keys off `block.name`). */
-function gateNode(id: string, name: string): CanvasNodeLike {
-  const block: BlockData = { name, origin: { x: 0, y: 0 }, nodes: [], edges: [], ports: [] }
+const gates = { AND: AND_BLOCK, OR: OR_BLOCK, NOT: INVERTER_BLOCK, Buffer: BUFFER_BLOCK }
+
+function gateNode(id: string, name: keyof typeof gates): CanvasNodeLike {
+  const block = gates[name]
   return { id, position: { x: 0, y: 0 }, data: { definition: 'block', block } }
 }
 
@@ -538,18 +540,19 @@ export function lowerNetlistToCanvas(netlist: RecoveredNetlist): LoweredCanvas {
     }
 
     // OR the minterms together; a single minterm needs no OR.
-    let out = mintermOuts[0] ?? null
+    // If every product required an unused input to be high, the table reduces to zero.
+    let out = mintermOuts[0] ?? constNode(false)
     for (let i = 1; i < mintermOuts.length; i++) {
       const id = `${key}_or${i}`
       ownNode(key, gateNode(id, 'OR'), SUM_COLUMN, i)
-      connect(out as string, id, 'a')
+      connect(out, id, 'a')
       connect(mintermOuts[i] as string, id, 'b')
       out = id
     }
     // A Buffer terminates every cell, so `cellOutputs` always names a node with a stable `out` handle.
     const outId = cell.config.dffEnable ? `${key}_d` : `${key}_out`
     ownNode(key, gateNode(outId, 'Buffer'), OUTPUT_COLUMN, 0)
-    if (out !== null) connect(out, outId, 'in')
+    connect(out, outId, 'in')
     // A REGISTER boundary: these gates compute the next-state D; the cell's OUTPUT is the stored Q created in
     // the pre-pass, so consumers read Q exactly as on real silicon.
     if (cell.config.dffEnable) cellD.set(key, outId)

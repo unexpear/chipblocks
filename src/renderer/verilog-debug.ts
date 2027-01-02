@@ -12,6 +12,7 @@
 import { portContractProblems } from './block-contracts.ts'
 import type { BlockData, CanvasEdgeLike, CanvasNodeLike } from './blocks.ts'
 import {
+  blockIsLogicCompatible,
   type CompiledLogic,
   compileLogic,
   isOutputPort,
@@ -122,12 +123,9 @@ export type LogicHarness = {
   outputSignals: DebugSignal[]
 }
 
-/**
- * Wrap a synthesized module in a test harness — a controllable power source on every input port (clock
- * included), ground, and a Vdd source if it declares a supply pin — and compile it ONCE. Shared by the
- * step-debugger and the run-trace inspector. Returns null if the module has no drivable inputs/outputs.
- */
-export function buildLogicHarness(block: BlockData): LogicHarness | null {
+export function logicHarnessPorts(
+  block: BlockData,
+): Omit<LogicHarness, 'compiled' | 'srcId'> | null {
   const nonPower = logicSignalPorts(block)
   if (nonPower.some((port) => portContractProblems(port).length > 0)) return null
   const outPorts = nonPower.filter(isOutputPort).map((p) => p.id)
@@ -135,7 +133,24 @@ export function buildLogicHarness(block: BlockData): LogicHarness | null {
   if (inPorts.length === 0 || outPorts.length === 0) return null
 
   const clockPortId = inPorts.find((id) => CLOCK_NAMES.has(splitBit(id).name.toLowerCase())) ?? null
-  const driven = inPorts // every input (clock too) gets a source; the clock's level is overridden per step
+  return {
+    driven: inPorts,
+    clockPortId,
+    inputSignals: groupSignals(inPorts.filter((id) => id !== clockPortId)),
+    outputSignals: groupSignals(outPorts),
+  }
+}
+
+/**
+ * Wrap a synthesized module in a test harness — a controllable power source on every input port (clock
+ * included), ground, and a Vdd source if it declares a supply pin — and compile it ONCE. Shared by the
+ * step-debugger and the run-trace inspector. Returns null if the module has no drivable inputs/outputs.
+ */
+export function buildLogicHarness(block: BlockData): LogicHarness | null {
+  if (!blockIsLogicCompatible(block)) return null
+  const ports = logicHarnessPorts(block)
+  if (!ports) return null
+  const { driven } = ports
   const vddPort = block.ports.find((p) => ['v_dd', 'vdd', 'vcc'].includes(p.id.toLowerCase()))
   const gndPort = block.ports.find((p) => ['gnd', 'vss', 'vee'].includes(p.id.toLowerCase()))
 
@@ -201,14 +216,7 @@ export function buildLogicHarness(block: BlockData): LogicHarness | null {
       : []),
   ]
 
-  return {
-    compiled: compileLogic(nodes, edges),
-    driven,
-    clockPortId,
-    srcId,
-    inputSignals: groupSignals(inPorts.filter((id) => id !== clockPortId)),
-    outputSignals: groupSignals(outPorts),
-  }
+  return { compiled: compileLogic(nodes, edges), ...ports, srcId }
 }
 
 /**

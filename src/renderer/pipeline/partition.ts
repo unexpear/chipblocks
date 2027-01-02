@@ -23,8 +23,8 @@
  */
 
 import type { Node } from '@xyflow/react'
-import { type BlockData, type DriveKind, isOutputDrive } from '../blocks.ts'
-import { blockIsLogicCompatible } from '../logic-sim.ts'
+import type { BlockData, DriveKind } from '../blocks.ts'
+import { blockIsLogicCompatible, isOutputPort } from '../logic-sim.ts'
 import { ANNOTATION_DEFINITIONS } from '../part-defaults.ts'
 import type { DeviceNodeData } from '../symbols.tsx'
 import { resolvedUserPartInternal } from './canvas-world.ts'
@@ -33,7 +33,6 @@ import { resolvedUserPartInternal } from './canvas-world.ts'
 export const isLogicFidelity = (n: Node): boolean => {
   const data = n.data as DeviceNodeData
   const f = data.fidelity
-  if (f === 'logic' || f === 'behaviour') return true
   if (f === 'transistor') return false
   // Untagged: a purely-digital circuit (gates all the way down) DEFAULTS to the fast logic engine — the
   // ~1000× digital win. The transistor solve stays the explicit choice for analog and for descending into
@@ -42,7 +41,7 @@ export const isLogicFidelity = (n: Node): boolean => {
   // one (its registry internals, nested modules resolved) — saving a digital block as a part must not
   // silently demote it onto the transistor scaling wall.
   const block = (data as { block?: BlockData }).block ?? resolvedUserPartInternal(data.definition)
-  return block !== undefined && blockIsLogicCompatible(block)
+  return block ? blockIsLogicCompatible(block) : f === 'logic' || f === 'behaviour'
 }
 
 /** Definitions that carry no analog load of their own — a mixed canvas isn't "analog" just for having
@@ -60,21 +59,6 @@ export const ANALOG_PASSIVE = new Set([
   'switch_spst_momentary',
   'switch_spdt',
   ...ANNOTATION_DEFINITIONS,
-])
-
-// A logic block's OUTPUT pins (it DRIVES these). Used to classify a logic↔analog boundary: an output
-// pin means the logic drives the analog; any other (input) pin means the analog drives the logic.
-export const LOGIC_OUTPUT_HANDLES = new Set([
-  'out',
-  'q',
-  'qbar',
-  'q_bar',
-  'sum',
-  'carry',
-  'cout',
-  'c_out',
-  'carry_out',
-  'borrow',
 ])
 
 /**
@@ -144,9 +128,8 @@ export function findBridges(
     const logicId = sourceIsLogic ? e.source : e.target
     const logicHandle = (sourceIsLogic ? e.sourceHandle : e.targetHandle) ?? ''
     const analogHandle = (sourceIsLogic ? e.targetHandle : e.sourceHandle) ?? ''
-    const output =
-      isOutputDrive(driveOf(logicId, logicHandle)) ||
-      LOGIC_OUTPUT_HANDLES.has(logicHandle.toLowerCase())
+    const drive = driveOf(logicId, logicHandle)
+    const output = isOutputPort({ id: logicHandle, ...(drive ? { drive } : {}) })
     boundaries.push({ edgeId: e.id, logicId, logicHandle, analogId, analogHandle, output })
   }
   return boundaries

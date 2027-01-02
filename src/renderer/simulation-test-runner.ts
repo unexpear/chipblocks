@@ -18,6 +18,7 @@ import {
 import { solveDeadline } from '../solver-budget.ts'
 import { blockSemanticProblems } from './block-semantics.ts'
 import type { BlockData } from './blocks.ts'
+import { blockIsLogicCompatible } from './logic-sim.ts'
 import { invalidTraceInput, MAX_TRACE_CYCLES, runTrace } from './run-trace.ts'
 import {
   acTestSignals,
@@ -244,6 +245,11 @@ export function runDigitalTestCopy(
     const block = structuredClone(liveBlock)
     const problems = blockSemanticProblems(block, blockId)
     if (problems.length) return failure('invalid-block-contract', problems.join(' '))
+    if (!blockIsLogicCompatible(block))
+      return failure(
+        'unsupported-digital-block',
+        'This block requires electrical simulation. Check its gates, wiring and nested transistor settings before running a digital test.',
+      )
     const inputSnapshot = structuredClone(block)
     const held = structuredClone(inputs)
     const assertions = structuredClone(requestedAssertions)

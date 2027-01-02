@@ -6,8 +6,13 @@
  */
 
 import { describe, expect, test } from 'vitest'
-import type { BlockData, CanvasEdgeLike, CanvasNodeLike } from '../src/renderer/blocks.ts'
-import { CALCULATOR_4BIT, HEX_DECODER_7SEG } from '../src/renderer/builtin-blocks.ts'
+import {
+  type BlockData,
+  type CanvasEdgeLike,
+  type CanvasNodeLike,
+  cloneBlockData,
+} from '../src/renderer/blocks.ts'
+import { AND_BLOCK, CALCULATOR_4BIT, HEX_DECODER_7SEG } from '../src/renderer/builtin-blocks.ts'
 import { isLogicGate, simulateLogic } from '../src/renderer/logic-sim.ts'
 
 const scalar = (amount: number, unit: string) => ({ value: { kind: 'scalar', amount, unit } })
@@ -128,13 +133,20 @@ describe('logic-level simulator — digital blocks evaluated as 0/1, no transist
   })
 })
 
-describe('isLogicGate — a prototype-member name is NOT a gate (the `in` trap)', () => {
-  test('a real gate name matches; constructor / __proto__ / toString do not', () => {
-    expect(isLogicGate({ name: 'AND' } as BlockData)).toBe(true)
-    // With `in` these inherited members would falsely read as gates, then LOGIC_PRIMITIVES[name].fn is
-    // undefined and the solve crashes; Object.hasOwn rejects them.
-    for (const name of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
-      expect(isLogicGate({ name } as BlockData)).toBe(false)
-    }
-  })
+test('only a real gate circuit qualifies, even when a block name matches a primitive or prototype member', () => {
+  expect(isLogicGate(AND_BLOCK)).toBe(true)
+  for (const name of ['AND', 'constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+    expect(isLogicGate({ ...AND_BLOCK, name, nodes: [], edges: [], ports: [] })).toBe(false)
+  }
+})
+
+test('copied gates retain their circuit identity after internal IDs and user labels change', () => {
+  const gate = cloneBlockData(AND_BLOCK, 'cpu')
+  gate.name = 'NAND'
+  expect(isLogicGate(gate)).toBe(true)
+  expect(simBlock(gate, { a: 5, b: 5 })('out')).toBe(true)
+  const lead = gate.edges[0]
+  if (!lead) throw new Error('Missing connection')
+  lead.target = lead.source
+  expect(isLogicGate(gate)).toBe(false)
 })

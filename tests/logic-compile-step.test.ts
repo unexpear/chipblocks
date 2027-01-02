@@ -8,7 +8,17 @@
 
 import { describe, expect, test } from 'vitest'
 import type { BlockData, CanvasEdgeLike, CanvasNodeLike } from '../src/renderer/blocks.ts'
-import { CALCULATOR } from '../src/renderer/builtin-blocks.ts'
+import {
+  AND_BLOCK,
+  BUFFER_BLOCK,
+  CALCULATOR,
+  INVERTER_BLOCK,
+  NAND2_BLOCK,
+  NOR2_BLOCK,
+  OR_BLOCK,
+  XNOR_BLOCK,
+  XOR_BLOCK,
+} from '../src/renderer/builtin-blocks.ts'
 import { compileLogic, simulateLogic, stepLogic } from '../src/renderer/logic-sim.ts'
 
 const supply = (v: number) => ({
@@ -156,26 +166,11 @@ describe('compileLogic + stepLogic (the calculator fast path)', () => {
  * has been mutated IN PLACE — the case a key that merely watched object identity would miss.
  */
 describe('simulateLogic — the reused netlist is never stale', () => {
-  const port = (id: string, side: 'left' | 'right' = 'left') => ({
-    id,
-    label: id,
-    side,
-    inner: { nodeId: id, handleId: id },
-  })
-  const gateNode = (
-    id: string,
-    name: string,
-    ports: ReturnType<typeof port>[],
-  ): CanvasNodeLike => ({
+  const gateNode = (id: string, block: BlockData): CanvasNodeLike => ({
     id,
     position: { x: 0, y: 0 },
-    data: {
-      definition: 'block',
-      block: { name, origin: { x: 0, y: 0 }, nodes: [], edges: [], ports },
-    },
+    data: { definition: 'block', block: structuredClone(block) },
   })
-  const TWO_IN = [port('a'), port('b'), port('out', 'right')]
-  const ONE_IN = [port('in'), port('out', 'right')]
   const params = (value: unknown) => value as NonNullable<CanvasNodeLike['data']['parameters']>
 
   /** Every probe read both ways: through the cache, and through a compile that has never seen one. */
@@ -200,13 +195,13 @@ describe('simulateLogic — the reused netlist is never stale', () => {
       [false, true],
       [false, false],
     ])
-      for (const name of ['AND', 'OR', 'XOR', 'NAND', 'NOR', 'XNOR']) {
-        const nodes = [gateNode('G', name, TWO_IN), src('sa', a ? 5 : 0), src('sb', b ? 5 : 0)]
+      for (const gate of [AND_BLOCK, OR_BLOCK, XOR_BLOCK, NAND2_BLOCK, NOR2_BLOCK, XNOR_BLOCK]) {
+        const nodes = [gateNode('G', gate), src('sa', a ? 5 : 0), src('sb', b ? 5 : 0)]
         const edges = [
           w('ea', 'sa', 'terminal_positive', 'G', 'a'),
           w('eb', 'sb', 'terminal_positive', 'G', 'b'),
         ]
-        agrees(`${name} a=${a} b=${b}`, nodes, edges, [
+        agrees(`${gate.name} a=${a} b=${b}`, nodes, edges, [
           ['G', 'a'],
           ['G', 'b'],
           ['G', 'out'],
@@ -215,7 +210,7 @@ describe('simulateLogic — the reused netlist is never stale', () => {
   })
 
   test('the SAME arrays mutated in place: a rename, a moved wire, a level, a removed wire', () => {
-    const nodes = [gateNode('G', 'AND', TWO_IN), src('sa', 5), src('sb', 5)]
+    const nodes = [gateNode('G', AND_BLOCK), src('sa', 5), src('sb', 5)]
     const edges = [
       w('ea', 'sa', 'terminal_positive', 'G', 'a'),
       w('eb', 'sb', 'terminal_positive', 'G', 'b'),
@@ -231,8 +226,11 @@ describe('simulateLogic — the reused netlist is never stale', () => {
     const gate = nodes[0]?.data.block as BlockData
     gate.name = 'NAND'
     agrees('block renamed in place', nodes, edges, probes)
+    expect(simulateLogic(nodes, edges).value('G', 'out')).toBe(true)
+    Object.assign(gate, structuredClone(NAND2_BLOCK))
+    agrees('circuit replaced while keeping the same name', nodes, edges, probes)
     expect(simulateLogic(nodes, edges).value('G', 'out')).toBe(false)
-    gate.name = 'AND'
+    Object.assign(gate, structuredClone(AND_BLOCK))
 
     const wire = edges[1] as CanvasEdgeLike
     wire.targetHandle = 'a'
@@ -271,7 +269,7 @@ describe('simulateLogic — the reused netlist is never stale', () => {
           definition: 'block',
           x: 0,
           y: 0,
-          block: { name: 'NOT', origin: { x: 0, y: 0 }, nodes: [], edges: [], ports: ONE_IN },
+          block: INVERTER_BLOCK,
         },
         { id: 'vs', definition: 'power_source', x: 0, y: 0, parameters: innerParams(supply(5)) },
         {
@@ -279,7 +277,7 @@ describe('simulateLogic — the reused netlist is never stale', () => {
           definition: 'block',
           x: 0,
           y: 0,
-          block: { name: 'Buffer', origin: { x: 0, y: 0 }, nodes: [], edges: [], ports: ONE_IN },
+          block: BUFFER_BLOCK,
         },
       ],
       edges: [
@@ -327,7 +325,7 @@ describe('simulateLogic — the reused netlist is never stale', () => {
       definition: 'block',
       x: 0,
       y: 0,
-      block: { name: 'NOT', origin: { x: 0, y: 0 }, nodes: [], edges: [], ports: ONE_IN },
+      block: INVERTER_BLOCK,
     })
     inner.edges.push({
       id: 'i3',
@@ -352,13 +350,6 @@ describe('simulateLogic — the reused netlist is never stale', () => {
    * a design that is no longer the same one.
    */
   test('a switch inside a block, an inner wire, and a node’s definition each invalidate the reuse', () => {
-    const bufferBlock = (name: string): BlockData => ({
-      name,
-      origin: { x: 0, y: 0 },
-      nodes: [],
-      edges: [],
-      ports: ONE_IN,
-    })
     const inner: BlockData = {
       name: 'switched',
       origin: { x: 0, y: 0 },
@@ -370,7 +361,7 @@ describe('simulateLogic — the reused netlist is never stale', () => {
           y: 0,
           parameters: params({ state: { value: 'closed' } }),
         },
-        { id: 'g', definition: 'block', x: 0, y: 0, block: bufferBlock('Buffer') },
+        { id: 'g', definition: 'block', x: 0, y: 0, block: BUFFER_BLOCK },
       ],
       edges: [
         { id: 'i1', source: 'sw', sourceHandle: 'terminal_out', target: 'g', targetHandle: 'in' },
@@ -393,14 +384,14 @@ describe('simulateLogic — the reused netlist is never stale', () => {
     expect(simulateLogic(nodes, edges).value('B', 'p_out')).toBe(true)
     switchNode.parameters = params({ state: { value: 'open' } })
     agrees('switch opened in place', nodes, edges, probes)
-    expect(simulateLogic(nodes, edges).value('B', 'p_out')).toBe(false)
+    expect(simulateLogic(nodes, edges).value('B', 'p_out')).toBeUndefined()
     switchNode.parameters = params({ state: { value: 'closed' } })
     expect(simulateLogic(nodes, edges).value('B', 'p_out')).toBe(true)
 
     // The inner wire alone — no node added, no port changed.
     const innerWire = inner.edges.pop() as BlockData['edges'][number]
     agrees('inner wire removed in place', nodes, edges, probes)
-    expect(simulateLogic(nodes, edges).value('B', 'p_out')).toBe(false)
+    expect(simulateLogic(nodes, edges).value('B', 'p_out')).toBeUndefined()
     inner.edges.push(innerWire)
     expect(simulateLogic(nodes, edges).value('B', 'p_out')).toBe(true)
 
@@ -408,7 +399,7 @@ describe('simulateLogic — the reused netlist is never stale', () => {
     const supplyNode = nodes[1] as CanvasNodeLike
     supplyNode.data.definition = 'junction'
     agrees('the source became a junction in place', nodes, edges, probes)
-    expect(simulateLogic(nodes, edges).value('B', 'p_out')).toBe(false)
+    expect(simulateLogic(nodes, edges).value('B', 'p_out')).toBeUndefined()
     supplyNode.data.definition = 'power_source'
     expect(simulateLogic(nodes, edges).value('B', 'p_out')).toBe(true)
   })

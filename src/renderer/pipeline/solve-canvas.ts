@@ -20,6 +20,7 @@ import type { ShockleyDiodeState } from '../../shockley-diode.ts'
 import { CANVAS_SOLVE_BUDGET_MS, solveDeadline } from '../../solver-budget.ts'
 import { STANDARD_AMBIENT_C } from '../../thermal-model.ts'
 import { solveTransient, type TransientResult } from '../../transient-solver.ts'
+import { declaredPortDirection, resolvedBlockPort } from '../block-contracts.ts'
 import {
   blockConnectionProblems,
   blockContentsProblems,
@@ -64,8 +65,15 @@ const portDriveOf = (
   handle: string,
 ): DriveKind | undefined => {
   const data = nodeById.get(logicId)?.data as { definition?: string; block?: BlockData } | undefined
-  const declared = data?.block?.ports.find((p) => p.id === handle)?.drive
-  if (declared !== undefined) return declared
+  const block = data?.block
+  const port = block?.ports.find((p) => p.id === handle)
+  if (block && port) {
+    const resolved = resolvedBlockPort(block, port)
+    if (resolved.drive !== undefined) return resolved.drive
+    const direction = declaredPortDirection(resolved)
+    if (direction === 'output') return 'push_pull'
+    if (direction === 'input') return 'input'
+  }
   const pin = getUserPart(data?.definition ?? '')?.pins.find((p) => p.id === handle)
   if (pin === undefined) return undefined
   return pin.electrical === 'output'

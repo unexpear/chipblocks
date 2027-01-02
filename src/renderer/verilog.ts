@@ -20,7 +20,7 @@
 
 import { terminalKey } from '../runtime-contracts.ts'
 import { type BlockData, type BlockPort, type CanvasNodeLike, flattenBlocks } from './blocks.ts'
-import { isLogicGate, isOutputPort, POWER_PORT_IDS } from './logic-sim.ts'
+import { isLogicGate, isOutputPort, logicGateName, POWER_PORT_IDS } from './logic-sim.ts'
 import { buildNets, endpointKey } from './output-contention.ts'
 
 /** ChipBlocks gate block `name` → the Verilog built-in primitive keyword (a 1:1 map). */
@@ -115,9 +115,14 @@ function gatePins(gate: BlockData): { out: BlockPort | undefined; ins: BlockPort
 }
 
 /** A design that IS a single primitive gate → a one-instance module (its own pins are the ports). */
-function exportGateModule(gate: BlockData, moduleName: string, used: Set<string>): string {
+function exportGateModule(
+  gate: BlockData,
+  cell: string,
+  moduleName: string,
+  used: Set<string>,
+): string {
   const { out, ins } = gatePins(gate)
-  const keyword = PRIMITIVE_OF[gate.name]
+  const keyword = PRIMITIVE_OF[cell]
   const inNames = ins.map((p) => sanitizeIdent(p.id, used))
   const outName = out !== undefined ? sanitizeIdent(out.id, used) : freshName('y', used)
   const lines = [
@@ -142,8 +147,9 @@ export function exportVerilog(block: BlockData): { verilog: string; warnings: st
   const moduleName = sanitizeIdent(block.name || 'design', used)
 
   // A design that is itself a single primitive gate has no internal wiring to walk — emit it directly.
-  if (isLogicGate(block)) {
-    return { verilog: exportGateModule(block, moduleName, used), warnings }
+  const primitive = logicGateName(block)
+  if (primitive) {
+    return { verilog: exportGateModule(block, primitive, moduleName, used), warnings }
   }
 
   // Flatten the design to its GATE CELLS (stop at gates — don't expand to transistors), then resolve nets.
@@ -196,14 +202,15 @@ export function exportVerilog(block: BlockData): { verilog: string; warnings: st
   let gateIdx = 0
   for (const node of flat.nodes) {
     const gate = node.data.block
-    if (gate === undefined || !isLogicGate(gate)) {
+    const cell = gate && logicGateName(gate)
+    if (!gate || !cell) {
       const def = node.data.definition
       if (def !== undefined && !RAIL_DEFS.has(def)) {
         warnings.push(`part "${def}" skipped — not a Verilog gate primitive`)
       }
       continue
     }
-    const keyword = PRIMITIVE_OF[gate.name]
+    const keyword = PRIMITIVE_OF[cell]
     if (keyword === undefined) {
       warnings.push(`gate "${gate.name}" has no Verilog primitive; skipped`)
       continue

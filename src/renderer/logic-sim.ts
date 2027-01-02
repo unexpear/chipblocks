@@ -8,6 +8,16 @@ import {
   type CanvasNodeLike,
   flattenBlocks,
 } from './blocks.ts'
+import {
+  AND_BLOCK,
+  BUFFER_BLOCK,
+  INVERTER_BLOCK,
+  NAND2_BLOCK,
+  NOR2_BLOCK,
+  OR_BLOCK,
+  XNOR_BLOCK,
+  XOR_BLOCK,
+} from './builtin-blocks.ts'
 import type { Parameters } from './part-defaults.ts'
 
 /**
@@ -26,7 +36,7 @@ import type { Parameters } from './part-defaults.ts'
 type LogicSpec = { inputs: string[]; outputs: string[]; fn: (inputs: boolean[]) => boolean[] }
 
 /**
- * Recognised logic gates, keyed by the gate block's `name`. Everything richer (adders, the
+ * Boolean rules keyed by the canonical gate circuit. Everything richer (adders, the
  * calculator, the decoder) is BUILT from these, so the flatten stops here and the network stays
  * small — a calculator is ~24 gates, a decoder ~108, both instant to evaluate.
  */
@@ -41,58 +51,95 @@ export const LOGIC_PRIMITIVES: Record<string, LogicSpec> = {
   XNOR: { inputs: ['a', 'b'], outputs: ['out'], fn: ([a, b]) => [(a === true) === (b === true)] },
 }
 
-/** Is this block a logic gate the simulator evaluates directly (rather than expanding to MOSFETs)? */
-export function isLogicGate(block: BlockData): boolean {
-  // Object.hasOwn, NOT `block.name in LOGIC_PRIMITIVES`: a (user-authored / loaded) block named
-  // 'constructor' or '__proto__' matches an inherited member with `in`, then LOGIC_PRIMITIVES[name].fn
-  // is undefined → a crash mid-solve. hasOwn only accepts a real gate name.
-  return Object.hasOwn(LOGIC_PRIMITIVES, block.name)
+const primitives = [
+  INVERTER_BLOCK,
+  BUFFER_BLOCK,
+  AND_BLOCK,
+  OR_BLOCK,
+  NAND2_BLOCK,
+  NOR2_BLOCK,
+  XOR_BLOCK,
+  XNOR_BLOCK,
+]
+
+// Editing the name, layout or order of the external pins does not change what circuit they expose.
+// Validate the connections too, including the contents of composed cells such as AND (NAND + NOT).
+function sameGate(block: BlockData, gate: BlockData): boolean {
+  if (block === gate) return true
+  if (
+    block.nodes.length !== gate.nodes.length ||
+    block.edges.length !== gate.edges.length ||
+    block.ports.length !== gate.ports.length
+  )
+    return false
+  // Cloning namespaces the internal IDs. Compare every connection using the
+  // correspondence between the template nodes and this instance's nodes.
+  const localId = new Map<string, string>()
+  return (
+    block.nodes.every((node, i) => {
+      const ref = gate.nodes[i]
+      if (!ref) return false
+      localId.set(ref.id, node.id)
+      return (
+        node.definition === ref.definition &&
+        (ref.block ? node.block && sameGate(node.block, ref.block) : !node.block)
+      )
+    }) &&
+    block.edges.every((wire, i) => {
+      const ref = gate.edges[i]
+      return (
+        ref &&
+        wire.source === localId.get(ref.source) &&
+        wire.sourceHandle === ref.sourceHandle &&
+        wire.target === localId.get(ref.target) &&
+        wire.targetHandle === ref.targetHandle
+      )
+    }) &&
+    gate.ports.every((pin) =>
+      block.ports.some(
+        (p) =>
+          p.id === pin.id &&
+          p.inner.nodeId === localId.get(pin.inner.nodeId) &&
+          p.inner.handleId === pin.inner.handleId,
+      ),
+    )
+  )
 }
 
-/** The non-gate parts the logic engine handles (sources/ground seed nets, switches conduct, junctions
- *  just join wires). Anything else — an LED, a resistor, a bare transistor — is analog the engine ignores. */
+export function logicGateName(block: BlockData): string | undefined {
+  return primitives.find((gate) => sameGate(block, gate))?.name
+}
+
+export function isLogicGate(block: BlockData): boolean {
+  return logicGateName(block) !== undefined
+}
+
 const LOGIC_PASSIVE_DEFS = new Set([
   'ground',
   'power_source',
   'junction',
   'switch_spst_toggle',
   'switch_spst_momentary',
+  'switch_spdt',
 ])
-const logicCompatCache = new WeakMap<BlockData, boolean>()
 
-/**
- * Is this block PURELY digital — does it flatten (down to logic gates) into nothing but gates and the
- * passives the logic engine handles? If so it is simulated EXACTLY by the fast logic engine, so it should
- * default to LOGIC fidelity instead of the ~1000× slower transistor solve. A block with ANY analog part
- * (an LED, a stray resistor, a bare transistor) returns false — compileLogic would silently DROP that part,
- * so such a block must stay on the transistor solver (or use the mixed hand-off). Memoised per block: the
- * flatten is the same work compileLogic does, done once.
- */
+/** Check the current hierarchy, including transistor choices inside an otherwise digital cell.
+ * Limit memoization to this traversal so editing a block cannot leave a stale decision. */
 export function blockIsLogicCompatible(block: BlockData): boolean {
-  const cached = logicCompatCache.get(block)
-  if (cached !== undefined) return cached
-  const probe: CanvasNodeLike = {
-    id: '_probe',
-    position: { x: 0, y: 0 },
-    data: { definition: 'block', block },
-  }
-  const flat = flattenBlocks([probe], [], isLogicGate)
+  const visited = new Set<BlockData>()
   let sawGate = false
-  let compatible = true
-  for (const n of flat.nodes) {
-    const b = n.data.block
-    if (b && isLogicGate(b)) {
-      sawGate = true
-      continue
-    }
-    if (!LOGIC_PASSIVE_DEFS.has(n.data.definition)) {
-      compatible = false
-      break
-    }
+  function visit(current: BlockData, inGate: boolean): boolean {
+    if (visited.has(current)) return true
+    visited.add(current)
+    const gate = inGate || isLogicGate(current)
+    if (gate) sawGate = true
+    return current.nodes.every((node) => {
+      if (node.fidelity === 'transistor') return false
+      if (node.block) return visit(node.block, gate)
+      return gate || LOGIC_PASSIVE_DEFS.has(node.definition)
+    })
   }
-  const result = compatible && sawGate // at least one gate, and nothing analog
-  logicCompatCache.set(block, result)
-  return result
+  return visit(block, false) && sawGate
 }
 
 export type LogicResult = {
@@ -129,6 +176,8 @@ export type CompiledLogic = {
   /** One output net per feedback cycle (a latch's cut point) — the nets to kick to a start value at cold
    *  power-up. One per independent cycle, so kicking them together matches kicking one flip-flop at a time. */
   cutNets: string[]
+  /** Open inputs have neither a fixed driver nor a gate. A prior step cannot drive them. */
+  floatingInputs?: ReadonlySet<string>
 }
 
 /** Flatten + net-resolve a canvas once (see CompiledLogic). The heavy work; pair with stepLogic. */
@@ -189,8 +238,9 @@ export function compileLogic(nodes: CanvasNodeLike[], edges: CanvasEdgeLike[]): 
   const gates: CompiledLogic['gates'] = []
   for (const node of flat.nodes) {
     const block = node.data.block
-    if (block && isLogicGate(block)) {
-      const spec = LOGIC_PRIMITIVES[block.name]
+    const name = block && logicGateName(block)
+    if (name) {
+      const spec = LOGIC_PRIMITIVES[name]
       const outPort = spec?.outputs[0]
       if (!spec || outPort === undefined) continue
       gates.push({
@@ -225,12 +275,15 @@ export function compileLogic(nodes: CanvasNodeLike[], edges: CanvasEdgeLike[]): 
   gates.forEach((g, i) => {
     producer.set(g.out, i)
   })
+  const driven = new Set(seeds.map((seed) => seed.net))
+  const floatingInputs = new Set<string>()
   const indeg = new Array<number>(gates.length).fill(0)
   const consumers: number[][] = gates.map(() => [])
   gates.forEach((g, i) => {
     for (const net of g.ins) {
       const p = producer.get(net)
-      if (p !== undefined && p !== i) {
+      if (p === undefined && !driven.has(net)) floatingInputs.add(net)
+      if (p !== undefined) {
         indeg[i] = (indeg[i] as number) + 1
         ;(consumers[p] as number[]).push(i)
       }
@@ -267,7 +320,7 @@ export function compileLogic(nodes: CanvasNodeLike[], edges: CanvasEdgeLike[]): 
     }
   }
 
-  return { gates: ordered, seeds, portNet, cutNets }
+  return { gates: ordered, seeds, portNet, cutNets, floatingInputs }
 }
 
 /**
@@ -293,8 +346,9 @@ export function stepLogic(
   const value = new Map(fixed)
   // Sequential seed: give feedback nets their held bit (a latch can't start without one); a source-driven
   // (fixed) net always wins, so real inputs still override the stored state.
+  const unknown = new Set(compiled.floatingInputs)
   if (state) {
-    for (const [net, bit] of state) if (!value.has(net)) value.set(net, bit)
+    for (const [net, bit] of state) if (!value.has(net) && !unknown.has(net)) value.set(net, bit)
   }
   let settled = true
   let sweeps = 0
@@ -303,8 +357,21 @@ export function stepLogic(
   for (let sweep = 0; ; sweep++) {
     let changed = false
     for (const g of gates) {
-      if (g.ins.some((net) => !value.has(net))) continue
-      const out = g.fn(g.ins.map((net) => value.get(net) === true))[0] === true
+      const missing = g.ins.some((net) => !value.has(net))
+      if (missing && !g.ins.some((net) => unknown.has(net))) continue
+      const bits = g.ins.map((net) => value.get(net) === true)
+      const out = g.fn(bits)[0] === true
+      if (missing) {
+        // An open gate input can still give a definite result, e.g. NAND(0, X) is high.
+        // Require the same answer for both possible levels of the single missing input.
+        const absent = g.ins.filter((net) => !value.has(net))
+        if (absent.length !== 1 || g.fn(g.ins.map((net) => value.get(net) ?? true))[0] !== out) {
+          if (value.delete(g.out) || !unknown.has(g.out)) changed = true
+          unknown.add(g.out)
+          continue
+        }
+      }
+      unknown.delete(g.out)
       if (value.get(g.out) !== out) {
         value.set(g.out, out)
         changed = true
@@ -314,23 +381,17 @@ export function stepLogic(
       // Settled — unless a feedback loop never started (its output is still undriven, with no held state to
       // seed it). Kick each cycle's cut net to 0 (a real latch powers up to SOME state); they're one per
       // independent cycle, so kicking them together settles to the same state as kicking one flip-flop at a
-      // time — but in a couple of sweeps, not one per flop (thousands, on a CPU cold start). A one-at-a-time
-      // fallback covers any cycle the cut list somehow missed.
+      // time. Open input paths must remain unknown, even when they feed a feedback cycle.
       let anyStuck = false
       for (const net of compiled.cutNets)
-        if (!value.has(net)) {
+        if (!value.has(net) && !unknown.has(net)) {
           value.set(net, false)
           anyStuck = true
         }
       if (!anyStuck) {
-        const stuck = gates.find((g) => !value.has(g.out))
-        if (stuck === undefined) {
-          sweeps = sweep
-          break
-        }
-        value.set(stuck.out, false)
+        sweeps = sweep
+        break
       }
-      changed = true
     }
     if (sweep >= maxSweeps) {
       sweeps = sweep
@@ -341,6 +402,7 @@ export function stepLogic(
 
   // Persist the settled bits so the next solve holds this state (the memory in a latch / flip-flop).
   if (state) {
+    for (const net of unknown) state.delete(net)
     for (const [net, bit] of value) state.set(net, bit)
   }
 
@@ -354,8 +416,7 @@ export function stepLogic(
 /**
  * A VALUE snapshot of every field compileLogic reads — the change-detector behind simulateLogic's reuse of
  * a compiled netlist. `shape` is everything the NETLIST depends on: each node's id and definition, each
- * block's inner nodes/wires/ports (a logic gate is a LEAF, so only its name matters — compileLogic never
- * looks inside one), and each switch's position, which decides whether its two terminals are one net.
+ * block's inner nodes/wires/ports (a matched gate is a leaf represented by its canonical circuit), and each switch's position, which decides whether its two terminals are one net.
  *
  * Source LEVELS are deliberately not in `shape`. A clocked run toggles a source's voltage every half-clock
  * and changes nothing about the netlist, so baking the level into the key would miss the cache on the exact
@@ -393,8 +454,9 @@ function snapshotCanvas(nodes: CanvasNodeLike[], edges: CanvasEdgeLike[]): Canva
   ): void => {
     shape.push(id, definition)
     if (block !== undefined) {
-      if (isLogicGate(block)) {
-        shape.push(block.name)
+      const gate = logicGateName(block)
+      if (gate) {
+        shape.push(gate)
         return
       }
       // The braces keep two differently-nested designs from flattening to the same token run.
@@ -577,6 +639,7 @@ export function logicSignalPorts(block: BlockData): BlockPort[] {
  * (i.e. it has state — sequential blocks can't be a plain input→output table).
  */
 export function characterizeBlock(block: BlockData, maxInputs = 12): TruthTable | null {
+  if (!blockIsLogicCompatible(block)) return null
   const nonPower = logicSignalPorts(block)
   const outputs = nonPower.filter(isOutputPort).map((p) => p.id)
   const inputs = nonPower.filter((p) => !isOutputPort(p)).map((p) => p.id)
@@ -648,7 +711,13 @@ export function characterizeBlock(block: BlockData, maxInputs = 12): TruthTable 
     ]
     const result = simulateLogic(nodes, edges)
     if (!result.settled) return null
-    rows.push({ in: inBits, out: outputs.map((o) => result.value('b', o) === true) })
+    const out: boolean[] = []
+    for (const id of outputs) {
+      const bit = result.value('b', id)
+      if (bit === undefined) return null
+      out.push(bit)
+    }
+    rows.push({ in: inBits, out })
   }
   return { inputs, outputs, rows }
 }

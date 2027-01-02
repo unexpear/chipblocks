@@ -11672,7 +11672,11 @@ function Canvas({
                       ports={selectedBlock.ports}
                       block={selectedBlock}
                       available={availableTerminals}
-                      fidelity={(selectedNode.data as DeviceNodeData).fidelity ?? 'transistor'}
+                      fidelity={
+                        isLogicFidelity(selectedNode)
+                          ? ((selectedNode.data as DeviceNodeData).fidelity ?? 'logic')
+                          : 'transistor'
+                      }
                       onFidelity={(f) => onSetFidelity(selectedNode.id, f)}
                       onEditPort={(portId, patch) =>
                         onEditBlockPort(selectedNode.id, portId, patch)

@@ -20,7 +20,7 @@ import {
   flattenBlocks,
 } from './blocks.ts'
 import { cellGeometry, PROCESS } from './cell-layout.ts'
-import { isLogicGate } from './logic-sim.ts'
+import { isLogicGate, logicGateName } from './logic-sim.ts'
 
 /** One placed standard cell: its gate type + real position and size, all in λ (top-left origin). */
 export type PlacedCell = {
@@ -100,9 +100,10 @@ export function placeCells(nodes: CanvasNodeLike[], edges: CanvasEdgeLike[]): Fl
   const geos: { id: string; name: string; width: number; reliable: boolean }[] = []
   for (const node of flat.nodes) {
     const block: BlockData | undefined = node.data.block
-    if (!block || !isLogicGate(block)) continue
+    const cell = block && logicGateName(block)
+    if (!block || !cell) continue
     const g = cellGeometry(block)
-    geos.push({ id: node.id, name: block.name, width: g.widthLambda, reliable: g.reliable })
+    geos.push({ id: node.id, name: cell, width: g.widthLambda, reliable: g.reliable })
   }
   if (geos.length === 0) return EMPTY
 

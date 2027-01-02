@@ -4990,6 +4990,9 @@ function buildDivider(extraFractional = 0): BlockData {
   for (let b = 0; b < 4; b++) tie('areg', `keypad${b}`, LOW) // dividend shifts inserting 0
   tie('rreg', 'entry_new', LOW)
   tie('qreg', 'entry_new', LOW)
+  // The quotient only appends digits. Tie off the shared register's parallel load path.
+  tie('qreg', 'compute', LOW)
+  for (let i = 0; i < 40; i++) tie('qreg', `result${i}`, LOW)
   for (let b = 0; b < 4; b++) tie('count', `l${b}`, LOW) // up-counter loads 0
   // outer loads 10 dividend digits + K extra fractional bring-downs (K=0 → integer, K=4 → 4 dp for the calc)
   const outerLoad = 10 + extraFractional

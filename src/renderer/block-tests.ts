@@ -6,6 +6,7 @@ import {
   type TraceInputs,
   type TraceResult,
 } from './run-trace.ts'
+import { logicHarnessPorts } from './verilog-debug.ts'
 
 export type BlockTestFailure = {
   cycle: number
@@ -73,21 +74,22 @@ export function runBlockTest(block: BlockData, test: BlockTestCase): BlockTestRe
     )
   const inputs = traceInputs(test.inputs)
   const trace = runTrace(block, test.cycles, inputs)
-  if (trace === null) {
-    return {
-      test,
-      trace: null,
-      passed: false,
-      failures: [{ cycle: 0, signal: 'run', expected: null, actual: null }],
-    }
-  }
-
-  const invalidInput = invalidTraceInput(trace.inputs, inputs)
+  const invalidInput = invalidTraceInput(
+    trace?.inputs ?? logicHarnessPorts(block)?.inputSignals ?? [],
+    inputs,
+  )
   if (invalidInput !== undefined)
     return invalid(
       invalidInput,
       `Input ${invalidInput} is missing or outside its unsigned bit width.`,
     )
+  if (trace === null) {
+    return invalid(
+      'run',
+      'No digital trace is available. Check the block inputs, outputs and internal circuit.',
+    )
+  }
+
   const failures: BlockTestFailure[] = []
   if (trace.cycles.length !== test.cycles || trace.outputs.length === 0)
     return invalid(
