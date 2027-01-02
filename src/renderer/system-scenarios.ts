@@ -38,7 +38,7 @@ function crossing(
   for (const frame of frames) {
     const sample = readChannel(frame, channel)
     if (sample === undefined || !Number.isFinite(sample)) return
-    const reached = rising ? sample >= threshold : sample <= threshold
+    const reached = sample >= threshold === rising
     if (before === false && reached && frame.timeMs >= earliest) first ??= frame.timeMs
     before = reached
   }

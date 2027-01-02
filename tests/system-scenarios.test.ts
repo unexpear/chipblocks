@@ -5,7 +5,7 @@ import { buildSystemZip } from '../src/renderer/system-export.ts'
 import { differential, readChannel, scopeCsv } from '../src/renderer/system-measurements.ts'
 import { motorSystem } from '../src/renderer/system-motor-demo.ts'
 import { traceSystemPath } from '../src/renderer/system-path.ts'
-import type { SystemScenario } from '../src/renderer/system-scenario-data.ts'
+import type { Channel, SystemScenario } from '../src/renderer/system-scenario-data.ts'
 import {
   assessCheck,
   exercise,
@@ -14,6 +14,7 @@ import {
 } from '../src/renderer/system-scenarios.ts'
 import { solveSystem } from '../src/renderer/system-solve.ts'
 import { deserializeUserTemplates, serializeUserTemplates } from '../src/renderer/user-templates.ts'
+import { passiveSystem, scalar } from './system-simulation-fixtures.ts'
 
 function startup(): SystemScenario {
   return {
@@ -218,4 +219,30 @@ test('the first response after the trigger determines delay when an earlier puls
   }
   const { checks } = exercise(design, scenario)
   expect(checks[0]?.pass, checks[0]?.text).toBe(true)
+})
+
+test('a pin exactly at threshold remains high until the falling edge in tests, CSV and export', () => {
+  const { design, source } = passiveSystem()
+  source.parameters = { ...source.parameters, internal_resistance: scalar(0, 'ohm') }
+  const channel: Channel = ['pin', 'supply', 'J1', '1']
+  const scenario: SystemScenario = {
+    ...newScenario('step', 'Two steps down'),
+    steps: 5,
+    durationMs: 5,
+    events: [
+      { kind: 'voltage', value: 2.5, boardId: 'supply', partId: 'V1', atMs: 2, untilMs: 4 },
+      { kind: 'interrupt', boardId: 'supply', partId: 'V1', atMs: 4 },
+    ],
+    checks: [{ mode: 'fall', channel, threshold: 2.5, startMs: 0, endMs: 5, min: 2, max: 2 }],
+  }
+  design.scenarios = [scenario]
+  const { run, channels } = exercise(design, scenario)
+  const csv = scopeCsv(run, channels, [channel], 2.5)
+  expect(csv).toContain('2,2.5,1')
+  expect(csv).toContain('4,0,0')
+  expect(scenarioReport(design).problems[0]).toContain('4 ms')
+  expect(buildSystemZip(design, new Date()).bytes).toHaveLength(0)
+  scenario.checks = scenario.checks.map((check) => ({ ...check, min: 4, max: 4 }))
+  expect(scenarioReport(design).problems).toEqual([])
+  expect(buildSystemZip(design, new Date()).bytes.length).toBeGreaterThan(0)
 })
