@@ -98,9 +98,37 @@ export function checkRails(design: SystemDesign, system: SystemWorld, analysis: 
     cableFor.set(endpointKey(c.from), c.id)
     cableFor.set(endpointKey(c.to), c.id)
   }
+  // An optional power header still sets the board's input contract when
+  // another pad on the same copper rail takes the cable. Keep these checks
+  // local to validation so the unwired pin never acquires a probe or current.
+  const checkedPins = new Map(pins)
+  const cableOnRail = new Map<string, string>()
+  for (const [key, { net }] of pins) {
+    const cableId = cableFor.get(key)
+    if (cableId) cableOnRail.set(group(net), cableId)
+  }
+  for (const { board, inputs, world, prefix, referenceAlias } of system.boards) {
+    for (const connector of board.connectors) {
+      for (const pin of connector.pins) {
+        if (pin.role !== 'load' || !inputs.has(pin.partId) || pin.terminal !== 'terminal_positive')
+          continue
+        const endpoint = { boardId: board.id, connectorId: connector.id, pinId: pin.id }
+        const key = endpointKey(endpoint)
+        if (checkedPins.has(key)) continue
+        const source = world.instances.get(pin.partId)
+        const local = source && terminalNet(source, pin.terminal)
+        if (!local) continue
+        const net = local === referenceAlias && ground ? ground : prefix + local
+        const cableId = cableOnRail.get(group(net))
+        if (!cableId) continue
+        checkedPins.set(key, { endpoint, pin, net })
+        cableFor.set(key, cableId)
+      }
+    }
+  }
   const models = new Map(system.boards.map((b) => [b.board.id, b]))
   const missingGround = new Set<string>()
-  for (const [key, { endpoint, pin, net }] of pins) {
+  for (const [key, { endpoint, pin, net }] of checkedPins) {
     const boardId = endpoint.boardId
     const model = models.get(boardId)
     const cableId = cableFor.get(key)

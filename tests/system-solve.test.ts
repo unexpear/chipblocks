@@ -328,6 +328,37 @@ describe('System DC', () => {
     check('cable-geometry')
   })
 
+  it('checks an optional power input fed through a second pad on the same rail', () => {
+    const { design, indicator, input, load, feed } = example()
+    input.parameters = { ...input.parameters, nominal_voltage: scalar(3.3, 'volt') }
+    load.required = false
+    load.voltageV = 3.3
+    const target = availablePins(indicator).find(
+      (pin) => pin.partId === 'R1' && pin.terminal === 'terminal_a',
+    )
+    if (!target) throw new Error('Missing alternate pad')
+    indicator.connectors.push({
+      id: 'J2',
+      name: 'J2',
+      kind: 'header',
+      pins: [{ ...target, id: '1', required: false, role: 'passive', label: 'Feed' }],
+    })
+    const original = endpointKey(feed.to)
+    for (const connector of ['J1', 'J2']) {
+      feed.to.connectorId = connector
+      const saved = reload(design)
+      expect(solveSystem(saved).diagnostics.map((d) => d.code)).toContain('voltage-mismatch')
+      expect(buildSystemZip(saved, new Date()).bytes).toHaveLength(0)
+    }
+    delete load.voltageV
+    expect(solveSystem(design).diagnostics.map((d) => d.code)).toContain('voltage-mismatch')
+    input.parameters.nominal_voltage = scalar(5, 'volt')
+    const repaired = solveSystem(reload(design))
+    expect(repaired.status).toBe('solved')
+    expect(repaired.pinVolts.has(original)).toBe(false)
+    expect(buildSystemZip(design, new Date()).problems).toEqual([])
+  })
+
   it('blocks export after a load revision until the virtual source, physical source and pins agree', () => {
     const { design, indicator, input, source, load, positive } = example()
     const when = new Date('2026-01-01T00:00:00Z')
