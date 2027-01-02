@@ -6,7 +6,7 @@ import { sourceTerminalCount, sourceTerminalIds } from './part-defaults.ts'
 import type { Board, BoardPart } from './pcb-board.ts'
 import type { BomRow } from './pcb-fab.ts'
 import type { DeviceNodeData } from './symbols.tsx'
-import { formatEng } from './units.ts'
+import { formatNominal } from './units.ts'
 
 export function boardPartOfNode(n: { id: string; data: unknown }): BoardPart {
   const data = n.data as DeviceNodeData & {
@@ -46,7 +46,7 @@ export function boardBomRows(board: Board, nodes: readonly Node[]): BomRow[] {
         definition: data.definition,
         value:
           amount !== undefined && valueSpec !== undefined
-            ? formatEng(amount, valueSpec.unit)
+            ? formatNominal(amount, valueSpec.unit)
             : data.definition === 'block'
               ? ((data as { block?: BlockData }).block?.name ?? data.definition)
               : data.definition,

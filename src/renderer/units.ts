@@ -29,6 +29,20 @@ const PREFIXES: { factor: number; symbol: string }[] = [
   { factor: 1e-15, symbol: 'f' },
 ]
 
+/** Preserve the full stored decimal for part ordering and BOM grouping. Scaling
+ * in floating point can merge adjacent values or introduce spurious digits. */
+export function formatNominal(value: number, unit: string): string {
+  const magnitude = Math.abs(value)
+  const prefix = PREFIXES.find((p) => magnitude >= p.factor)
+  if (!prefix || magnitude >= 1e15) return `${value} ${unit}`
+  const [coefficient, exponent] = magnitude.toExponential().split('e')
+  const digits = (coefficient ?? '').replace('.', '')
+  const point = 1 + Number(exponent) - Math.log10(prefix.factor)
+  const whole = digits.slice(0, point).padEnd(point, '0')
+  const fraction = digits.slice(point)
+  return `${value < 0 ? '-' : ''}${whole}${fraction ? `.${fraction}` : ''} ${prefix.symbol}${unit}`
+}
+
 /**
  * Format a value with the right engineering prefix + unit, e.g.
  * formatEng(0.0149, 'A') → "14.9 mA", formatEng(4700, 'Ω') → "4.70 kΩ".

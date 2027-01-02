@@ -160,7 +160,7 @@ describe('Multi-board assembly export', () => {
     expect(buildSystemZip(design, WHEN).bytes).toEqual(result.bytes)
   })
 
-  test('repeated boards retain separate references and produce identical files after reload', () => {
+  function repeatedBoards() {
     const design = demoSystem()
     const socket = design.boards[0]?.connectors[0]
     const indicator = design.boards[1]
@@ -171,6 +171,40 @@ describe('Multi-board assembly export', () => {
     design.cables.push(
       ...design.cables.map((c) => ({ ...c, id: `${c.id}-2`, to: { ...c.to, boardId: second.id } })),
     )
+    return { design, indicator, second }
+  }
+
+  test('each board and the combined BOM distinguish close resistor values after reload', () => {
+    const { design, indicator, second } = repeatedBoards()
+    for (const [board, amount] of [
+      [indicator, 150.1],
+      [second, 150.4],
+    ] as const) {
+      const resistor = board.circuit.nodes.find((node) => node.id === 'R1')
+      if (!resistor) throw new Error('Missing resistor')
+      resistor.parameters = {
+        ...resistor.parameters,
+        resistance: { value: { kind: 'scalar', amount, unit: 'ohm' } },
+      }
+    }
+    const loaded = deserializeCircuit(JSON.stringify(systemFile(design)))
+    if (!loaded.ok || !loaded.file.system) throw new Error('Could not reload assembly')
+    const result = buildSystemZip(loaded.file.system, WHEN)
+    expect(result.problems).toEqual([])
+    const archive = unpack(result.bytes)
+    for (const [ref, value] of [
+      ['B2', '150.1 Ω'],
+      ['B3', '150.4 Ω'],
+    ] as const) {
+      expect(archive.text('bom.csv')).toContain(`${value},${ref}.R1,R_0603_1608Metric,1,resistor`)
+      expect(unpack(archive.bytes(`boards/${ref}.zip`)).text(FAB_FILE_NAMES.bom)).toContain(
+        `${value},R1,`,
+      )
+    }
+  })
+
+  test('repeated boards retain separate references and produce identical files after reload', () => {
+    const { design } = repeatedBoards()
     const result = buildSystemZip(design, WHEN)
     expect(result.problems).toEqual([])
     const archive = unpack(result.bytes)

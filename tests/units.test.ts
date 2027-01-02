@@ -5,7 +5,16 @@
  */
 
 import { describe, expect, test } from 'vitest'
-import { formatEng } from '../src/renderer/units.ts'
+import { formatEng, formatNominal } from '../src/renderer/units.ts'
+
+test('part orders preserve every significant digit across prefix boundaries', () => {
+  expect(formatNominal(4700, 'Ω')).toBe('4.7 kΩ')
+  expect(formatNominal(999.99, 'Ω')).toBe('999.99 Ω')
+  expect(formatNominal(0.0000047, 'F')).toBe('4.7 µF')
+  expect(formatNominal(0.000004700000000000001, 'F')).toBe('4.700000000000001 µF')
+  expect(formatNominal(4.7e-16, 'F')).toBe('4.7e-16 F')
+  expect(formatNominal(0, 'Ω')).toBe('0 Ω')
+})
 
 describe('formatEng', () => {
   test('scales current through the prefix ladder (3 sig figs)', () => {
