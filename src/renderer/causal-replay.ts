@@ -10,7 +10,7 @@ import {
   terminalKey,
   type Unit,
 } from '../runtime-contracts.ts'
-import { type RuntimeWhyNode, whyExplanation } from '../runtime-why.ts'
+import { type RuntimeWhyNode, whyExplanation, whyForDiagnostic } from '../runtime-why.ts'
 import type { TransientResult } from '../transient-solver.ts'
 import type { BlockData } from './blocks.ts'
 import { blockPortAliases } from './blocks.ts'
@@ -27,6 +27,7 @@ export type CausalDiagnostic = {
   code: string
   severity: 'info' | 'warning' | 'error'
   detail: string
+  runtime?: RuntimeDiagnostic
 }
 
 export type CausalReplayEvent = {
@@ -95,6 +96,22 @@ function runtimeDiagnosticsFor(event: CausalReplayEventDraft): RuntimeDiagnostic
 
 function whyForEvent(event: CausalReplayEventDraft): RuntimeWhy {
   const source = event.sources[0]
+  const diagnostic = event.diagnostics[0]?.runtime
+  if (diagnostic) {
+    return whyForDiagnostic(
+      diagnostic,
+      source
+        ? {
+            source: {
+              kind: 'source',
+              label: source.label,
+              state: 'complete',
+              target: { blockId: asBlockId(source.id) },
+            },
+          }
+        : {},
+    )
+  }
   const terminal = source?.terminals?.[0]
   const state = event.diagnostics.some((diagnostic) => diagnostic.severity === 'error')
     ? 'failed'
@@ -479,39 +496,55 @@ export function buildTimelineCausalReplay(
 
   const firstFrame = result.series[0]
   const diagnosticLocation = firstFrame ? { frameIndex: 0, time: firstFrame.time } : {}
-  if (result.status !== 'solved') {
-    const severity = result.status === 'unsupported-element' ? 'warning' : 'error'
-    const diagnostic: CausalDiagnostic = {
-      code: `transient-${result.status}`,
-      severity,
-      detail: `transient run status: ${result.status}`,
+  const addDiagnostic = (id: string, diagnostic: CausalDiagnostic) => {
+    const target = diagnostic.runtime?.target
+    const part = target?.blockId
+    const sources: CausalSource[] = []
+    if (part) {
+      const id = rootSourceId(part)
+      const instance = instanceById.get(part)
+      sources.push({
+        id,
+        label:
+          labels.get(id) ??
+          labels.get(part) ??
+          (instance ? humanizeDefinition(instance.definition) : part),
+        ...(instance ? { definition: instance.definition } : {}),
+        ...(target.terminalId ? { terminals: [target.terminalId] } : {}),
+      })
     }
     events.push({
-      id: `timeline-status-${result.status}`,
+      id,
       domain: 'timeline',
       kind: 'diagnostic',
       ...diagnosticLocation,
-      nets: [],
-      sources: [],
+      nets: target?.netId ? [target.netId] : [],
+      sources,
       diagnostics: [diagnostic],
       detail: diagnostic.detail,
     })
   }
+  const statusCode = `transient-${result.status}`
+  const diagnostics = result.analysis?.diagnostics ?? []
+  const status = diagnostics.find((item) => item.code === statusCode)
+  if (result.status !== 'solved') {
+    addDiagnostic(`timeline-status-${result.status}`, {
+      code: statusCode,
+      severity: status?.severity ?? (result.status === 'unsupported-element' ? 'warning' : 'error'),
+      detail: status?.message ?? `transient run status: ${result.status}`,
+      ...(status ? { runtime: status } : {}),
+    })
+  }
+  // The solver retains warning order and may prepend a separate status diagnostic.
+  const warnings = diagnostics.filter((item) => item !== status)
   result.warnings.forEach((warning, index) => {
-    const diagnostic: CausalDiagnostic = {
-      code: 'solver-warning',
-      severity: 'warning',
+    const item = warnings[index]
+    const runtime = item?.message === warning ? item : undefined
+    addDiagnostic(`timeline-warning-${index}`, {
+      code: runtime?.code ?? 'solver-warning',
+      severity: runtime?.severity ?? 'warning',
       detail: warning,
-    }
-    events.push({
-      id: `timeline-warning-${index}`,
-      domain: 'timeline',
-      kind: 'diagnostic',
-      ...diagnosticLocation,
-      nets: [],
-      sources: [],
-      diagnostics: [diagnostic],
-      detail: warning,
+      ...(runtime ? { runtime } : {}),
     })
   })
 

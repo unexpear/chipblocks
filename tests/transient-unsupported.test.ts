@@ -12,6 +12,7 @@ import { describe, expect, test } from 'vitest'
 import { LIGHT_CURRENT_DEFINITIONS } from '../src/dc-solver.ts'
 import { solveTransientThermal } from '../src/electro-thermal.ts'
 import { type CanvasNode, canvasToWorld } from '../src/renderer/canvas-to-world.ts'
+import { buildTimelineCausalReplay } from '../src/renderer/causal-replay.ts'
 import {
   solveTransient,
   TRANSIENT_SUPPORTED_DEFINITIONS,
@@ -68,6 +69,32 @@ describe('an unknown element in a transient run is surfaced, never silently skip
     expect(capNet.length).toBeGreaterThan(0)
     const vCap = Math.max(...(last ? [...last.nodes.values()] : [0]))
     expect(vCap).toBeGreaterThan(4.8)
+  })
+
+  test('timeline replay retains the solver diagnostic, affected part and selection repair', () => {
+    const world = rcWorld(true)
+    const result = solveTransient(world, RC_OPTIONS)
+    const replay = buildTimelineCausalReplay(
+      result,
+      [...world.instances.values()],
+      new Map([['x1', 'Mystery part']]),
+    )
+    const diagnostic = result.analysis?.diagnostics.find(
+      (item) => item.code === 'transient-unsupported-device',
+    )
+    if (!diagnostic) throw new Error('Missing unsupported-device diagnostic')
+    const event = replay.events.find((item) => item.detail === diagnostic.message)
+    expect(event?.sources).toMatchObject([{ id: 'x1', label: 'Mystery part' }])
+    expect(event?.why.cause).toMatchObject({
+      kind: 'unsupported-device',
+      target: { blockId: 'x1' },
+      repair: { action: 'select' },
+    })
+    expect(event?.why.diagnostics).toEqual([diagnostic])
+    expect(event?.runtime.chain).toMatchObject({
+      source: { blockId: 'x1' },
+      diagnosticIds: [diagnostic.id],
+    })
   })
 
   test('the electro-thermal loop keeps settling instead of bailing on the new status', () => {
